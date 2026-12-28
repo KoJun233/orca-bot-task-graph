@@ -1,0 +1,90 @@
+{
+  "manifestVersion": 2,
+  "id": "bot-task-graph",
+  "name": "Bot 任务图谱",
+  "version": "0.1.2",
+  "description": "纯本地只读的 Orca Bot 任务进展与多 Agent 唤醒图谱：左下角状态栏唯一入口实时指示进度，单击或按 Mod+Shift+B 直达原生全屏三栏交互画布。",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "graph-canvas",
+        "title": "Bot 任务图谱",
+        "extensions": [
+          ".botgraph"
+        ],
+        "entry": "src/editor/canvas.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "any"
+      }
+    ],
+    "commands": [
+      {
+        "id": "bot-task-graph.openFullGraph",
+        "title": "打开全屏 Bot 任务图谱",
+        "when": "global"
+      },
+      {
+        "id": "bot-task-graph.refresh",
+        "title": "刷新 Bot 任务图谱数据",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "bot-task-graph.openFullGraph",
+        "key": "Mod+Shift+B",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "graph-status",
+        "text": "Bot 图谱",
+        "icon": "layers",
+        "alignment": "left",
+        "tone": "neutral",
+        "tooltip": "打开全屏 Bot 任务图谱 (Mod+Shift+B)",
+        "command": "bot-task-graph.openFullGraph"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ]
+  }
+}

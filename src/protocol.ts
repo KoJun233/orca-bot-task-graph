@@ -1,0 +1,265 @@
+export type TimeRange = 'active_24h' | 'active' | '7d' | 'all'
+export type ThemeOverride = 'auto' | 'dark' | 'light'
+
+export type NodeStatus =
+  | 'working'
+  | 'needs_you'
+  | 'waiting'
+  | 'planned'
+  | 'done'
+  | 'failed'
+  | 'canceled'
+  | 'idle'
+
+export type GraphNodeKind = 'bot' | 'item' | 'milestone' | 'worker' | 'subagent'
+
+export type MilestoneKind =
+  | 'created'
+  | 'worker'
+  | 'needs_you'
+  | 'waiting'
+  | 'link'
+  | 'done'
+  | 'canceled'
+  | 'comment'
+
+export type GraphEdgeKind =
+  | 'owns'
+  | 'flow'
+  | 'follow_up'
+  | 'retry'
+  | 'sub_worker'
+  | 'subagent'
+  | 'cross_bot_handoff'
+  | 'cross_bot_question'
+
+export interface TimelineEntry {
+  id: string
+  kind: string
+  actorLabel: string
+  summary: string
+  detail?: string
+  at: number
+}
+
+export interface ExternalLinkRef {
+  kind: 'pr' | 'url' | 'automation' | 'file' | 'dispatch'
+  ref: string
+  label: string
+}
+
+export interface GraphNode {
+  id: string
+  kind: GraphNodeKind
+  milestoneKind?: MilestoneKind
+  botId: string
+  itemUid?: string
+  itemNumber?: number
+  dispatchId?: string
+  sessionId?: string
+  title: string
+  subtitle?: string
+  badge?: string
+  status: NodeStatus
+  isCurrent: boolean
+  model?: string
+  agent?: string
+  startedAt?: number
+  endedAt?: number
+  updatedAt?: number
+  durationMs?: number
+  workspaceId?: string
+  terminalId?: string
+  doneMeans?: string
+  description?: string
+  summary?: string
+  links: ExternalLinkRef[]
+  timeline: TimelineEntry[]
+  eventCount?: number
+  layer: number
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface GraphEdge {
+  id: string
+  from: string
+  to: string
+  kind: GraphEdgeKind
+  label?: string
+  subject?: string
+  at?: number
+  isCrossBot?: boolean
+}
+
+export interface BotTaskBrief {
+  nodeId: string
+  itemUid?: string
+  number?: number
+  title: string
+  status: NodeStatus
+  updatedAt: number
+  currentStepLabel?: string
+  dispatchCount: number
+  crossBotCount: number
+  workspaceId?: string
+}
+
+export interface BotSummary {
+  id: string
+  name: string
+  agent: string
+  avatar?: string
+  dirPath?: string
+  workspaceId?: string
+  status: NodeStatus
+  workingCount: number
+  needsYouCount: number
+  waitingCount: number
+  done24hCount: number
+  totalVisibleItems: number
+  items: BotTaskBrief[]
+}
+
+export interface GlobalMetrics {
+  botCount: number
+  activeBots: number
+  working: number
+  needsYou: number
+  waiting: number
+  done24h: number
+  totalNodes: number
+  totalEdges: number
+  crossBotEdges: number
+}
+
+export interface AttentionTask {
+  nodeId: string
+  botId: string
+  botName: string
+  itemNumber?: number
+  title: string
+  status: NodeStatus
+  hint: string
+  updatedAt: number
+  workspaceId?: string
+}
+
+export interface BotBandHeader {
+  botId: string
+  botName: string
+  status: NodeStatus
+  y: number
+  height: number
+}
+
+export interface SourceStatus {
+  botsOk: boolean
+  itemsOk: boolean
+  orchestrationOk: boolean
+  botWorkOk: boolean
+  sessionsOk: boolean
+  warnings: string[]
+}
+
+export interface GraphSnapshot {
+  revision: number
+  generatedAt: number
+  range: TimeRange
+  sourceStatus: SourceStatus
+  metrics: GlobalMetrics
+  bots: BotSummary[]
+  attention: AttentionTask[]
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  bounds: {
+    width: number
+    height: number
+  }
+  bandHeaders: BotBandHeader[]
+}
+
+export interface OverviewPayload {
+  revision: number
+  generatedAt: number
+  metrics: GlobalMetrics
+  bots: BotSummary[]
+  attention: AttentionTask[]
+  themeOverride: ThemeOverride
+  sourceWarnings: string[]
+}
+
+export interface FocusIntent {
+  focusNodeId?: string
+  focusBotId?: string
+  range?: TimeRange
+}
+
+export interface OpenFullGraphResult {
+  opened: boolean
+  workspaceId?: string
+  workspaceName?: string
+  path?: string
+  switchedWorkspace?: boolean
+  error?: string
+}
+
+export interface NavigateResult {
+  ok: boolean
+  error?: string
+}
+
+export interface GraphUpdatedEvent {
+  revision: number
+  generatedAt: number
+  metrics: GlobalMetrics
+  bots: BotSummary[]
+  attention: AttentionTask[]
+}
+
+export interface BotGraphDocument {
+  kind: 'bot-task-graph'
+  version: number
+  mode?: 'live' | 'snapshot'
+  range?: TimeRange
+  themeOverride?: ThemeOverride
+  focusNodeId?: string
+  focusBotId?: string
+  selectedNodeId?: string
+  snapshot?: GraphSnapshot
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    'graph.getSnapshot': {
+      input?: { range?: TimeRange; forceRefresh?: boolean }
+      output: GraphSnapshot
+    }
+    'graph.getOverview': {
+      input?: { forceRefresh?: boolean }
+      output: OverviewPayload
+    }
+    'graph.openFullGraph': {
+      input?: FocusIntent
+      output: OpenFullGraphResult
+    }
+    'graph.setPreference': {
+      input: { themeOverride?: ThemeOverride }
+      output: { themeOverride: ThemeOverride }
+    }
+    'graph.navigate': {
+      input: { kind: 'workspace' | 'terminal'; workspaceId?: string; terminalId?: string }
+      output: NavigateResult
+    }
+    'graph.consumeFocusIntent': {
+      output: FocusIntent | null
+    }
+  }
+
+  interface PluginPanelEvents {
+    'graph.updated': GraphUpdatedEvent
+    'graph.focus': FocusIntent
+  }
+}
