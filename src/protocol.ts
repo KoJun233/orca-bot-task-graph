@@ -1,5 +1,6 @@
 export type TimeRange = 'active_24h' | 'active' | '7d' | 'all'
 export type ThemeOverride = 'auto' | 'dark' | 'light'
+export type CanvasViewMode = 'overview' | 'task'
 
 export type NodeStatus =
   | 'working'
@@ -11,7 +12,7 @@ export type NodeStatus =
   | 'canceled'
   | 'idle'
 
-export type GraphNodeKind = 'bot' | 'item' | 'milestone' | 'worker' | 'subagent'
+export type GraphNodeKind = 'bot' | 'item' | 'milestone' | 'worker' | 'subagent' | 'cross_bot'
 
 export type MilestoneKind =
   | 'created'
@@ -19,6 +20,7 @@ export type MilestoneKind =
   | 'needs_you'
   | 'waiting'
   | 'link'
+  | 'summary'
   | 'done'
   | 'canceled'
   | 'comment'
@@ -46,6 +48,19 @@ export interface ExternalLinkRef {
   kind: 'pr' | 'url' | 'automation' | 'file' | 'dispatch'
   ref: string
   label: string
+}
+
+export interface CrossBotLinkRef {
+  direction: 'incoming' | 'outgoing'
+  kind: 'handoff' | 'question'
+  peerBotId: string
+  peerBotName: string
+  peerTaskId?: string
+  peerTaskNumber?: number
+  peerTaskTitle?: string
+  subject: string
+  count: number
+  at: number
 }
 
 export interface GraphNode {
@@ -76,6 +91,13 @@ export interface GraphNode {
   links: ExternalLinkRef[]
   timeline: TimelineEntry[]
   eventCount?: number
+  wakeChildCount?: number
+  crossKind?: 'handoff' | 'question'
+  targetBotId?: string
+  targetBotName?: string
+  targetTaskId?: string
+  targetTaskNumber?: number
+  crossLinks?: CrossBotLinkRef[]
   layer: number
   x: number
   y: number
@@ -94,7 +116,53 @@ export interface GraphEdge {
   isCrossBot?: boolean
 }
 
+export type LifecycleStageState = 'done' | 'current' | 'blocked' | 'pending'
+
+export interface LifecycleStage {
+  id: string
+  label: string
+  state: LifecycleStageState
+  count?: number
+  at?: number
+  detail?: string
+}
+
+export interface TaskGraph {
+  taskId: string
+  botId: string
+  botName: string
+  itemUid?: string
+  itemNumber?: number
+  title: string
+  status: NodeStatus
+  updatedAt: number
+  workspaceId?: string
+  currentStepLabel?: string
+  lifecycle: LifecycleStage[]
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  bounds: {
+    width: number
+    height: number
+  }
+}
+
+export interface BotCollaborationEdge {
+  id: string
+  fromBotId: string
+  fromBotName: string
+  toBotId: string
+  toBotName: string
+  kind: 'handoff' | 'question'
+  count: number
+  latestSubject: string
+  latestAt: number
+  relatedTaskIds: string[]
+  primaryTaskId?: string
+}
+
 export interface BotTaskBrief {
+  taskId: string
   nodeId: string
   itemUid?: string
   number?: number
@@ -102,9 +170,14 @@ export interface BotTaskBrief {
   status: NodeStatus
   updatedAt: number
   currentStepLabel?: string
+  stepCount: number
   dispatchCount: number
+  subagentCount: number
   crossBotCount: number
+  crossBotKinds: ('handoff' | 'question')[]
+  hasMrLink: boolean
   workspaceId?: string
+  searchText?: string
 }
 
 export interface BotSummary {
@@ -119,6 +192,7 @@ export interface BotSummary {
   needsYouCount: number
   waitingCount: number
   done24hCount: number
+  visibleDoneCount: number
   totalVisibleItems: number
   items: BotTaskBrief[]
 }
@@ -126,6 +200,8 @@ export interface BotSummary {
 export interface GlobalMetrics {
   botCount: number
   activeBots: number
+  visibleActiveBots: number
+  visibleTasks: number
   working: number
   needsYou: number
   waiting: number
@@ -137,6 +213,7 @@ export interface GlobalMetrics {
 
 export interface AttentionTask {
   nodeId: string
+  taskId: string
   botId: string
   botName: string
   itemNumber?: number
@@ -145,14 +222,6 @@ export interface AttentionTask {
   hint: string
   updatedAt: number
   workspaceId?: string
-}
-
-export interface BotBandHeader {
-  botId: string
-  botName: string
-  status: NodeStatus
-  y: number
-  height: number
 }
 
 export interface SourceStatus {
@@ -171,14 +240,10 @@ export interface GraphSnapshot {
   sourceStatus: SourceStatus
   metrics: GlobalMetrics
   bots: BotSummary[]
+  collaborations: BotCollaborationEdge[]
   attention: AttentionTask[]
-  nodes: GraphNode[]
-  edges: GraphEdge[]
-  bounds: {
-    width: number
-    height: number
-  }
-  bandHeaders: BotBandHeader[]
+  taskOrder: string[]
+  taskGraphs: Record<string, TaskGraph>
 }
 
 export interface OverviewPayload {
@@ -194,6 +259,7 @@ export interface OverviewPayload {
 export interface FocusIntent {
   focusNodeId?: string
   focusBotId?: string
+  activeTaskId?: string
   range?: TimeRange
 }
 
@@ -223,8 +289,10 @@ export interface BotGraphDocument {
   kind: 'bot-task-graph'
   version: number
   mode?: 'live' | 'snapshot'
+  view?: CanvasViewMode
   range?: TimeRange
   themeOverride?: ThemeOverride
+  activeTaskId?: string
   focusNodeId?: string
   focusBotId?: string
   selectedNodeId?: string

@@ -21,26 +21,34 @@ export function statusLabel(status: NodeStatus): string {
   }
 }
 
-export function nodeKindLabel(kind: GraphNodeKind, milestoneKind?: MilestoneKind): string {
-  if (kind === 'bot') return 'Bot 节点'
-  if (kind === 'item') return '任务单'
-  if (kind === 'worker') return 'Worker 执行'
+export function nodeKindLabel(
+  kind: GraphNodeKind,
+  milestoneKind?: MilestoneKind,
+  crossKind?: 'handoff' | 'question'
+): string {
+  if (kind === 'bot') return 'Bot'
+  if (kind === 'item') return '任务'
+  if (kind === 'worker') return 'Worker'
   if (kind === 'subagent') return 'Subagent'
+  if (kind === 'cross_bot') {
+    return crossKind === 'handoff' ? '跨 Bot 派发' : '跨 Bot 问询'
+  }
   switch (milestoneKind) {
-    case 'created':
-      return '建单里程碑'
     case 'needs_you':
-      return '待拍板节点'
     case 'waiting':
-      return '等待节点'
+      return '当前卡点'
     case 'link':
-      return '关联资源'
+      return 'MR 产出'
+    case 'summary':
+      return '进展摘要'
+    case 'created':
+      return '建单'
     case 'done':
-      return '完成节点'
+      return '已完成'
     case 'canceled':
-      return '取消节点'
+      return '已取消'
     default:
-      return '进展节点'
+      return '进展'
   }
 }
 
@@ -49,7 +57,7 @@ export function edgeKindLabel(kind: GraphEdgeKind): string {
     case 'owns':
       return '归属任务'
     case 'flow':
-      return '主干流转'
+      return '阶段推进'
     case 'follow_up':
       return '追派'
     case 'retry':
@@ -59,7 +67,7 @@ export function edgeKindLabel(kind: GraphEdgeKind): string {
     case 'subagent':
       return 'Subagent'
     case 'cross_bot_handoff':
-      return '跨 Bot 转交'
+      return '跨 Bot 派发'
     case 'cross_bot_question':
       return '跨 Bot 问询'
   }

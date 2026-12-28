@@ -16,11 +16,13 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
         kind: 'bot-task-graph',
         version: typeof parsed.version === 'number' ? parsed.version : 1,
         mode: parsed.mode === 'snapshot' ? 'snapshot' : 'live',
+        view: parsed.view === 'task' ? 'task' : parsed.view === 'overview' ? 'overview' : undefined,
         range: parsed.range,
         themeOverride:
           parsed.themeOverride === 'dark' || parsed.themeOverride === 'light'
             ? parsed.themeOverride
             : undefined,
+        activeTaskId: parsed.activeTaskId,
         focusNodeId: parsed.focusNodeId,
         focusBotId: parsed.focusBotId,
         selectedNodeId: parsed.selectedNodeId,
@@ -46,7 +48,9 @@ export function mergeBotGraphDoc(
   if (JSON.stringify(outside) === JSON.stringify(base)) return mine
   return {
     ...outside,
+    view: mine.view ?? outside.view,
     range: mine.range ?? outside.range,
+    activeTaskId: mine.activeTaskId ?? outside.activeTaskId,
     focusBotId: mine.focusBotId ?? outside.focusBotId,
     focusNodeId: mine.focusNodeId ?? outside.focusNodeId
   }

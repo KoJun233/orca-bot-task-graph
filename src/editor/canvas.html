@@ -8,159 +8,192 @@
     <link rel="stylesheet" href="./canvas.css" />
   </head>
   <body>
-    <div id="shell" class="cockpit">
-      <!-- Top Command Toolbar -->
-      <header class="toolbar">
-        <div class="toolbar-left">
-          <button id="btn-toggle-nav" class="tool-btn" type="button" title="展开/收起左侧导航">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-              <path d="M9 3v18"></path>
-            </svg>
-          </button>
-          <div class="toolbar-brand">
+    <div id="shell" class="app-shell" data-view="overview">
+      <!-- ==================== L1 · GLOBAL OVERVIEW ==================== -->
+      <section id="l1-view" class="view-pane l1-view">
+        <header class="topbar l1-topbar">
+          <div class="topbar-left">
             <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="4" width="5" height="5" rx="1"></rect>
                 <rect x="16" y="4" width="5" height="5" rx="1"></rect>
                 <rect x="9.5" y="15" width="5" height="5" rx="1"></rect>
                 <path d="M8 6.5h8M5.5 9v3a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V9M12 14v1"></path>
               </svg>
             </span>
-            <span class="toolbar-title">Bot 任务图谱</span>
-            <span id="live-pill" class="live-pill">
+            <h1 class="brand-title">Bot 任务图谱</h1>
+            <span id="l1-stats-pill" class="stats-pill">
               <span class="live-dot"></span>
-              <span id="live-pill-text">连接中</span>
+              <span id="l1-stats-text">加载中…</span>
             </span>
           </div>
-        </div>
 
-        <div class="toolbar-center">
-          <div id="range-segment" class="segmented" role="tablist" aria-label="时间范围">
-            <button class="seg-btn active" type="button" data-range="active_24h">活跃 + 24h</button>
-            <button class="seg-btn" type="button" data-range="active">仅活跃</button>
-            <button class="seg-btn" type="button" data-range="7d">近 7 天</button>
-            <button class="seg-btn" type="button" data-range="all">全部历史</button>
+          <div class="topbar-center">
+            <div id="range-segment" class="segmented" role="tablist" aria-label="时间范围">
+              <button class="seg-btn active" type="button" data-range="active_24h">活跃 + 24h</button>
+              <button class="seg-btn" type="button" data-range="active">仅活跃</button>
+              <button class="seg-btn" type="button" data-range="7d">近 7 天</button>
+              <button class="seg-btn" type="button" data-range="all">全部历史</button>
+            </div>
+
+            <div class="search-box">
+              <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <input
+                id="search-input"
+                type="search"
+                placeholder="搜索 Bot / #任务号 / 标题 / Worker…"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="btn-clear-search" class="search-clear" type="button" hidden title="清除搜索">×</button>
+            </div>
           </div>
 
-          <div class="search-box">
-            <svg class="search-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8"></circle>
-              <path d="m21 21-4.3-4.3"></path>
-            </svg>
-            <input
-              id="search-input"
-              type="search"
-              placeholder="搜索 Bot / #任务号 / 标题 / Worker…"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button id="btn-clear-search" class="search-clear" type="button" hidden title="清除搜索">×</button>
+          <div class="topbar-right">
+            <button id="btn-l1-refresh" class="icon-btn" type="button" title="手动刷新本地数据">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+                <path d="M3 3v5h5"></path>
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+                <path d="M16 16h5v5"></path>
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div id="l1-scroll" class="l1-scroll">
+          <div class="l1-container">
+            <!-- Collapsible Bot Collaboration Topology Strip -->
+            <section id="collab-strip" class="collab-strip" hidden>
+              <div class="collab-head">
+                <div class="collab-head-left">
+                  <span class="collab-title">Bot 协作拓扑</span>
+                  <span id="collab-count" class="collab-count">0 条协作</span>
+                  <div id="collab-active-bar" class="collab-active-bar" hidden>
+                    <span id="collab-active-label"></span>
+                    <button id="btn-collab-drill" class="collab-drill-btn" type="button" hidden>进入关联任务 →</button>
+                    <button id="btn-collab-clear" class="collab-clear-btn" type="button">清除高亮</button>
+                  </div>
+                </div>
+                <button id="btn-toggle-collab" class="ghost-btn compact" type="button" aria-expanded="true">
+                  <span id="collab-toggle-text">收起</span>
+                  <svg class="collab-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m18 15-6-6-6 6"></path>
+                  </svg>
+                </button>
+              </div>
+              <div id="collab-body" class="collab-body">
+                <svg id="collab-svg" class="collab-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+              </div>
+            </section>
+
+            <!-- Active Bot Sections Card Wall -->
+            <div id="bot-sections" class="bot-sections"></div>
+
+            <!-- Empty State -->
+            <div id="l1-empty" class="l1-empty" hidden>
+              <div class="empty-card">
+                <h3 id="l1-empty-title">当前范围内暂无匹配任务</h3>
+                <p id="l1-empty-desc">可切换至「近 7 天」或「全部历史」，或清除搜索关键字查看完整任务墙。</p>
+                <button id="btn-empty-show-all" class="primary-btn" type="button">切换至全部历史</button>
+              </div>
+            </div>
+
+            <!-- Folded Idle Bots Bar -->
+            <footer id="idle-bots-bar" class="idle-bots-bar" hidden>
+              <span id="idle-bots-label" class="idle-label">空闲 Bot</span>
+              <div id="idle-bots-pills" class="idle-pills"></div>
+            </footer>
           </div>
         </div>
+      </section>
 
-        <div class="toolbar-right">
-          <button id="btn-cross-bot" class="tool-pill active" type="button" title="显示或隐藏跨 Bot 唤醒连线">
-            <span class="cross-swatch"></span>
-            <span>跨 Bot 连线</span>
-            <span id="cross-bot-count" class="pill-count">0</span>
-          </button>
-
-          <div class="zoom-group" aria-label="画布缩放控制">
-            <button id="btn-zoom-out" class="tool-btn compact" type="button" title="缩小">−</button>
-            <span id="zoom-label" class="zoom-label">100%</span>
-            <button id="btn-zoom-in" class="tool-btn compact" type="button" title="放大">+</button>
-            <button id="btn-fit-view" class="tool-btn fit-btn" type="button" title="适配全图 (双击空白处)">适配全图</button>
-          </div>
-
-          <button id="btn-refresh" class="tool-btn" type="button" title="手动刷新本地数据">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-              <path d="M3 3v5h5"></path>
-              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
-              <path d="M16 16h5v5"></path>
-            </svg>
-          </button>
-        </div>
-      </header>
-
-      <!-- Main 3-Pane Body -->
-      <div class="workspace-body">
-        <!-- Left Bot & Task Navigation Rail -->
-        <aside id="nav-rail" class="nav-rail">
-          <div class="nav-top">
-            <button id="btn-overview-all" class="overview-btn active" type="button">
-              <span class="overview-left">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="3" width="7" height="7" rx="1"></rect>
-                  <rect x="14" y="3" width="7" height="7" rx="1"></rect>
-                  <rect x="3" y="14" width="7" height="7" rx="1"></rect>
-                  <rect x="14" y="14" width="7" height="7" rx="1"></rect>
-                </svg>
-                <span>全部 Bot 总览</span>
-              </span>
-              <span id="nav-total-badge" class="pill-count">0</span>
+      <!-- ==================== L2 · SINGLE-TASK 2D GRAPH ==================== -->
+      <section id="l2-view" class="view-pane l2-view" hidden>
+        <header class="topbar l2-topbar">
+          <div class="l2-top-left">
+            <button id="btn-back-overview" class="back-btn" type="button" title="返回 L1 全局总览 (Esc)">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m15 18-6-6 6-6"></path>
+              </svg>
+              <span>返回总览</span>
             </button>
 
-            <div class="nav-kpis">
-              <span class="nkpi"><span class="status-dot" data-status="working"></span><b id="nk-work">0</b>运行</span>
-              <span class="nkpi"><span class="status-dot" data-status="needs_you"></span><b id="nk-needs">0</b>拍板</span>
-              <span class="nkpi"><span class="status-dot" data-status="waiting"></span><b id="nk-wait">0</b>等待</span>
-              <span class="nkpi"><span class="status-dot" data-status="done"></span><b id="nk-done">0</b>24h</span>
+            <span class="crumb-divider">/</span>
+
+            <div class="task-switcher-wrap">
+              <button id="btn-task-switcher" class="task-switcher-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                <span id="l2-crumb-bot" class="crumb-bot"></span>
+                <span class="crumb-slash">/</span>
+                <span id="l2-crumb-num" class="crumb-num"></span>
+                <span id="l2-crumb-title" class="crumb-title"></span>
+                <svg class="switcher-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m6 9 6 6 6-6"></path>
+                </svg>
+              </button>
+              <div id="task-switcher-menu" class="task-switcher-menu" role="listbox" hidden></div>
             </div>
           </div>
 
-          <div id="nav-tree" class="nav-tree"></div>
-        </aside>
+          <!-- Compact Top Lifecycle Progress Strip -->
+          <div id="l2-lifecycle" class="lifecycle-strip" aria-label="任务生命周期进度"></div>
 
-        <!-- Center Interactive 2D Graph Viewport -->
-        <main id="viewport" class="viewport">
-          <div id="focus-banner" class="focus-banner" hidden>
-            <span id="focus-banner-text"></span>
-            <button id="btn-reset-focus" class="banner-reset" type="button">返回全局</button>
-          </div>
-
-          <div id="stage" class="stage">
-            <div id="bands-layer" class="bands-layer"></div>
-            <svg id="edges-layer" class="edges-layer" xmlns="http://www.w3.org/2000/svg"></svg>
-            <div id="nodes-layer" class="nodes-layer"></div>
-          </div>
-
-          <div id="empty-state" class="canvas-empty" hidden>
-            <div class="empty-card">
-              <h3>当前时间范围内暂无匹配任务</h3>
-              <p>可切换至「近 7 天」或「全部历史」，或清除搜索关键字查看完整图谱。</p>
-              <button id="btn-empty-show-all" class="empty-action" type="button">切换至全部历史</button>
+          <div class="l2-top-right">
+            <div class="zoom-group" aria-label="画布缩放控制">
+              <button id="btn-zoom-out" class="icon-btn compact" type="button" title="缩小">−</button>
+              <button id="btn-zoom-reset" class="zoom-label-btn" type="button" title="重置为 100%">100%</button>
+              <button id="btn-zoom-in" class="icon-btn compact" type="button" title="放大">+</button>
+              <button id="btn-fit-view" class="ghost-btn fit-btn" type="button" title="适配全图 (双击空白处)">适配全图</button>
             </div>
+            <button id="btn-l2-refresh" class="icon-btn" type="button" title="刷新任务图谱">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+                <path d="M3 3v5h5"></path>
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+                <path d="M16 16h5v5"></path>
+              </svg>
+            </button>
           </div>
+        </header>
 
-          <!-- Floating Legend -->
-          <div class="legend-bar" aria-label="图例说明">
-            <span class="legend-item"><span class="status-dot" data-status="working"></span>当前执行</span>
-            <span class="legend-item"><span class="status-dot" data-status="needs_you"></span>待拍板</span>
-            <span class="legend-item"><span class="status-dot" data-status="waiting"></span>等待中</span>
-            <span class="legend-item"><span class="status-dot" data-status="done"></span>已完成</span>
-            <span class="legend-sep"></span>
-            <span class="legend-item"><span class="edge-line followup"></span>追派 / 返工</span>
-            <span class="legend-item"><span class="edge-line subagent"></span>Subagent</span>
-            <span class="legend-item"><span class="edge-line handoff"></span>跨 Bot 转交</span>
-            <span class="legend-item"><span class="edge-line question"></span>跨 Bot 问询</span>
-          </div>
-        </main>
-
-        <!-- Right Detail Inspector Drawer (collapsed by default) -->
-        <aside id="inspector" class="inspector collapsed" aria-hidden="true">
-          <div class="inspector-head">
-            <div class="inspector-badges">
-              <span id="insp-kind" class="insp-kind">节点详情</span>
-              <span id="insp-status" class="status-pill" data-status="idle">空闲</span>
+        <div class="l2-body">
+          <!-- 100% Full-Width 2D Interactive Canvas -->
+          <main id="viewport" class="viewport">
+            <div id="stage" class="stage">
+              <svg id="edges-layer" class="edges-layer" xmlns="http://www.w3.org/2000/svg"></svg>
+              <div id="nodes-layer" class="nodes-layer"></div>
             </div>
-            <button id="btn-close-inspector" class="tool-btn compact" type="button" title="关闭抽屉 (Esc)">×</button>
-          </div>
 
-          <div id="inspector-body" class="inspector-body"></div>
-        </aside>
-      </div>
+            <!-- Minimalist Floating Legend -->
+            <div class="legend-bar" aria-label="图例说明">
+              <span class="legend-item"><span class="status-dot" data-status="working"></span>运行中</span>
+              <span class="legend-item"><span class="status-dot" data-status="needs_you"></span>待拍板</span>
+              <span class="legend-item"><span class="status-dot" data-status="waiting"></span>等待中</span>
+              <span class="legend-item"><span class="status-dot" data-status="done"></span>已完成</span>
+              <span class="legend-sep"></span>
+              <span class="legend-item"><span class="edge-line followup"></span>追派 / 返工</span>
+              <span class="legend-item"><span class="edge-line subworker"></span>子 Worker</span>
+              <span class="legend-item"><span class="edge-line subagent"></span>Subagent</span>
+              <span class="legend-item"><span class="edge-line question"></span>跨 Bot</span>
+            </div>
+          </main>
+
+          <!-- Right On-Demand Inspector Drawer (collapsed by default) -->
+          <aside id="inspector" class="inspector collapsed" aria-hidden="true">
+            <div class="inspector-head">
+              <div class="inspector-badges">
+                <span id="insp-kind" class="insp-kind">节点详情</span>
+                <span id="insp-status" class="status-pill" data-status="idle">空闲</span>
+              </div>
+              <button id="btn-close-inspector" class="icon-btn compact" type="button" title="关闭详情 (Esc)">×</button>
+            </div>
+            <div id="inspector-body" class="inspector-body"></div>
+          </aside>
+        </div>
+      </section>
     </div>
 
     <script type="module" src="./canvas.ts"></script>

@@ -1,243 +1,227 @@
-import type { BotBandHeader, BotSummary, GraphEdge, GraphNode } from './protocol.ts'
+import type { GraphEdge, GraphNode } from './protocol.ts'
 
-const CANVAS_PAD_X = 116
-const CANVAS_PAD_Y = 32
-const COL_GAP = 56
-const BRANCH_GAP = 32
-const BRANCH_INDENT = 66
-const ITEM_GAP = 34
-const BOT_BAND_GAP = 36
-const BAND_PAD_TOP = 38
-const BAND_PAD_BOTTOM = 24
+export const L2_NODE_WIDTH = 246
+export const L2_NODE_HEIGHT = 104
+export const L2_TRUNK_OFFSET_X = 24
+
+const PAD_X = 52
+const PAD_Y = 48
+const SPINE_COL_GAP = 64
+const BASE_BRANCH_INDENT = 118
+const BRANCH_GAP_Y = 26
+const FIRST_BRANCH_GAP_Y = 30
+const SUBTREE_CLEARANCE_X = 28
 
 const WAKE_EDGE_KINDS = new Set<GraphEdge['kind']>([
   'follow_up',
   'retry',
   'sub_worker',
-  'subagent'
+  'subagent',
+  'cross_bot_handoff',
+  'cross_bot_question'
 ])
 
-export interface LayoutResult {
-  bounds: { width: number; height: number }
-  bandHeaders: BotBandHeader[]
+export interface TaskLayoutBounds {
+  width: number
+  height: number
 }
 
 /**
- * Deterministic swimlane + layered DAG layout.
- * Guarantees zero AABB overlap across all nodes:
- * - Each Bot gets a clean horizontal swimlane band.
- * - Each Item inside a Bot band gets a disjoint vertical strip.
- * - Within an Item strip, Row 0 is the left-to-right milestone spine (owns + flow edges),
- *   and Rows 1..k hold wake-child chains (follow_up / retry / sub_worker / subagent)
- *   placed strictly below parent rows with zero horizontal or vertical overlap.
+ * Estimates the rendered pixel width of a compact edge pill label so horizontal
+ * branch arms always fit the label cleanly without touching the vertical trunk or child card.
  */
-export function layoutGraph(
-  nodes: GraphNode[],
-  edges: GraphEdge[],
-  bots: BotSummary[]
-): LayoutResult {
+export function estimateEdgePillWidth(label: string | undefined): number {
+  if (!label) return 0
+  let units = 0
+  for (const ch of label) {
+    units += ch.charCodeAt(0) > 127 ? 11.2 : 6.8
+  }
+  return Math.max(44, Math.ceil(units + 18))
+}
+
+function branchIndentForEdge(edge: GraphEdge | undefined): number {
+  const pillW = estimateEdgePillWidth(edge?.label)
+  if (pillW === 0) return BASE_BRANCH_INDENT
+  // Trunk at +24, corner radius ~10, small breathing margins + arrowhead -> pillW + 52
+  return Math.max(BASE_BRANCH_INDENT, L2_TRUNK_OFFSET_X + pillW + 40)
+}
+
+/**
+ * Deterministic L2 Single-Task DAG layout.
+ *
+ * Visual guarantees:
+ * 1. Row 0 is the clean left-to-right real-work spine (Task Root -> Workers -> MR -> Active Blocker).
+ * 2. Every wake child (follow_up / retry / sub_worker / subagent / cross_bot) branches strictly
+ *    BELOW its parent node, indented to the right with a clean horizontal arm for its edge pill.
+ * 3. Zero AABB overlap across all nodes.
+ * 4. Right-to-left spine branch placement guarantees zero vertical trunk crossing through any
+ *    sibling or earlier spine node's wake subtree, and zero wrap-around edge lines.
+ */
+export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLayoutBounds {
+  if (nodes.length === 0) {
+    return { width: 640, height: 360 }
+  }
+
   const nodeMap = new Map<string, GraphNode>(nodes.map((n) => [n.id, n]))
   const flowChildren = new Map<string, string[]>()
-  const wakeChildren = new Map<string, string[]>()
-  const ownsChildren = new Map<string, string[]>()
+  const wakeChildren = new Map<string, { to: string; edge: GraphEdge }[]>()
 
   for (const edge of edges) {
-    if (edge.isCrossBot) continue
-    if (edge.kind === 'owns') {
-      const arr = ownsChildren.get(edge.from) ?? []
-      arr.push(edge.to)
-      ownsChildren.set(edge.from, arr)
-    } else if (edge.kind === 'flow') {
+    if (edge.kind === 'flow') {
       const arr = flowChildren.get(edge.from) ?? []
       arr.push(edge.to)
       flowChildren.set(edge.from, arr)
     } else if (WAKE_EDGE_KINDS.has(edge.kind)) {
       const arr = wakeChildren.get(edge.from) ?? []
-      arr.push(edge.to)
+      arr.push({ to: edge.to, edge })
       wakeChildren.set(edge.from, arr)
     }
   }
 
-  // Order bot nodes according to BotSummary priority
-  const botNodes = nodes.filter((n) => n.kind === 'bot')
-  const botOrder = new Map<string, number>(bots.map((b, idx) => [b.id, idx]))
-  botNodes.sort((a, b) => (botOrder.get(a.botId) ?? 999) - (botOrder.get(b.botId) ?? 999))
-
+  // Trace horizontal spine starting from the task root ('item') or first node
+  const rootNode = nodes.find((n) => n.kind === 'item') ?? nodes[0]
   const placed = new Set<string>()
-  const bandHeaders: BotBandHeader[] = []
-  let cursorY = CANVAS_PAD_Y
-  let maxX = CANVAS_PAD_X + 600
+  const spine: GraphNode[] = []
 
-  // Helper: recursively lay out a wake subtree starting at (startX, startY),
-  // returning { maxRight, maxBottom }.
+  let curr: GraphNode | undefined = rootNode
+  while (curr && !placed.has(curr.id)) {
+    placed.add(curr.id)
+    spine.push(curr)
+    const nextIds: string[] = (flowChildren.get(curr.id) ?? []).filter((id) => !placed.has(id))
+    curr = nextIds.length > 0 ? nodeMap.get(nextIds[0]) : undefined
+  }
+
+  // Place spine nodes horizontally along Row 0
+  const spineMaxHeight = Math.max(...spine.map((n) => n.height))
+  let spineX = PAD_X
+  let maxX = PAD_X + 320
+  for (const sNode of spine) {
+    sNode.x = spineX
+    sNode.y = PAD_Y + Math.round((spineMaxHeight - sNode.height) / 2)
+    spineX += sNode.width + SPINE_COL_GAP
+    maxX = Math.max(maxX, sNode.x + sNode.width)
+  }
+
+  const spineBottom = PAD_Y + spineMaxHeight
+  let maxY = spineBottom
+
+  // Recursive subtree layout strictly below parent (nested children drop below & indent right)
   const layoutWakeSubtree = (
     nodeId: string,
     startX: number,
     startY: number
-  ): { maxRight: number; maxBottom: number } => {
+  ): { ids: string[]; maxRight: number; maxBottom: number } => {
     const node = nodeMap.get(nodeId)
     if (!node || placed.has(nodeId)) {
-      return { maxRight: startX, maxBottom: startY }
+      return { ids: [], maxRight: startX, maxBottom: startY }
     }
     placed.add(nodeId)
     node.x = startX
     node.y = startY
 
+    const ids: string[] = [nodeId]
     let maxRight = node.x + node.width
     let maxBottom = node.y + node.height
 
-    const children = (wakeChildren.get(nodeId) ?? []).filter((id) => !placed.has(id))
-    if (children.length === 0) {
-      return { maxRight, maxBottom }
-    }
-
-    // First wake child flows horizontally to the right if it is a follow_up / retry continuation;
-    // additional wake children stack cleanly underneath with BRANCH_GAP!
-    let childY = startY
-    for (let idx = 0; idx < children.length; idx += 1) {
-      const childId = children[idx]
-      const childX = idx === 0 ? node.x + node.width + COL_GAP : node.x + node.width + COL_GAP
-      const box = layoutWakeSubtree(childId, childX, childY)
+    const children = (wakeChildren.get(nodeId) ?? []).filter((c) => !placed.has(c.to))
+    let childY = node.y + node.height + BRANCH_GAP_Y
+    for (const child of children) {
+      const childX = node.x + branchIndentForEdge(child.edge)
+      const box = layoutWakeSubtree(child.to, childX, childY)
+      ids.push(...box.ids)
       maxRight = Math.max(maxRight, box.maxRight)
       maxBottom = Math.max(maxBottom, box.maxBottom)
-      childY = box.maxBottom + BRANCH_GAP
+      childY = box.maxBottom + BRANCH_GAP_Y
     }
 
-    return { maxRight, maxBottom }
+    return { ids, maxRight, maxBottom }
   }
 
-  for (const botNode of botNodes) {
-    const bandTop = cursorY
-    const contentStartY = bandTop + BAND_PAD_TOP
-    const itemIds = (ownsChildren.get(botNode.id) ?? []).filter((id) => nodeMap.has(id))
+  // Place wake subtrees for spine nodes from RIGHT TO LEFT!
+  // Because spine nodes satisfy S[0].x < S[1].x < ... < S[m].x:
+  // If an earlier subtree T[i] extends right into a later spine node S[j]'s trunk zone,
+  // shifting T[i] below T[j] guarantees S[j]'s trunk stops ABOVE T[i] while S[i]'s trunk
+  // passes cleanly to the LEFT of T[j] — zero crossings and zero overlaps!
+  interface PlacedSpineBranch {
+    trunkX: number
+    minX: number
+    maxRight: number
+    top: number
+    bottom: number
+  }
+  const placedBranches: PlacedSpineBranch[] = []
 
-    if (itemIds.length === 0) {
-      botNode.x = CANVAS_PAD_X
-      botNode.y = contentStartY
-      placed.add(botNode.id)
-      const bandHeight = BAND_PAD_TOP + botNode.height + BAND_PAD_BOTTOM
-      bandHeaders.push({
-        botId: botNode.botId,
-        botName: botNode.title,
-        status: botNode.status,
-        y: bandTop,
-        height: bandHeight
-      })
-      maxX = Math.max(maxX, botNode.x + botNode.width)
-      cursorY = bandTop + bandHeight + BOT_BAND_GAP
-      continue
+  for (let i = spine.length - 1; i >= 0; i -= 1) {
+    const sNode = spine[i]
+    const wakes = (wakeChildren.get(sNode.id) ?? []).filter((c) => !placed.has(c.to))
+    if (wakes.length === 0) continue
+
+    const baseTop = spineBottom + FIRST_BRANCH_GAP_Y
+    const groupIds: string[] = []
+    let cursorY = baseTop
+    let groupMinX = Infinity
+    let groupMaxRight = sNode.x + L2_TRUNK_OFFSET_X
+    let groupBottom = baseTop
+
+    for (const wake of wakes) {
+      const childX = sNode.x + branchIndentForEdge(wake.edge)
+      const box = layoutWakeSubtree(wake.to, childX, cursorY)
+      groupIds.push(...box.ids)
+      groupMinX = Math.min(groupMinX, childX)
+      groupMaxRight = Math.max(groupMaxRight, box.maxRight)
+      groupBottom = Math.max(groupBottom, box.maxBottom)
+      cursorY = box.maxBottom + BRANCH_GAP_Y
     }
 
-    let itemCursorY = contentStartY
-    const itemStartX = CANVAS_PAD_X + botNode.width + COL_GAP
-
-    for (const itemId of itemIds) {
-      const itemNode = nodeMap.get(itemId)
-      if (!itemNode || placed.has(itemId)) continue
-
-      // Trace horizontal spine starting at itemNode
-      const spine: GraphNode[] = []
-      let curr: GraphNode | undefined = itemNode
-      while (curr && !placed.has(curr.id)) {
-        placed.add(curr.id)
-        spine.push(curr)
-        const nextIds: string[] = (flowChildren.get(curr.id) ?? []).filter((id) => !placed.has(id))
-        curr = nextIds.length > 0 ? nodeMap.get(nextIds[0]) : undefined
+    // Check if this subtree horizontally collides with any already-placed right-side branch OR its trunk
+    let requiredTop = baseTop
+    for (const rightBranch of placedBranches) {
+      const rightLeftBound = Math.min(rightBranch.trunkX, rightBranch.minX)
+      if (groupMaxRight + SUBTREE_CLEARANCE_X > rightLeftBound) {
+        requiredTop = Math.max(requiredTop, rightBranch.bottom + BRANCH_GAP_Y)
       }
-
-      // Place spine left-to-right at Row 0 of this item strip
-      const spineMaxHeight = Math.max(...spine.map((n) => n.height))
-      let spineX = itemStartX
-      for (const sNode of spine) {
-        sNode.x = spineX
-        // Vertically center shorter milestone cards with taller item/worker cards along the spine
-        sNode.y = itemCursorY + Math.round((spineMaxHeight - sNode.height) / 2)
-        spineX += sNode.width + COL_GAP
-        maxX = Math.max(maxX, sNode.x + sNode.width)
-      }
-
-      let stripBottom = itemCursorY + spineMaxHeight
-
-      // Place wake children branching strictly BELOW the spine row (guaranteeing zero collision with spine!)
-      // Track occupied horizontal ranges on sub-rows to pack cleanly when possible without overlapping
-      interface SubRow {
-        top: number
-        bottom: number
-        maxRight: number
-      }
-      const subRows: SubRow[] = []
-
-      for (const sNode of spine) {
-        const wakes = (wakeChildren.get(sNode.id) ?? []).filter((id) => !placed.has(id))
-        if (wakes.length === 0) continue
-
-        for (const wakeId of wakes) {
-          const desiredX = sNode.x + BRANCH_INDENT
-          // Only reuse the bottom-most sub-row (nothing exists below it) when safely right of its maxRight
-          const lastRow = subRows.length > 0 ? subRows[subRows.length - 1] : undefined
-          let chosenRow =
-            lastRow && desiredX >= lastRow.maxRight + COL_GAP ? lastRow : undefined
-          let targetY: number
-          if (chosenRow) {
-            targetY = chosenRow.top
-          } else {
-            const prevBottom = lastRow ? lastRow.bottom : stripBottom
-            targetY = prevBottom + BRANCH_GAP
-            chosenRow = { top: targetY, bottom: targetY, maxRight: desiredX }
-            subRows.push(chosenRow)
-          }
-
-          const box = layoutWakeSubtree(wakeId, desiredX, targetY)
-          chosenRow.maxRight = Math.max(chosenRow.maxRight, box.maxRight)
-          chosenRow.bottom = Math.max(chosenRow.bottom, box.maxBottom)
-          maxX = Math.max(maxX, box.maxRight)
-          stripBottom = Math.max(stripBottom, box.maxBottom)
-        }
-      }
-
-      itemCursorY = stripBottom + ITEM_GAP
     }
 
-    const itemsBottom = itemCursorY - ITEM_GAP
-    const contentHeight = Math.max(botNode.height, itemsBottom - contentStartY)
+    const deltaY = requiredTop - baseTop
+    if (deltaY > 0) {
+      for (const id of groupIds) {
+        const n = nodeMap.get(id)
+        if (n) n.y += deltaY
+      }
+      groupBottom += deltaY
+    }
 
-    // Center Bot node vertically within its swimlane content area
-    botNode.x = CANVAS_PAD_X
-    botNode.y = contentStartY + Math.round((contentHeight - botNode.height) / 2)
-    placed.add(botNode.id)
-
-    const bandHeight = BAND_PAD_TOP + contentHeight + BAND_PAD_BOTTOM
-    bandHeaders.push({
-      botId: botNode.botId,
-      botName: botNode.title,
-      status: botNode.status,
-      y: bandTop,
-      height: bandHeight
+    placedBranches.push({
+      trunkX: sNode.x + L2_TRUNK_OFFSET_X,
+      minX: groupMinX,
+      maxRight: groupMaxRight,
+      top: requiredTop,
+      bottom: groupBottom
     })
-    cursorY = bandTop + bandHeight + BOT_BAND_GAP
+
+    maxX = Math.max(maxX, groupMaxRight)
+    maxY = Math.max(maxY, groupBottom)
   }
 
-  // Safety net: place any remaining unplaced nodes cleanly in a bottom overflow row
+  // Safety net: place any disconnected nodes cleanly below everything else
   const unplaced = nodes.filter((n) => !placed.has(n.id))
   if (unplaced.length > 0) {
-    let ox = CANVAS_PAD_X
-    let maxH = 0
+    let ox = PAD_X
+    let oy = maxY + BRANCH_GAP_Y + 12
+    let rowH = 0
     for (const n of unplaced) {
       n.x = ox
-      n.y = cursorY
+      n.y = oy
       placed.add(n.id)
-      ox += n.width + COL_GAP
-      maxH = Math.max(maxH, n.height)
+      ox += n.width + SPINE_COL_GAP
+      rowH = Math.max(rowH, n.height)
       maxX = Math.max(maxX, n.x + n.width)
     }
-    cursorY += maxH + BOT_BAND_GAP
+    maxY = Math.max(maxY, oy + rowH)
   }
 
   return {
-    bounds: {
-      width: Math.max(960, maxX + 48),
-      height: Math.max(540, cursorY + CANVAS_PAD_Y)
-    },
-    bandHeaders
+    width: Math.max(560, maxX + PAD_X),
+    height: Math.max(260, maxY + PAD_Y)
   }
 }

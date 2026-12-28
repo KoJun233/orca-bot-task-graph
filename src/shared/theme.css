@@ -2,12 +2,14 @@
 :root {
   --btg-bg: var(--orca-background, #0d1117);
   --btg-surface: var(--orca-card, #161b22);
+  --btg-surface-hover: color-mix(in srgb, var(--btg-surface) 88%, var(--btg-fg) 6%);
   --btg-elevated: var(--orca-popover, #1c222b);
   --btg-muted-bg: var(--orca-muted, #21262d);
   --btg-fg: var(--orca-foreground, #e6edf3);
   --btg-card-fg: var(--orca-card-foreground, #e6edf3);
   --btg-fg-muted: var(--orca-muted-foreground, #8b949e);
   --btg-border: var(--orca-border, #30363d);
+  --btg-border-subtle: color-mix(in srgb, var(--btg-border) 68%, transparent);
   --btg-input: var(--orca-input, #30363d);
   --btg-primary: var(--orca-primary, #3b82f6);
   --btg-primary-fg: var(--orca-primary-foreground, #ffffff);
@@ -16,7 +18,7 @@
   --btg-accent: var(--orca-accent, rgba(59, 130, 246, 0.14));
   --btg-accent-fg: var(--orca-accent-foreground, #e6edf3);
   --btg-ring: var(--orca-ring, #3b82f6);
-  --btg-radius: var(--orca-radius, 8px);
+  --btg-radius: var(--orca-radius, 10px);
   --btg-font-sans: var(
     --orca-font-sans,
     -apple-system,
@@ -37,32 +39,36 @@
     monospace
   );
 
-  /* Semantic status palette — dark default */
+  /* Semantic status palette — crisp dark mode */
   --st-working: #38bdf8;
-  --st-working-soft: color-mix(in srgb, #38bdf8 16%, var(--btg-surface));
-  --st-working-border: color-mix(in srgb, #38bdf8 55%, var(--btg-border));
+  --st-working-ink: #7dd3fc;
+  --st-working-soft: color-mix(in srgb, #38bdf8 15%, var(--btg-surface));
+  --st-working-border: color-mix(in srgb, #38bdf8 52%, var(--btg-border));
 
   --st-needs-you: #f59e0b;
-  --st-needs-you-soft: color-mix(in srgb, #f59e0b 17%, var(--btg-surface));
-  --st-needs-you-border: color-mix(in srgb, #f59e0b 72%, var(--btg-border));
+  --st-needs-you-ink: #fbbf24;
+  --st-needs-you-soft: color-mix(in srgb, #f59e0b 16%, var(--btg-surface));
+  --st-needs-you-border: color-mix(in srgb, #f59e0b 68%, var(--btg-border));
 
   --st-waiting: #a78bfa;
+  --st-waiting-ink: #c4b5fd;
   --st-waiting-soft: color-mix(in srgb, #a78bfa 16%, var(--btg-surface));
-  --st-waiting-border: color-mix(in srgb, #a78bfa 55%, var(--btg-border));
+  --st-waiting-border: color-mix(in srgb, #a78bfa 56%, var(--btg-border));
 
   --st-done: #34d399;
-  --st-done-soft: color-mix(in srgb, #34d399 14%, var(--btg-surface));
+  --st-done-ink: #6ee7b7;
+  --st-done-soft: color-mix(in srgb, #34d399 13%, var(--btg-surface));
   --st-done-border: color-mix(in srgb, #34d399 42%, var(--btg-border));
 
   --st-failed: #f87171;
-  --st-failed-soft: color-mix(in srgb, #f87171 16%, var(--btg-surface));
+  --st-failed-ink: #fca5a5;
+  --st-failed-soft: color-mix(in srgb, #f87171 15%, var(--btg-surface));
   --st-failed-border: color-mix(in srgb, #f87171 58%, var(--btg-border));
 
   --st-idle: var(--btg-fg-muted);
-  --st-idle-soft: color-mix(in srgb, var(--btg-fg-muted) 10%, var(--btg-surface));
+  --st-idle-soft: color-mix(in srgb, var(--btg-fg-muted) 11%, var(--btg-surface));
 
   /* Edge semantic colors */
-  --edge-owns: color-mix(in srgb, var(--btg-fg-muted) 42%, transparent);
   --edge-flow: color-mix(in srgb, var(--btg-fg-muted) 56%, transparent);
   --edge-followup: #fbbf24;
   --edge-subworker: #60a5fa;
@@ -70,144 +76,167 @@
   --edge-handoff: #fb7185;
   --edge-question: #2dd4bf;
 
-  --btg-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.22);
-  --btg-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.32);
-  --btg-grid-dot: color-mix(in srgb, var(--btg-fg-muted) 20%, transparent);
-  --btg-band-bg: color-mix(in srgb, var(--btg-surface) 58%, transparent);
+  --btg-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --btg-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
+  --btg-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --btg-grid-dot: color-mix(in srgb, var(--btg-fg-muted) 18%, transparent);
 }
 
 html.light {
+  --btg-surface-hover: color-mix(in srgb, var(--btg-surface) 95%, #0f172a 3%);
+  --btg-border-subtle: color-mix(in srgb, var(--btg-border) 78%, transparent);
+
   --st-working: #0284c7;
-  --st-working-soft: color-mix(in srgb, #0284c7 11%, var(--btg-surface));
-  --st-working-border: color-mix(in srgb, #0284c7 52%, var(--btg-border));
+  --st-working-ink: #0369a1;
+  --st-working-soft: color-mix(in srgb, #0284c7 10%, var(--btg-surface));
+  --st-working-border: color-mix(in srgb, #0284c7 48%, var(--btg-border));
 
   --st-needs-you: #d97706;
+  --st-needs-you-ink: #b45309;
   --st-needs-you-soft: color-mix(in srgb, #f59e0b 13%, var(--btg-surface));
-  --st-needs-you-border: color-mix(in srgb, #d97706 68%, var(--btg-border));
+  --st-needs-you-border: color-mix(in srgb, #d97706 64%, var(--btg-border));
 
   --st-waiting: #7c3aed;
+  --st-waiting-ink: #6d28d9;
   --st-waiting-soft: color-mix(in srgb, #7c3aed 10%, var(--btg-surface));
   --st-waiting-border: color-mix(in srgb, #7c3aed 48%, var(--btg-border));
 
   --st-done: #059669;
+  --st-done-ink: #047857;
   --st-done-soft: color-mix(in srgb, #059669 10%, var(--btg-surface));
   --st-done-border: color-mix(in srgb, #059669 40%, var(--btg-border));
 
   --st-failed: #dc2626;
+  --st-failed-ink: #b91c1c;
   --st-failed-soft: color-mix(in srgb, #dc2626 10%, var(--btg-surface));
   --st-failed-border: color-mix(in srgb, #dc2626 52%, var(--btg-border));
 
-  --edge-owns: color-mix(in srgb, var(--btg-fg-muted) 48%, transparent);
-  --edge-flow: color-mix(in srgb, var(--btg-fg-muted) 64%, transparent);
+  --edge-flow: color-mix(in srgb, var(--btg-fg-muted) 62%, transparent);
   --edge-followup: #b45309;
   --edge-subworker: #2563eb;
   --edge-subagent: #9333ea;
   --edge-handoff: #e11d48;
   --edge-question: #0d9488;
 
-  --btg-shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.08);
-  --btg-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
-  --btg-grid-dot: color-mix(in srgb, var(--btg-fg-muted) 24%, transparent);
-  --btg-band-bg: color-mix(in srgb, var(--btg-surface) 76%, var(--btg-muted-bg));
+  --btg-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --btg-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --btg-shadow-md: 0 12px 30px rgba(15, 23, 42, 0.12);
+  --btg-grid-dot: color-mix(in srgb, var(--btg-fg-muted) 22%, transparent);
 }
 
-/* Optional explicit user override (defaults to following Orca native --orca-* tokens) */
+/* Explicit theme override for snapshot rendering / user pref (defaults to Orca native --orca-* tokens) */
 html[data-theme-override="dark"] {
   color-scheme: dark;
   --btg-bg: #0c1017;
   --btg-surface: #141a23;
+  --btg-surface-hover: #19212d;
   --btg-elevated: #1b2330;
-  --btg-muted-bg: #1f2937;
-  --btg-fg: #e6edf5;
-  --btg-card-fg: #e6edf5;
+  --btg-muted-bg: #1e2633;
+  --btg-fg: #e8eef6;
+  --btg-card-fg: #e8eef6;
   --btg-fg-muted: #8b9bb0;
   --btg-border: #2a3546;
+  --btg-border-subtle: rgba(42, 53, 70, 0.72);
   --btg-input: #2a3546;
   --btg-primary: #3b82f6;
   --btg-primary-fg: #ffffff;
   --btg-secondary: #1e2736;
-  --btg-secondary-fg: #e6edf5;
-  --btg-accent: rgba(59, 130, 246, 0.16);
+  --btg-secondary-fg: #e8eef6;
+  --btg-accent: rgba(59, 130, 246, 0.15);
   --btg-accent-fg: #f8fafc;
   --btg-ring: #60a5fa;
 
   --st-working: #38bdf8;
-  --st-working-soft: color-mix(in srgb, #38bdf8 16%, var(--btg-surface));
-  --st-working-border: color-mix(in srgb, #38bdf8 55%, var(--btg-border));
+  --st-working-ink: #7dd3fc;
+  --st-working-soft: color-mix(in srgb, #38bdf8 15%, var(--btg-surface));
+  --st-working-border: color-mix(in srgb, #38bdf8 54%, var(--btg-border));
   --st-needs-you: #f59e0b;
-  --st-needs-you-soft: color-mix(in srgb, #f59e0b 17%, var(--btg-surface));
-  --st-needs-you-border: color-mix(in srgb, #f59e0b 75%, var(--btg-border));
+  --st-needs-you-ink: #fbbf24;
+  --st-needs-you-soft: color-mix(in srgb, #f59e0b 16%, var(--btg-surface));
+  --st-needs-you-border: color-mix(in srgb, #f59e0b 70%, var(--btg-border));
   --st-waiting: #a78bfa;
+  --st-waiting-ink: #c4b5fd;
   --st-waiting-soft: color-mix(in srgb, #a78bfa 16%, var(--btg-surface));
-  --st-waiting-border: color-mix(in srgb, #a78bfa 58%, var(--btg-border));
+  --st-waiting-border: color-mix(in srgb, #a78bfa 56%, var(--btg-border));
   --st-done: #34d399;
-  --st-done-soft: color-mix(in srgb, #34d399 14%, var(--btg-surface));
+  --st-done-ink: #6ee7b7;
+  --st-done-soft: color-mix(in srgb, #34d399 13%, var(--btg-surface));
   --st-done-border: color-mix(in srgb, #34d399 42%, var(--btg-border));
   --st-failed: #f87171;
-  --st-failed-soft: color-mix(in srgb, #f87171 16%, var(--btg-surface));
+  --st-failed-ink: #fca5a5;
+  --st-failed-soft: color-mix(in srgb, #f87171 15%, var(--btg-surface));
   --st-failed-border: color-mix(in srgb, #f87171 58%, var(--btg-border));
+  --st-idle: #8b9bb0;
+  --st-idle-soft: rgba(139, 155, 176, 0.12);
 
-  --edge-owns: color-mix(in srgb, #8b9bb0 48%, transparent);
-  --edge-flow: color-mix(in srgb, #94a3b8 62%, transparent);
+  --edge-flow: rgba(148, 163, 184, 0.56);
   --edge-followup: #fbbf24;
   --edge-subworker: #60a5fa;
   --edge-subagent: #c084fc;
   --edge-handoff: #fb7185;
   --edge-question: #2dd4bf;
 
-  --btg-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.34);
-  --btg-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.48);
-  --btg-grid-dot: rgba(148, 163, 184, 0.2);
-  --btg-band-bg: rgba(20, 26, 35, 0.68);
+  --btg-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --btg-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.32);
+  --btg-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --btg-grid-dot: rgba(148, 163, 184, 0.18);
 }
 
 html[data-theme-override="light"] {
   color-scheme: light;
-  --btg-bg: #f6f8fa;
+  --btg-bg: #f7f8fa;
   --btg-surface: #ffffff;
+  --btg-surface-hover: #fbfcfd;
   --btg-elevated: #ffffff;
-  --btg-muted-bg: #eef2f6;
-  --btg-fg: #111827;
-  --btg-card-fg: #111827;
+  --btg-muted-bg: #eef1f6;
+  --btg-fg: #0f172a;
+  --btg-card-fg: #0f172a;
   --btg-fg-muted: #5b6778;
-  --btg-border: #dce3ec;
+  --btg-border: #dde3ec;
+  --btg-border-subtle: #e7ecf3;
   --btg-input: #d0d9e4;
-  --btg-primary: #111827;
+  --btg-primary: #0f172a;
   --btg-primary-fg: #ffffff;
-  --btg-secondary: #eef2f6;
-  --btg-secondary-fg: #111827;
-  --btg-accent: rgba(15, 23, 42, 0.06);
-  --btg-accent-fg: #111827;
+  --btg-secondary: #eef1f6;
+  --btg-secondary-fg: #0f172a;
+  --btg-accent: rgba(15, 23, 42, 0.055);
+  --btg-accent-fg: #0f172a;
   --btg-ring: #2563eb;
 
   --st-working: #0284c7;
-  --st-working-soft: color-mix(in srgb, #0284c7 11%, var(--btg-surface));
-  --st-working-border: color-mix(in srgb, #0284c7 52%, var(--btg-border));
+  --st-working-ink: #0369a1;
+  --st-working-soft: #eef7fd;
+  --st-working-border: #bae0f7;
   --st-needs-you: #d97706;
-  --st-needs-you-soft: color-mix(in srgb, #f59e0b 14%, var(--btg-surface));
-  --st-needs-you-border: color-mix(in srgb, #d97706 70%, var(--btg-border));
+  --st-needs-you-ink: #b45309;
+  --st-needs-you-soft: #fef7e6;
+  --st-needs-you-border: #f5cd7c;
   --st-waiting: #7c3aed;
-  --st-waiting-soft: color-mix(in srgb, #7c3aed 10%, var(--btg-surface));
-  --st-waiting-border: color-mix(in srgb, #7c3aed 50%, var(--btg-border));
+  --st-waiting-ink: #6d28d9;
+  --st-waiting-soft: #f4f0fe;
+  --st-waiting-border: #d5c4fa;
   --st-done: #059669;
-  --st-done-soft: color-mix(in srgb, #059669 10%, var(--btg-surface));
-  --st-done-border: color-mix(in srgb, #059669 40%, var(--btg-border));
+  --st-done-ink: #047857;
+  --st-done-soft: #ecfaf4;
+  --st-done-border: #a8e3cb;
   --st-failed: #dc2626;
-  --st-failed-soft: color-mix(in srgb, #dc2626 10%, var(--btg-surface));
-  --st-failed-border: color-mix(in srgb, #dc2626 52%, var(--btg-border));
+  --st-failed-ink: #b91c1c;
+  --st-failed-soft: #fef1f1;
+  --st-failed-border: #f5b9b9;
+  --st-idle: #64748b;
+  --st-idle-soft: #f1f5f9;
 
-  --edge-owns: color-mix(in srgb, #64748b 50%, transparent);
-  --edge-flow: color-mix(in srgb, #64748b 68%, transparent);
+  --edge-flow: rgba(100, 116, 139, 0.56);
   --edge-followup: #b45309;
   --edge-subworker: #2563eb;
   --edge-subagent: #9333ea;
   --edge-handoff: #e11d48;
   --edge-question: #0d9488;
 
-  --btg-shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.07);
-  --btg-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --btg-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --btg-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --btg-shadow-md: 0 12px 30px rgba(15, 23, 42, 0.11);
   --btg-grid-dot: rgba(100, 116, 139, 0.22);
-  --btg-band-bg: rgba(255, 255, 255, 0.72);
 }
 
 [hidden] {
@@ -227,8 +256,8 @@ body {
   width: 100%;
   height: 100%;
   font-family: var(--btg-font-sans);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  line-height: 1.48;
   color: var(--btg-fg);
   background: var(--btg-bg);
   -webkit-font-smoothing: antialiased;
@@ -243,25 +272,25 @@ input {
 
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--btg-fg-muted) 28%, transparent);
+  background: color-mix(in srgb, var(--btg-fg-muted) 26%, transparent);
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--btg-fg-muted) 46%, transparent);
+  background: color-mix(in srgb, var(--btg-fg-muted) 44%, transparent);
 }
 
 /* Reusable status dots */
 .status-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--st-idle);
@@ -287,9 +316,25 @@ input {
   background: var(--btg-fg-muted);
 }
 
+.status-dot.pulse {
+  animation: btg-dot-pulse 2s ease-out infinite;
+}
+
+@keyframes btg-dot-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 58%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--st-working) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 0%, transparent);
+  }
+}
+
 @keyframes btg-pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 52%, transparent),
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 44%, transparent),
       var(--btg-shadow-sm);
   }
   70% {

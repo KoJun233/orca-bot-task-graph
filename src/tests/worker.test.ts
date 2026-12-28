@@ -123,6 +123,8 @@ test('formatStatusBar renders active badges and neutral idle state', () => {
   const active = formatStatusBar({
     botCount: 4,
     activeBots: 2,
+    visibleActiveBots: 2,
+    visibleTasks: 4,
     working: 2,
     needsYou: 1,
     waiting: 1,
@@ -137,6 +139,8 @@ test('formatStatusBar renders active badges and neutral idle state', () => {
   const idle = formatStatusBar({
     botCount: 4,
     activeBots: 0,
+    visibleActiveBots: 1,
+    visibleTasks: 3,
     working: 0,
     needsYou: 0,
     waiting: 0,
@@ -261,7 +265,9 @@ test('status bar command opens fullscreen graph via ~ home anchor (editor.open +
 
     const snap = await worker.request('graph.getSnapshot', { range: 'all' })
     assert.equal(snap.range, 'all')
-    assert.ok(snap.nodes.length >= 15)
+    assert.equal(snap.taskOrder.length, 6)
+    assert.ok(snap.collaborations.length >= 2)
+    assert.ok(snap.taskGraphs['item:item-101']?.nodes.length >= 5)
 
     const assertNoUndefined = (val: unknown, trail = 'root'): void => {
       assert.notEqual(val, undefined, `Found undefined at ${trail}`)

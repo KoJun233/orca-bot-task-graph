@@ -405,7 +405,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       `[openFullGraph] start source=${source} focusBotId=${intent?.focusBotId ?? '-'} focusNodeId=${intent?.focusNodeId ?? '-'} range=${intent?.range ?? '-'}`
     )
 
-    if (intent && (intent.focusNodeId || intent.focusBotId || intent.range)) {
+    if (intent && (intent.focusNodeId || intent.focusBotId || intent.activeTaskId || intent.range)) {
       const cleanIntent = toPlainJson(intent)
       pendingFocus = { intent: cleanIntent, at: Date.now() }
       orca.panels.post('graph.focus', cleanIntent)

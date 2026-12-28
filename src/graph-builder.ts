@@ -1,13 +1,17 @@
 import type {
   AttentionTask,
+  BotCollaborationEdge,
   BotSummary,
   BotTaskBrief,
+  CrossBotLinkRef,
   ExternalLinkRef,
   GlobalMetrics,
   GraphEdge,
   GraphNode,
   GraphSnapshot,
+  LifecycleStage,
   NodeStatus,
+  TaskGraph,
   TimelineEntry,
   TimeRange
 } from './protocol.ts'
@@ -20,7 +24,7 @@ import type {
   RawItemLink,
   RawSubagentRun
 } from './collector.ts'
-import { layoutGraph } from './layout.ts'
+import { L2_NODE_HEIGHT, L2_NODE_WIDTH, layoutTaskGraph } from './layout.ts'
 
 const HOUR_MS = 3_600_000
 const DAY_MS = 24 * HOUR_MS
@@ -132,21 +136,21 @@ function toTimelineEntry(ev: RawItemEvent, botNameMap: Map<string, string>): Tim
 
   if (ev.kind === 'made') {
     summary = '创建任务单'
-    if (typeof data.title === 'string') detail = truncateText(data.title, 120)
+    if (typeof data.title === 'string') detail = truncateText(data.title, 140)
   } else if (ev.kind === 'status') {
     const from = typeof data.from === 'string' ? data.from : ''
     const to = typeof data.to === 'string' ? data.to : ''
     const note = typeof data.note === 'string' ? data.note : ''
     summary = from ? `状态流转 ${from} → ${to}` : `状态变更为 ${to}`
-    if (note) detail = truncateText(note, 140)
+    if (note) detail = truncateText(note, 180)
   } else if (ev.kind === 'commented') {
     const text = typeof data.text === 'string' ? data.text : ''
     summary = `${actorLabel} 评论`
-    detail = truncateText(text, 140)
+    detail = truncateText(text, 180)
   } else if (ev.kind === 'linked') {
     const links = Array.isArray(data.links) ? data.links.map(String).join(', ') : ''
     summary = '关联资源'
-    if (links) detail = truncateText(links, 120)
+    if (links) detail = truncateText(links, 140)
   } else if (ev.kind === 'edited') {
     summary = '更新任务信息'
   } else if (ev.kind === 'wait_ended') {
@@ -188,6 +192,40 @@ function botOverallStatus(summary: {
   if (summary.waitingCount > 0) return 'waiting'
   if (summary.done24hCount > 0) return 'done'
   return 'idle'
+}
+
+interface TaskSessionAnchor {
+  taskId: string
+  botId: string
+  itemNumber?: number
+  title: string
+  createdAt: number
+  endAt: number
+  lastAt: number
+}
+
+interface InternalTaskBuild {
+  taskId: string
+  botId: string
+  botName: string
+  itemUid?: string
+  itemNumber?: number
+  title: string
+  status: NodeStatus
+  updatedAt: number
+  workspaceId?: string
+  currentStepLabel?: string
+  lifecycle: LifecycleStage[]
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  nodeMap: Map<string, GraphNode>
+  edgeSet: Set<string>
+  spineIds: string[]
+  brief: BotTaskBrief
+  workerSessions: Map<string, string> // worker assigneeOrcaSessionId -> workerNodeId
+  isLightweight: boolean
+  eventsCount: number
+  latestSummary?: string
 }
 
 export function buildGraphSnapshot(
@@ -254,7 +292,7 @@ export function buildGraphSnapshot(
     subagentsBySession.set(sub.sessionId, arr)
   }
 
-  // Map dispatches to items (direct link + origin_ref + transitive parent/follow_up/retry)
+  // Map dispatches to items (direct link + origin_ref + transitive follow_up/retry/creator/parentTask)
   const dispatchToItemUid = new Map<string, string>()
   const itemUidSet = new Set(data.items.map((i) => i.uid))
 
@@ -271,7 +309,7 @@ export function buildGraphSnapshot(
       }
     }
   }
-  // Propagate item ownership along follow_up / retry / creator_dispatch / parentTask chains
+
   let propagated = true
   let guard = 0
   while (propagated && guard < 8) {
@@ -303,7 +341,7 @@ export function buildGraphSnapshot(
     arr.sort((a, b) => a.createdAt - b.createdAt)
   }
 
-  // Compute global metrics across ALL items (for accurate status bar + launcher stats)
+  // Compute global metrics across ALL items (for accurate status bar regardless of view filter)
   let globalWorking = 0
   let globalNeedsYou = 0
   let globalWaiting = 0
@@ -345,21 +383,23 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Select visible items for the chosen time range
+  // Select visible items for the chosen time range (generous limits for scrollable L1 card wall!)
+  const maxVisibleItems = range === 'all' ? 250 : range === '7d' ? 150 : 80
   const visibleItems = data.items
     .filter((item) => {
       const ts = Math.max(item.lastActivityAt, item.updatedAt, item.closedAt ?? 0)
       return isInTimeRange(item.status, ts, range, nowMs)
     })
     .sort((a, b) => {
-      const aAct = ACTIVE_ITEM_STATUSES.has(a.status) ? 0 : 1
-      const bAct = ACTIVE_ITEM_STATUSES.has(b.status) ? 0 : 1
-      if (aAct !== bAct) return aAct - bAct
+      const rank = (s: RawItem['status']) =>
+        s === 'needs_you' ? 0 : s === 'working' ? 1 : s === 'waiting' ? 2 : s === 'planned' ? 3 : 4
+      const rDiff = rank(a.status) - rank(b.status)
+      if (rDiff !== 0) return rDiff
       return b.lastActivityAt - a.lastActivityAt
     })
-    .slice(0, range === 'all' ? 80 : 50)
+    .slice(0, maxVisibleItems)
 
-  // Also include unlinked recent/active dispatches grouped by creator session
+  // Unlinked recent/active dispatches grouped by creator session
   const unlinkedByGroup = new Map<
     string,
     { botId: string; sessionId: string; dispatches: RawDispatch[]; latestAt: number; status: NodeStatus }
@@ -390,7 +430,6 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Count active unlinked dispatches toward globalWorking if no active item owns them
   for (const grp of unlinkedByGroup.values()) {
     if (grp.status === 'working') {
       globalWorking += 1
@@ -399,55 +438,60 @@ export function buildGraphSnapshot(
     }
   }
 
-  const nodes: GraphNode[] = []
-  const edges: GraphEdge[] = []
-  const nodeMap = new Map<string, GraphNode>()
-  const edgeSet = new Set<string>()
-  const addNode = (node: GraphNode) => {
-    nodeMap.set(node.id, node)
-    nodes.push(node)
-  }
-  const addEdge = (edge: GraphEdge) => {
-    const key = `${edge.from}|${edge.to}|${edge.kind}`
-    if (edgeSet.has(key) || edge.from === edge.to) return
-    edgeSet.add(key)
-    edges.push(edge)
-  }
-
-  // Track which item/node represents a chat_id for cross-bot edge attachment
-  const chatToAnchorNodes = new Map<string, { nodeId: string; botId: string; at: number }[]>()
-  const recordChatAnchor = (chatId: string | undefined, nodeId: string, botId: string, at: number) => {
-    if (!chatId) return
-    const arr = chatToAnchorNodes.get(chatId) ?? []
-    arr.push({ nodeId, botId, at })
-    chatToAnchorNodes.set(chatId, arr)
-  }
-
-  // Track visible bots & per-bot task briefs
-  const visibleBotIds = new Set<string>()
+  const taskBuilds = new Map<string, InternalTaskBuild>()
+  const taskOrder: string[] = []
   const botTaskBriefs = new Map<string, BotTaskBrief[]>()
   const attention: AttentionTask[] = []
 
-  // Helper: attach a dispatch + its wake children (follow-ups, retries, sub-workers, subagents)
+  // Anchors for matching cross-bot messages to tasks/workers
+  const chatToTaskAnchors = new Map<string, TaskSessionAnchor[]>()
+  const workerSessionToTask = new Map<string, { taskId: string; nodeId: string; botId: string }>()
+  const recordChatAnchor = (
+    chatId: string | undefined,
+    anchor: TaskSessionAnchor
+  ) => {
+    if (!chatId) return
+    const arr = chatToTaskAnchors.get(chatId) ?? []
+    arr.push(anchor)
+    chatToTaskAnchors.set(chatId, arr)
+  }
+
+  const addTaskNode = (tb: InternalTaskBuild, node: GraphNode) => {
+    tb.nodeMap.set(node.id, node)
+    tb.nodes.push(node)
+  }
+  const addTaskEdge = (tb: InternalTaskBuild, edge: GraphEdge) => {
+    const key = `${edge.from}|${edge.to}|${edge.kind}`
+    if (tb.edgeSet.has(key) || edge.from === edge.to) return
+    tb.edgeSet.add(key)
+    tb.edges.push(edge)
+  }
+
+  // Helper: attach a dispatch + its wake children (subagents, follow_up, retry, sub_worker) into a TaskGraph
   const attachDispatchSubtree = (
+    tb: InternalTaskBuild,
     dispatch: RawDispatch,
     parentNodeId: string,
     edgeKind: GraphEdge['kind'],
     edgeLabel: string | undefined,
-    botId: string,
-    itemUid: string | undefined,
-    itemNumber: number | undefined,
     layer: number,
     allGroupDispatches: RawDispatch[],
     visitedDispatches: Set<string>,
-    botHomeWorkspaceId?: string
-  ): GraphNode | null => {
-    if (visitedDispatches.has(dispatch.dispatchId)) return null
+    botHomeWorkspaceId: string | undefined,
+    searchTokens: string[]
+  ): { node: GraphNode | null; subagentCount: number } => {
+    if (visitedDispatches.has(dispatch.dispatchId)) {
+      return { node: null, subagentCount: 0 }
+    }
     visitedDispatches.add(dispatch.dispatchId)
 
     const dStatus = inferDispatchStatus(dispatch)
     const startAt = dispatch.dispatchedAt ?? dispatch.createdAt
-    const endAt = dispatch.completedAt ?? (dStatus === 'done' || dStatus === 'failed' ? dispatch.changedAt : undefined)
+    const endAt =
+      dispatch.completedAt ??
+      (dStatus === 'done' || dStatus === 'failed' || dStatus === 'canceled'
+        ? dispatch.changedAt
+        : undefined)
     const durationMs =
       endAt && endAt >= startAt
         ? endAt - startAt
@@ -456,11 +500,10 @@ export function buildGraphSnapshot(
           : undefined
 
     const nodeId = `worker:${dispatch.dispatchId}`
-    const modelShort = dispatch.model ? dispatch.model.replace(/^gemini-/, 'g-') : undefined
-    const subtitleParts: string[] = []
-    if (modelShort) subtitleParts.push(modelShort)
-    else if (dispatch.agent) subtitleParts.push(dispatch.agent)
-    if (dispatch.progressNote) subtitleParts.push(truncateText(dispatch.progressNote, 32))
+    const cleanedTitle = cleanDispatchTitle(dispatch.title)
+    searchTokens.push(cleanedTitle)
+    if (dispatch.model) searchTokens.push(dispatch.model)
+    if (dispatch.agent) searchTokens.push(dispatch.agent)
 
     const workerTimeline: TimelineEntry[] = [
       {
@@ -487,7 +530,7 @@ export function buildGraphSnapshot(
         id: `d-end:${dispatch.dispatchId}`,
         kind: dStatus,
         actorLabel: 'Worker',
-        summary: dStatus === 'failed' ? '执行失败' : '执行完成',
+        summary: dStatus === 'failed' ? '执行失败' : dStatus === 'canceled' ? '已中止' : '执行完成',
         detail: dispatch.reason,
         at: endAt
       })
@@ -497,14 +540,13 @@ export function buildGraphSnapshot(
       id: nodeId,
       kind: 'worker',
       milestoneKind: 'worker',
-      botId,
-      itemUid,
-      itemNumber,
+      botId: tb.botId,
+      itemUid: tb.itemUid,
+      itemNumber: tb.itemNumber,
       dispatchId: dispatch.dispatchId,
       sessionId: dispatch.assigneeOrcaSessionId,
-      title: cleanDispatchTitle(dispatch.title),
-      subtitle: subtitleParts.join(' · ') || undefined,
-      badge: dispatch.model ?? dispatch.agent ?? 'Worker',
+      title: cleanedTitle,
+      badge: 'Worker',
       status: dStatus,
       isCurrent: dStatus === 'working',
       model: dispatch.model,
@@ -521,12 +563,12 @@ export function buildGraphSnapshot(
       layer,
       x: 0,
       y: 0,
-      width: 216,
-      height: 76
+      width: L2_NODE_WIDTH,
+      height: L2_NODE_HEIGHT
     }
 
-    addNode(node)
-    addEdge({
+    addTaskNode(tb, node)
+    addTaskEdge(tb, {
       id: `edge:${parentNodeId}->${nodeId}`,
       from: parentNodeId,
       to: nodeId,
@@ -535,77 +577,88 @@ export function buildGraphSnapshot(
       at: startAt
     })
 
-    // Attach follow-up / retry / sub-worker children branching from this worker
+    if (dispatch.assigneeOrcaSessionId) {
+      tb.workerSessions.set(dispatch.assigneeOrcaSessionId, nodeId)
+      workerSessionToTask.set(dispatch.assigneeOrcaSessionId, {
+        taskId: tb.taskId,
+        nodeId,
+        botId: tb.botId
+      })
+    }
+
+    let subagentCount = 0
+
+    // Collect wake children (subagents + follow_up / retry / sub_worker) sorted chronologically
+    // Attach Subagent children first or by start time
+    type ChildAction =
+      | { at: number; kind: 'subagent'; sub: RawSubagentRun }
+      | { at: number; kind: 'follow_up' | 'retry' | 'sub_worker'; label: string; child: RawDispatch }
+
+    const childActions: ChildAction[] = []
+
+    if (dispatch.assigneeOrcaSessionId) {
+      const subs = subagentsBySession.get(dispatch.assigneeOrcaSessionId) ?? []
+      for (const sub of subs) {
+        childActions.push({
+          at: sub.startedAt ?? startAt,
+          kind: 'subagent',
+          sub
+        })
+      }
+    }
+
     for (const child of allGroupDispatches) {
       if (visitedDispatches.has(child.dispatchId)) continue
       if (child.followUpOfDispatchId === dispatch.dispatchId) {
-        attachDispatchSubtree(
-          child,
-          nodeId,
-          'follow_up',
-          '追派',
-          botId,
-          itemUid,
-          itemNumber,
-          layer + 1,
-          allGroupDispatches,
-          visitedDispatches,
-          botHomeWorkspaceId
-        )
+        childActions.push({
+          at: child.dispatchedAt ?? child.createdAt,
+          kind: 'follow_up',
+          label: '追派',
+          child
+        })
       } else if (child.retryOfDispatchId === dispatch.dispatchId) {
-        attachDispatchSubtree(
-          child,
-          nodeId,
-          'retry',
-          '返工',
-          botId,
-          itemUid,
-          itemNumber,
-          layer + 1,
-          allGroupDispatches,
-          visitedDispatches,
-          botHomeWorkspaceId
-        )
+        childActions.push({
+          at: child.dispatchedAt ?? child.createdAt,
+          kind: 'retry',
+          label: '返工',
+          child
+        })
       } else if (
         child.creatorDispatchId === dispatch.dispatchId ||
         (child.parentTaskId && child.parentTaskId === dispatch.taskId)
       ) {
-        attachDispatchSubtree(
-          child,
-          nodeId,
-          'sub_worker',
-          '子 Worker',
-          botId,
-          itemUid,
-          itemNumber,
-          layer + 1,
-          allGroupDispatches,
-          visitedDispatches,
-          botHomeWorkspaceId
-        )
+        childActions.push({
+          at: child.dispatchedAt ?? child.createdAt,
+          kind: 'sub_worker',
+          label: '子 Worker',
+          child
+        })
       }
     }
 
-    // Attach subagent children spawned inside this worker's session
-    if (dispatch.assigneeOrcaSessionId) {
-      const subs = subagentsBySession.get(dispatch.assigneeOrcaSessionId) ?? []
-      for (const sub of subs) {
+    childActions.sort((a, b) => a.at - b.at)
+
+    for (const act of childActions) {
+      if (act.kind === 'subagent') {
+        const sub = act.sub
         const subId = `subagent:${sub.sessionId}:${sub.subagentId}`
-        if (nodeMap.has(subId)) continue
+        if (tb.nodeMap.has(subId)) continue
+        subagentCount += 1
+        searchTokens.push(sub.label)
         const sStatus = inferSubagentStatus(sub.state)
         const subDuration =
           sub.startedAt && sub.settledAt && sub.settledAt >= sub.startedAt
             ? sub.settledAt - sub.startedAt
             : undefined
-        addNode({
+        addTaskNode(tb, {
           id: subId,
           kind: 'subagent',
-          botId,
-          itemUid,
-          itemNumber,
+          botId: tb.botId,
+          itemUid: tb.itemUid,
+          itemNumber: tb.itemNumber,
           sessionId: sub.sessionId,
-          title: truncateText(sub.label, 40),
-          subtitle: sub.tokens ? `${Math.round(sub.tokens / 1000)}k tok` : 'Subagent',
+          title: truncateText(sub.label, 48),
+          subtitle: sub.tokens ? `${Math.round(sub.tokens / 1000)}k tokens` : undefined,
           badge: 'Subagent',
           status: sStatus,
           isCurrent: sStatus === 'working',
@@ -629,10 +682,10 @@ export function buildGraphSnapshot(
           layer: layer + 1,
           x: 0,
           y: 0,
-          width: 196,
-          height: 64
+          width: L2_NODE_WIDTH,
+          height: L2_NODE_HEIGHT
         })
-        addEdge({
+        addTaskEdge(tb, {
           id: `edge:${nodeId}->${subId}`,
           from: nodeId,
           to: subId,
@@ -640,26 +693,41 @@ export function buildGraphSnapshot(
           label: 'Subagent',
           at: sub.startedAt
         })
+      } else {
+        const res = attachDispatchSubtree(
+          tb,
+          act.child,
+          nodeId,
+          act.kind,
+          act.label,
+          layer + 1,
+          allGroupDispatches,
+          visitedDispatches,
+          botHomeWorkspaceId,
+          searchTokens
+        )
+        subagentCount += res.subagentCount
       }
     }
 
-    return node
+    return { node, subagentCount }
   }
 
-  // Build Layer 2 (Items) + Layer 3 (Milestones & Wake Children)
+  // ==================== Build L2 TaskGraphs for Visible Items ====================
   for (const item of visibleItems) {
-    visibleBotIds.add(item.ownerBotId)
     const bot = botMap.get(item.ownerBotId)
+    const botName = bot?.name ?? `Bot ${item.ownerBotId.slice(0, 6)}`
     const events = eventsByItem.get(item.uid) ?? []
     const itemLinksRaw = linksByItem.get(item.uid) ?? []
     const itemDispatches = dispatchesByItem.get(item.uid) ?? []
 
     const timelineAll = events.map((ev) => toTimelineEntry(ev, botNameMap))
-    const maxTl = range === 'all' ? 10 : 18
+    const maxTl = range === 'all' ? 14 : 24
     const timeline =
       timelineAll.length > maxTl
         ? [timelineAll[0], ...timelineAll.slice(-(maxTl - 1))]
         : timelineAll
+
     const externalLinks: ExternalLinkRef[] = itemLinksRaw
       .filter((l) => l.kind !== 'dispatch')
       .map((l) => ({
@@ -668,14 +736,12 @@ export function buildGraphSnapshot(
         label: extractLinkLabel(l)
       }))
 
-    const itemNodeId = `item:${item.uid}`
-    const botNodeId = `bot:${item.ownerBotId}`
+    const taskId = `item:${item.uid}`
+    const searchTokens: string[] = [botName, `#${item.number}`, item.title]
 
-    const latestComment = [...events]
-      .reverse()
-      .find((ev) => ev.kind === 'commented')
+    const latestComment = [...events].reverse().find((ev) => ev.kind === 'commented')
     const latestCommentText = latestComment
-      ? truncateText(String(safeParseObj(latestComment.data).text ?? ''), 140)
+      ? truncateText(String(safeParseObj(latestComment.data).text ?? ''), 160)
       : undefined
 
     const latestStatusNote = [...events]
@@ -683,51 +749,102 @@ export function buildGraphSnapshot(
       .map((ev) => (ev.kind === 'status' ? String(safeParseObj(ev.data).note ?? '') : ''))
       .find((n) => n.trim().length > 0)
 
-    const itemNode: GraphNode = {
-      id: itemNodeId,
+    const needsYouEvents = events.filter(
+      (ev) => ev.kind === 'status' && safeParseObj(ev.data).to === 'needs_you'
+    )
+    const waitingEvents = events.filter(
+      (ev) => ev.kind === 'status' && safeParseObj(ev.data).to === 'waiting'
+    )
+
+    // 1. Task Root Node (always Col 0 on L2 spine)
+    const rootNode: GraphNode = {
+      id: taskId,
       kind: 'item',
       botId: item.ownerBotId,
       itemUid: item.uid,
       itemNumber: item.number,
       sessionId: item.chatId || undefined,
-      title: truncateText(item.title, 58),
-      subtitle: `#${item.number} · ${itemDispatches.length > 0 ? `${itemDispatches.length} Worker` : `${events.length} 事件`}`,
+      title: truncateText(item.title, 64),
       badge: `#${item.number}`,
       status: item.status,
       isCurrent: false,
       startedAt: item.createdAt,
       endedAt: item.closedAt,
       updatedAt: item.lastActivityAt,
-      durationMs: item.closedAt ? Math.max(0, item.closedAt - item.createdAt) : nowMs - item.createdAt,
+      durationMs: item.closedAt
+        ? Math.max(0, item.closedAt - item.createdAt)
+        : Math.max(0, nowMs - item.createdAt),
       workspaceId: bot?.workspaceId,
-      doneMeans: item.doneMeans ? truncateText(item.doneMeans, 220) : undefined,
-      description: item.description ? truncateText(item.description, 220) : undefined,
-      summary: truncateText(latestStatusNote ?? latestCommentText ?? item.closeNote ?? item.description ?? '', 220) || undefined,
+      doneMeans: item.doneMeans ? truncateText(item.doneMeans, 260) : undefined,
+      description: item.description ? truncateText(item.description, 260) : undefined,
+      summary:
+        truncateText(
+          latestStatusNote ?? latestCommentText ?? item.closeNote ?? item.description ?? '',
+          240
+        ) || undefined,
       links: externalLinks,
       timeline,
       eventCount: events.length,
-      layer: 1,
+      layer: 0,
       x: 0,
       y: 0,
-      width: 252,
-      height: 80
+      width: L2_NODE_WIDTH,
+      height: L2_NODE_HEIGHT
     }
-    addNode(itemNode)
-    addEdge({
-      id: `edge:${botNodeId}->${itemNodeId}`,
-      from: botNodeId,
-      to: itemNodeId,
-      kind: 'owns',
-      at: item.createdAt
+
+    const brief: BotTaskBrief = {
+      taskId,
+      nodeId: taskId,
+      itemUid: item.uid,
+      number: item.number,
+      title: item.title,
+      status: item.status,
+      updatedAt: item.lastActivityAt,
+      stepCount: 0,
+      dispatchCount: itemDispatches.length,
+      subagentCount: 0,
+      crossBotCount: 0,
+      crossBotKinds: [],
+      hasMrLink: externalLinks.length > 0,
+      workspaceId: bot?.workspaceId
+    }
+
+    const tb: InternalTaskBuild = {
+      taskId,
+      botId: item.ownerBotId,
+      botName,
+      itemUid: item.uid,
+      itemNumber: item.number,
+      title: item.title,
+      status: item.status,
+      updatedAt: item.lastActivityAt,
+      workspaceId: bot?.workspaceId,
+      lifecycle: [],
+      nodes: [],
+      edges: [],
+      nodeMap: new Map(),
+      edgeSet: new Set(),
+      spineIds: [taskId],
+      brief,
+      workerSessions: new Map(),
+      isLightweight: false,
+      eventsCount: events.length,
+      latestSummary: latestStatusNote ?? latestCommentText ?? item.closeNote ?? item.description
+    }
+
+    addTaskNode(tb, rootNode)
+    recordChatAnchor(item.chatId, {
+      taskId,
+      botId: item.ownerBotId,
+      itemNumber: item.number,
+      title: item.title,
+      createdAt: item.createdAt,
+      endAt: item.closedAt ?? nowMs,
+      lastAt: item.lastActivityAt
     })
-    recordChatAnchor(item.chatId, itemNodeId, item.ownerBotId, item.lastActivityAt)
 
-    // Build Layer 3 compacted milestone progression chain
-    const spineIds: string[] = [itemNodeId]
+    // 2. Worker Execution Chain (real-work nodes ONLY — NO 'created', NO historical needs_you/waiting, NO 'done' shells!)
     const visitedDispatches = new Set<string>()
-    let currentStepLabel = ''
-
-    // Identify root dispatches (not follow-ups/retries/sub-workers of another dispatch in this item)
     const itemDispatchIds = new Set(itemDispatches.map((d) => d.dispatchId))
     const itemTaskIds = new Set(itemDispatches.map((d) => d.taskId))
     const rootDispatches = itemDispatches.filter((d) => {
@@ -738,366 +855,86 @@ export function buildGraphSnapshot(
       return true
     })
 
-    // Milestone 1: 建单
-    const createdNodeId = `ms:${item.uid}:created`
-    addNode({
-      id: createdNodeId,
-      kind: 'milestone',
-      milestoneKind: 'created',
-      botId: item.ownerBotId,
-      itemUid: item.uid,
-      itemNumber: item.number,
-      title: '建单启动',
-      subtitle: `#${item.number} 立项`,
-      badge: '建单',
-      status: 'done',
-      isCurrent: false,
-      startedAt: item.createdAt,
-      endedAt: item.createdAt,
-      updatedAt: item.createdAt,
-      workspaceId: bot?.workspaceId,
-      doneMeans: item.doneMeans,
-      description: item.description,
-      summary: item.description ? truncateText(item.description, 160) : item.title,
-      links: [],
-      timeline: timeline.slice(0, 2),
-      layer: 2,
-      x: 0,
-      y: 0,
-      width: 172,
-      height: 66
-    })
-    addEdge({
-      id: `edge:${itemNodeId}->${createdNodeId}`,
-      from: itemNodeId,
-      to: createdNodeId,
-      kind: 'flow',
-      at: item.createdAt
-    })
-    spineIds.push(createdNodeId)
+    // Keep up to 5 root workers on the horizontal spine (first + last 4 if very long)
+    const keptRoots =
+      rootDispatches.length > 5
+        ? [rootDispatches[0], ...rootDispatches.slice(-4)]
+        : rootDispatches
 
-    // Collect chronological spine entries (root workers + compacted needs_you/waiting milestones)
-    type SpineStep =
-      | { kind: 'dispatch'; at: number; dispatch: RawDispatch }
-      | { kind: 'needs_you'; at: number; event: RawItemEvent; note: string; count: number; isLatest: boolean }
-      | { kind: 'waiting'; at: number; event: RawItemEvent; note: string; isLatest: boolean }
-
-    const rawSteps: SpineStep[] = []
-    for (const d of rootDispatches) {
-      rawSteps.push({ kind: 'dispatch', at: d.dispatchedAt ?? d.createdAt, dispatch: d })
-    }
-
-    // Extract compacted needs_you & waiting events
-    const needsYouEvents = events.filter(
-      (ev) => ev.kind === 'status' && safeParseObj(ev.data).to === 'needs_you'
-    )
-    const waitingEvents = events.filter(
-      (ev) => ev.kind === 'status' && safeParseObj(ev.data).to === 'waiting'
-    )
-
-    if (needsYouEvents.length > 0) {
-      const latestNy = needsYouEvents[needsYouEvents.length - 1]
-      const prevBotComment = [...events]
-        .reverse()
-        .find((ev) => ev.id <= latestNy.id && ev.kind === 'commented')
-      const note =
-        String(safeParseObj(latestNy.data).note ?? '').trim() ||
-        truncateText(String(safeParseObj(prevBotComment?.data ?? '{}').text ?? ''), 90) ||
-        '等待主人决策拍板'
-      rawSteps.push({
-        kind: 'needs_you',
-        at: latestNy.createdAt,
-        event: latestNy,
-        note,
-        count: needsYouEvents.length,
-        isLatest: item.status === 'needs_you'
-      })
-    }
-
-    if (waitingEvents.length > 0) {
-      const latestW = waitingEvents[waitingEvents.length - 1]
-      const note =
-        String(safeParseObj(latestW.data).note ?? '').trim() || '等待外部依赖或上游回复'
-      rawSteps.push({
-        kind: 'waiting',
-        at: latestW.createdAt,
-        event: latestW,
-        note,
-        isLatest: item.status === 'waiting'
-      })
-    }
-
-    rawSteps.sort((a, b) => a.at - b.at)
-
-    // If an item has many root workers (>4), keep first + last 3 to keep spine super crisp while merging earlier ones into timeline
-    let compactedSteps = rawSteps
-    const dispatchSteps = rawSteps.filter((s) => s.kind === 'dispatch')
-    if (dispatchSteps.length > 4) {
-      const keptDispatchIds = new Set([
-        dispatchSteps[0].dispatch.dispatchId,
-        ...dispatchSteps.slice(-3).map((s) => s.dispatch.dispatchId)
-      ])
-      compactedSteps = rawSteps.filter(
-        (s) => s.kind !== 'dispatch' || keptDispatchIds.has(s.dispatch.dispatchId)
+    let spineLayer = 1
+    let totalSubagents = 0
+    for (const rootDisp of keptRoots) {
+      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      const res = attachDispatchSubtree(
+        tb,
+        rootDisp,
+        prevId,
+        'flow',
+        undefined,
+        spineLayer,
+        itemDispatches,
+        visitedDispatches,
+        bot?.workspaceId,
+        searchTokens
       )
-    }
-
-    let spineLayer = 3
-    for (const step of compactedSteps) {
-      const prevId = spineIds[spineIds.length - 1]
-      if (step.kind === 'dispatch') {
-        const wNode = attachDispatchSubtree(
-          step.dispatch,
-          prevId,
-          'flow',
-          undefined,
-          item.ownerBotId,
-          item.uid,
-          item.number,
-          spineLayer,
-          itemDispatches,
-          visitedDispatches,
-          bot?.workspaceId
-        )
-        if (wNode) {
-          spineIds.push(wNode.id)
-          spineLayer += 1
-        }
-      } else if (step.kind === 'needs_you') {
-        const nyId = `ms:${item.uid}:needs_you`
-        const isActiveNy = step.isLatest && item.status === 'needs_you'
-        addNode({
-          id: nyId,
-          kind: 'milestone',
-          milestoneKind: 'needs_you',
-          botId: item.ownerBotId,
-          itemUid: item.uid,
-          itemNumber: item.number,
-          title: step.count > 1 ? `待拍板 (×${step.count})` : '待拍板',
-          subtitle: truncateText(step.note, 34),
-          badge: isActiveNy ? '当前 · 拍板' : '已确认',
-          status: isActiveNy ? 'needs_you' : 'done',
-          isCurrent: isActiveNy,
-          startedAt: step.at,
-          updatedAt: step.at,
-          workspaceId: bot?.workspaceId,
-          summary: step.note,
-          links: [],
-          timeline: timeline.filter((t) => t.at >= step.at - 60_000).slice(0, 4),
-          eventCount: step.count,
-          layer: spineLayer,
-          x: 0,
-          y: 0,
-          width: 196,
-          height: 70
-        })
-        addEdge({
-          id: `edge:${prevId}->${nyId}`,
-          from: prevId,
-          to: nyId,
-          kind: 'flow',
-          at: step.at
-        })
-        spineIds.push(nyId)
+      totalSubagents += res.subagentCount
+      if (res.node) {
+        tb.spineIds.push(res.node.id)
         spineLayer += 1
-        if (isActiveNy) currentStepLabel = '待拍板'
-      } else if (step.kind === 'waiting') {
-        const wId = `ms:${item.uid}:waiting`
-        const isActiveW = step.isLatest && item.status === 'waiting'
-        addNode({
-          id: wId,
-          kind: 'milestone',
-          milestoneKind: 'waiting',
-          botId: item.ownerBotId,
-          itemUid: item.uid,
-          itemNumber: item.number,
-          title: '等待外部响应',
-          subtitle: truncateText(step.note, 34),
-          badge: isActiveW ? '当前 · 等待' : '已解除',
-          status: isActiveW ? 'waiting' : 'done',
-          isCurrent: isActiveW,
-          startedAt: step.at,
-          updatedAt: step.at,
-          workspaceId: bot?.workspaceId,
-          summary: step.note,
-          links: [],
-          timeline: timeline.filter((t) => t.at >= step.at - 60_000).slice(0, 4),
-          layer: spineLayer,
-          x: 0,
-          y: 0,
-          width: 196,
-          height: 70
-        })
-        addEdge({
-          id: `edge:${prevId}->${wId}`,
-          from: prevId,
-          to: wId,
-          kind: 'flow',
-          at: step.at
-        })
-        spineIds.push(wId)
-        spineLayer += 1
-        if (isActiveW) currentStepLabel = '等待外部响应'
       }
     }
 
-    // If no workers & no status milestones, but comments exist, show a single compacted progress node
-    if (compactedSteps.length === 0) {
-      const commentCount = events.filter((e) => e.kind === 'commented').length
-      if (commentCount > 0) {
-        const prevId = spineIds[spineIds.length - 1]
-        const cId = `ms:${item.uid}:progress`
-        const isActiveWork = item.status === 'working'
-        addNode({
-          id: cId,
-          kind: 'milestone',
-          milestoneKind: 'comment',
-          botId: item.ownerBotId,
-          itemUid: item.uid,
-          itemNumber: item.number,
-          title: isActiveWork ? 'Bot 推进中' : `进展记录 (×${commentCount})`,
-          subtitle: latestCommentText ? truncateText(latestCommentText, 34) : `${commentCount} 条记录`,
-          badge: isActiveWork ? '当前' : '进展',
-          status: isActiveWork ? 'working' : 'done',
-          isCurrent: isActiveWork,
-          startedAt: events[0]?.createdAt ?? item.createdAt,
-          updatedAt: item.lastActivityAt,
-          workspaceId: bot?.workspaceId,
-          summary: latestCommentText ?? item.title,
-          links: [],
-          timeline: timeline.slice(-4),
-          eventCount: commentCount,
-          layer: spineLayer,
-          x: 0,
-          y: 0,
-          width: 192,
-          height: 68
-        })
-        addEdge({
-          id: `edge:${prevId}->${cId}`,
-          from: prevId,
-          to: cId,
-          kind: 'flow',
-          at: item.lastActivityAt
-        })
-        spineIds.push(cId)
-        spineLayer += 1
-        if (isActiveWork) currentStepLabel = 'Bot 推进中'
-      }
-    }
-
-    // Attach MR / PR / URL links milestone if present
-    if (externalLinks.length > 0) {
-      const prevId = spineIds[spineIds.length - 1]
-      const linkNodeId = `ms:${item.uid}:links`
-      addNode({
-        id: linkNodeId,
-        kind: 'milestone',
-        milestoneKind: 'link',
-        botId: item.ownerBotId,
-        itemUid: item.uid,
-        itemNumber: item.number,
-        title: externalLinks.length === 1 ? externalLinks[0].label : `关联 MR/链接 (${externalLinks.length})`,
-        subtitle: externalLinks.map((l) => l.label).slice(0, 2).join(' · '),
-        badge: 'MR / 链接',
-        status: 'done',
-        isCurrent: false,
-        updatedAt: item.lastActivityAt,
-        workspaceId: bot?.workspaceId,
-        summary: externalLinks.map((l) => l.ref).join('\n'),
-        links: externalLinks,
-        timeline: [],
-        layer: spineLayer,
-        x: 0,
-        y: 0,
-        width: 192,
-        height: 68
-      })
-      addEdge({
-        id: `edge:${prevId}->${linkNodeId}`,
-        from: prevId,
-        to: linkNodeId,
-        kind: 'flow',
-        at: item.lastActivityAt
-      })
-      spineIds.push(linkNodeId)
-      spineLayer += 1
-    }
-
-    // Terminal milestone for done / canceled
-    if (item.status === 'done' || item.status === 'canceled') {
-      const prevId = spineIds[spineIds.length - 1]
-      const endId = `ms:${item.uid}:${item.status}`
-      addNode({
-        id: endId,
-        kind: 'milestone',
-        milestoneKind: item.status,
-        botId: item.ownerBotId,
-        itemUid: item.uid,
-        itemNumber: item.number,
-        title: item.status === 'done' ? '已完成' : '已取消',
-        subtitle: item.closeNote ? truncateText(item.closeNote, 32) : `#${item.number} 归档`,
-        badge: item.status === 'done' ? 'Done' : 'Canceled',
-        status: item.status,
-        isCurrent: false,
-        startedAt: item.closedAt ?? item.updatedAt,
-        endedAt: item.closedAt ?? item.updatedAt,
-        updatedAt: item.closedAt ?? item.updatedAt,
-        workspaceId: bot?.workspaceId,
-        summary: item.closeNote ?? item.doneMeans ?? '任务已闭环',
-        links: externalLinks,
-        timeline: timeline.slice(-3),
-        layer: spineLayer,
-        x: 0,
-        y: 0,
-        width: 176,
-        height: 66
-      })
-      addEdge({
-        id: `edge:${prevId}->${endId}`,
-        from: prevId,
-        to: endId,
-        kind: 'flow',
-        at: item.closedAt ?? item.updatedAt
-      })
-      spineIds.push(endId)
-    }
-
-    // Attach any subagents spawned directly on the item's chat session
+    // Attach subagents spawned directly on the item's chat session directly under Task Root!
     if (item.chatId) {
       const chatSubs = subagentsBySession.get(item.chatId) ?? []
       for (const sub of chatSubs) {
         const subId = `subagent:${sub.sessionId}:${sub.subagentId}`
-        if (nodeMap.has(subId)) continue
+        if (tb.nodeMap.has(subId)) continue
+        totalSubagents += 1
+        searchTokens.push(sub.label)
         const sStatus = inferSubagentStatus(sub.state)
-        addNode({
+        const subDuration =
+          sub.startedAt && sub.settledAt && sub.settledAt >= sub.startedAt
+            ? sub.settledAt - sub.startedAt
+            : undefined
+        addTaskNode(tb, {
           id: subId,
           kind: 'subagent',
           botId: item.ownerBotId,
           itemUid: item.uid,
           itemNumber: item.number,
           sessionId: sub.sessionId,
-          title: truncateText(sub.label, 40),
-          subtitle: sub.tokens ? `${Math.round(sub.tokens / 1000)}k tok` : 'Subagent',
+          title: truncateText(sub.label, 48),
+          subtitle: sub.tokens ? `${Math.round(sub.tokens / 1000)}k tokens` : undefined,
           badge: 'Subagent',
           status: sStatus,
           isCurrent: sStatus === 'working',
           startedAt: sub.startedAt,
           endedAt: sub.settledAt,
           updatedAt: sub.settledAt ?? sub.startedAt,
+          durationMs: subDuration,
           workspaceId: bot?.workspaceId,
           summary: sub.lastMessage ?? sub.label,
           links: [],
-          timeline: [],
-          layer: 3,
+          timeline: [
+            {
+              id: `sub-ev:${sub.subagentId}`,
+              kind: 'subagent',
+              actorLabel: 'Subagent',
+              summary: sub.label,
+              detail: sub.lastMessage,
+              at: sub.settledAt ?? sub.startedAt ?? item.createdAt
+            }
+          ],
+          layer: 1,
           x: 0,
           y: 0,
-          width: 196,
-          height: 64
+          width: L2_NODE_WIDTH,
+          height: L2_NODE_HEIGHT
         })
-        addEdge({
-          id: `edge:${createdNodeId}->${subId}`,
-          from: createdNodeId,
+        addTaskEdge(tb, {
+          id: `edge:${taskId}->${subId}`,
+          from: taskId,
           to: subId,
           kind: 'subagent',
           label: 'Subagent',
@@ -1106,49 +943,254 @@ export function buildGraphSnapshot(
       }
     }
 
-    // Guarantee current-step highlight for active items
-    const itemNodes = nodes.filter((n) => n.itemUid === item.uid && n.id !== itemNodeId)
-    const activeWorkerNode = [...itemNodes].reverse().find((n) => n.kind === 'worker' && n.status === 'working')
-    if (activeWorkerNode) {
-      for (const n of itemNodes) {
-        if (n.id !== activeWorkerNode.id && n.status !== 'needs_you' && n.status !== 'waiting') {
+    // 3. MR / PR Output Node (if external links exist, cleanly attached at end of execution spine)
+    if (externalLinks.length > 0) {
+      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      const linkNodeId = `ms:${item.uid}:links`
+      const isMr = externalLinks.some(
+        (l) => l.kind === 'pr' || l.label.startsWith('MR ') || l.label.startsWith('PR ')
+      )
+      const linkTitle =
+        externalLinks.length === 1
+          ? externalLinks[0].label
+          : `${externalLinks[0].label} 等 ${externalLinks.length} 项产出`
+      addTaskNode(tb, {
+        id: linkNodeId,
+        kind: 'milestone',
+        milestoneKind: 'link',
+        botId: item.ownerBotId,
+        itemUid: item.uid,
+        itemNumber: item.number,
+        title: linkTitle,
+        badge: isMr ? 'MR 产出' : '关联产出',
+        status: 'done',
+        isCurrent: false,
+        updatedAt: item.lastActivityAt,
+        workspaceId: bot?.workspaceId,
+        summary: externalLinks.map((l) => `${l.label}: ${l.ref}`).join('\n'),
+        links: externalLinks,
+        timeline: timeline.filter((t) => t.kind === 'linked').slice(-4),
+        layer: spineLayer,
+        x: 0,
+        y: 0,
+        width: L2_NODE_WIDTH,
+        height: L2_NODE_HEIGHT
+      })
+      addTaskEdge(tb, {
+        id: `edge:${prevId}->${linkNodeId}`,
+        from: prevId,
+        to: linkNodeId,
+        kind: 'flow',
+        at: item.lastActivityAt
+      })
+      tb.spineIds.push(linkNodeId)
+      spineLayer += 1
+    }
+
+    // 4. Active Blocking Node — ONLY when task is CURRENTLY in `needs_you` or `waiting`!
+    let activeBlockerLabel: string | undefined
+    if (item.status === 'needs_you') {
+      const latestNy = needsYouEvents[needsYouEvents.length - 1]
+      const prevBotComment = [...events]
+        .reverse()
+        .find((ev) => (!latestNy || ev.id <= latestNy.id) && ev.kind === 'commented')
+      const note =
+        String(safeParseObj(latestNy?.data ?? '{}').note ?? '').trim() ||
+        truncateText(String(safeParseObj(prevBotComment?.data ?? '{}').text ?? ''), 120) ||
+        '等待主人决策拍板'
+      const at = latestNy?.createdAt ?? item.updatedAt
+      const nyId = `ms:${item.uid}:needs_you`
+      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      addTaskNode(tb, {
+        id: nyId,
+        kind: 'milestone',
+        milestoneKind: 'needs_you',
+        botId: item.ownerBotId,
+        itemUid: item.uid,
+        itemNumber: item.number,
+        title: truncateText(note, 54),
+        badge: '当前卡点',
+        status: 'needs_you',
+        isCurrent: true,
+        startedAt: at,
+        updatedAt: at,
+        durationMs: Math.max(0, nowMs - at),
+        workspaceId: bot?.workspaceId,
+        summary: note,
+        links: [],
+        timeline: timeline.filter((t) => t.at >= at - 10 * 60_000).slice(-6),
+        eventCount: Math.max(1, needsYouEvents.length),
+        layer: spineLayer,
+        x: 0,
+        y: 0,
+        width: L2_NODE_WIDTH,
+        height: L2_NODE_HEIGHT
+      })
+      addTaskEdge(tb, {
+        id: `edge:${prevId}->${nyId}`,
+        from: prevId,
+        to: nyId,
+        kind: 'flow',
+        at
+      })
+      tb.spineIds.push(nyId)
+      spineLayer += 1
+      activeBlockerLabel = '待拍板'
+    } else if (item.status === 'waiting') {
+      const latestW = waitingEvents[waitingEvents.length - 1]
+      const note =
+        String(safeParseObj(latestW?.data ?? '{}').note ?? '').trim() ||
+        latestCommentText ||
+        '等待外部依赖或上游回复'
+      const at = latestW?.createdAt ?? item.updatedAt
+      const wId = `ms:${item.uid}:waiting`
+      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      addTaskNode(tb, {
+        id: wId,
+        kind: 'milestone',
+        milestoneKind: 'waiting',
+        botId: item.ownerBotId,
+        itemUid: item.uid,
+        itemNumber: item.number,
+        title: truncateText(note, 54),
+        badge: '当前卡点',
+        status: 'waiting',
+        isCurrent: true,
+        startedAt: at,
+        updatedAt: at,
+        durationMs: Math.max(0, nowMs - at),
+        workspaceId: bot?.workspaceId,
+        summary: note,
+        links: [],
+        timeline: timeline.filter((t) => t.at >= at - 10 * 60_000).slice(-6),
+        eventCount: Math.max(1, waitingEvents.length),
+        layer: spineLayer,
+        x: 0,
+        y: 0,
+        width: L2_NODE_WIDTH,
+        height: L2_NODE_HEIGHT
+      })
+      addTaskEdge(tb, {
+        id: `edge:${prevId}->${wId}`,
+        from: prevId,
+        to: wId,
+        kind: 'flow',
+        at
+      })
+      tb.spineIds.push(wId)
+      spineLayer += 1
+      activeBlockerLabel = '等待外部响应'
+    }
+
+    // Build compact top lifecycle progress bar (preserves created / historical needs_you / historical waiting / done with ZERO info loss!)
+    const lifecycle: LifecycleStage[] = [
+      {
+        id: 'lc:created',
+        label: '建单',
+        state: 'done',
+        at: item.createdAt
+      }
+    ]
+    const workerNodes = tb.nodes.filter((n) => n.kind === 'worker')
+    const hasActiveWorker = workerNodes.some((n) => n.status === 'working')
+    if (workerNodes.length > 0 || item.status === 'working') {
+      lifecycle.push({
+        id: 'lc:exec',
+        label: workerNodes.length > 0 ? `执行 (${workerNodes.length})` : '推进中',
+        state:
+          hasActiveWorker || item.status === 'working'
+            ? 'current'
+            : item.status === 'planned'
+              ? 'pending'
+              : 'done',
+        count: workerNodes.length
+      })
+    }
+    const historicalNeedsYou =
+      item.status === 'needs_you' ? Math.max(0, needsYouEvents.length - 1) : needsYouEvents.length
+    if (historicalNeedsYou > 0) {
+      lifecycle.push({
+        id: 'lc:hist-ny',
+        label: historicalNeedsYou > 1 ? `历史拍板 ×${historicalNeedsYou}` : '历史拍板',
+        state: 'done',
+        count: historicalNeedsYou
+      })
+    }
+    const historicalWaiting =
+      item.status === 'waiting' ? Math.max(0, waitingEvents.length - 1) : waitingEvents.length
+    if (historicalWaiting > 0) {
+      lifecycle.push({
+        id: 'lc:hist-wait',
+        label: historicalWaiting > 1 ? `历史等待 ×${historicalWaiting}` : '历史等待',
+        state: 'done',
+        count: historicalWaiting
+      })
+    }
+    if (item.status === 'needs_you') {
+      lifecycle.push({ id: 'lc:cur-ny', label: '待拍板', state: 'blocked' })
+    } else if (item.status === 'waiting') {
+      lifecycle.push({ id: 'lc:cur-wait', label: '等待中', state: 'blocked' })
+    }
+    if (externalLinks.length > 0) {
+      lifecycle.push({
+        id: 'lc:mr',
+        label: externalLinks.length > 1 ? `产出 (${externalLinks.length})` : externalLinks[0].label,
+        state: 'done',
+        count: externalLinks.length
+      })
+    }
+    if (item.status === 'done') {
+      lifecycle.push({ id: 'lc:done', label: '已完成', state: 'done', at: item.closedAt ?? item.updatedAt })
+    } else if (item.status === 'canceled') {
+      lifecycle.push({ id: 'lc:canceled', label: '已取消', state: 'done', at: item.closedAt ?? item.updatedAt })
+    } else {
+      lifecycle.push({ id: 'lc:pending-done', label: '完成', state: 'pending' })
+    }
+    tb.lifecycle = lifecycle
+
+    // Determine concise currentStepLabel for L1 card & L2 header
+    const activeWorker = [...workerNodes].reverse().find((n) => n.status === 'working')
+    let currentStepLabel: string | undefined
+    if (activeBlockerLabel) {
+      currentStepLabel = `当前：${activeBlockerLabel}`
+    } else if (activeWorker) {
+      for (const n of tb.nodes) {
+        if (n.id !== activeWorker.id && n.status !== 'needs_you' && n.status !== 'waiting') {
           n.isCurrent = false
         }
       }
-      activeWorkerNode.isCurrent = true
-      currentStepLabel = `执行中: ${truncateText(activeWorkerNode.title, 20)}`
-    } else if (ACTIVE_ITEM_STATUSES.has(item.status) && !itemNodes.some((n) => n.isCurrent)) {
-      const lastSpine = nodeMap.get(spineIds[spineIds.length - 1])
-      if (lastSpine) {
-        lastSpine.isCurrent = true
-        if (item.status === 'working' && lastSpine.status === 'done') {
-          lastSpine.status = 'working'
-        }
-        currentStepLabel = lastSpine.title
-      }
+      activeWorker.isCurrent = true
+      currentStepLabel = `当前：${truncateText(activeWorker.title, 22)}`
+    } else if (item.status === 'done') {
+      const stepsCount = Math.max(1, workerNodes.length + (externalLinks.length > 0 ? 1 : 0))
+      currentStepLabel = `已完成 · ${stepsCount} 步`
+    } else if (item.status === 'canceled') {
+      currentStepLabel = '已取消'
+    } else if (item.status === 'working') {
+      currentStepLabel = '当前：Bot 推进中'
+    } else {
+      currentStepLabel = '计划中'
     }
 
-    // Populate per-bot brief & attention list
+    tb.currentStepLabel = currentStepLabel
+    brief.currentStepLabel = currentStepLabel
+    brief.subagentCount = totalSubagents
+    brief.stepCount = Math.max(1, tb.nodes.length - 1)
+    brief.searchText = searchTokens.join(' ').toLowerCase()
+
+    taskBuilds.set(taskId, tb)
+    taskOrder.push(taskId)
+
     const briefList = botTaskBriefs.get(item.ownerBotId) ?? []
-    briefList.push({
-      nodeId: itemNodeId,
-      itemUid: item.uid,
-      number: item.number,
-      title: item.title,
-      status: item.status,
-      updatedAt: item.lastActivityAt,
-      currentStepLabel: currentStepLabel || undefined,
-      dispatchCount: itemDispatches.length,
-      crossBotCount: 0,
-      workspaceId: bot?.workspaceId
-    })
+    briefList.push(brief)
     botTaskBriefs.set(item.ownerBotId, briefList)
 
     if (item.status === 'needs_you' || item.status === 'working' || item.status === 'waiting') {
       attention.push({
-        nodeId: itemNodeId,
+        nodeId: taskId,
+        taskId,
         botId: item.ownerBotId,
-        botName: bot?.name ?? item.ownerBotId.slice(0, 8),
+        botName,
         itemNumber: item.number,
         title: item.title,
         status: item.status,
@@ -1159,30 +1201,30 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Add unlinked recent/active dispatches as synthetic task groups
+  // ==================== Build L2 TaskGraphs for Unlinked Recent Dispatches ====================
   for (const [groupKey, grp] of unlinkedByGroup.entries()) {
-    visibleBotIds.add(grp.botId)
     const bot = botMap.get(grp.botId)
-    const botNodeId = `bot:${grp.botId}`
-    const syntheticId = `session:${groupKey}`
+    const botName = bot?.name ?? `Bot ${grp.botId.slice(0, 6)}`
+    const taskId = `session:${groupKey}`
     const sorted = [...grp.dispatches].sort((a, b) => a.createdAt - b.createdAt)
     const sessionMeta = data.sessions.find((s) => s.sessionId === grp.sessionId)
     const groupTitle = sessionMeta?.title
-      ? truncateText(sessionMeta.title, 54)
+      ? truncateText(sessionMeta.title, 58)
       : cleanDispatchTitle(sorted[0].title)
+    const searchTokens: string[] = [botName, groupTitle]
 
-    addNode({
-      id: syntheticId,
+    const rootNode: GraphNode = {
+      id: taskId,
       kind: 'item',
       botId: grp.botId,
       sessionId: grp.sessionId,
       title: groupTitle,
-      subtitle: `无单会话 · ${sorted.length} Worker`,
-      badge: '会话任务',
+      badge: '会话',
       status: grp.status,
       isCurrent: false,
       startedAt: sorted[0].createdAt,
       updatedAt: grp.latestAt,
+      durationMs: Math.max(0, grp.latestAt - sorted[0].createdAt),
       workspaceId: bot?.workspaceId,
       summary: sorted[sorted.length - 1].progressNote ?? sorted[0].title,
       links: [],
@@ -1194,20 +1236,71 @@ export function buildGraphSnapshot(
         detail: d.progressNote ?? d.reason,
         at: d.createdAt
       })),
-      layer: 1,
+      layer: 0,
       x: 0,
       y: 0,
-      width: 252,
-      height: 80
+      width: L2_NODE_WIDTH,
+      height: L2_NODE_HEIGHT
+    }
+
+    const brief: BotTaskBrief = {
+      taskId,
+      nodeId: taskId,
+      title: groupTitle,
+      status: grp.status,
+      updatedAt: grp.latestAt,
+      stepCount: sorted.length,
+      dispatchCount: sorted.length,
+      subagentCount: 0,
+      crossBotCount: 0,
+      crossBotKinds: [],
+      hasMrLink: false,
+      workspaceId: bot?.workspaceId
+    }
+
+    const tb: InternalTaskBuild = {
+      taskId,
+      botId: grp.botId,
+      botName,
+      title: groupTitle,
+      status: grp.status,
+      updatedAt: grp.latestAt,
+      workspaceId: bot?.workspaceId,
+      lifecycle: [
+        { id: 'lc:sess', label: '会话触发', state: 'done', at: sorted[0].createdAt },
+        {
+          id: 'lc:exec',
+          label: `执行 (${sorted.length})`,
+          state: grp.status === 'working' ? 'current' : 'done',
+          count: sorted.length
+        },
+        {
+          id: 'lc:end',
+          label: grp.status === 'done' ? '已完成' : '完成',
+          state: grp.status === 'done' ? 'done' : 'pending'
+        }
+      ],
+      nodes: [],
+      edges: [],
+      nodeMap: new Map(),
+      edgeSet: new Set(),
+      spineIds: [taskId],
+      brief,
+      workerSessions: new Map(),
+      isLightweight: false,
+      eventsCount: sorted.length,
+      latestSummary: sorted[sorted.length - 1].progressNote ?? sorted[0].title
+    }
+
+    addTaskNode(tb, rootNode)
+    recordChatAnchor(grp.sessionId, {
+      taskId,
+      botId: grp.botId,
+      title: groupTitle,
+      createdAt: sorted[0].createdAt,
+      endAt: grp.status === 'working' || grp.status === 'needs_you' ? nowMs : grp.latestAt,
+      lastAt: grp.latestAt
     })
-    addEdge({
-      id: `edge:${botNodeId}->${syntheticId}`,
-      from: botNodeId,
-      to: syntheticId,
-      kind: 'owns',
-      at: sorted[0].createdAt
-    })
-    recordChatAnchor(grp.sessionId, syntheticId, grp.botId, grp.latestAt)
 
     const visited = new Set<string>()
     const groupIds = new Set(sorted.map((d) => d.dispatchId))
@@ -1217,46 +1310,55 @@ export function buildGraphSnapshot(
         !(d.retryOfDispatchId && groupIds.has(d.retryOfDispatchId)) &&
         !(d.creatorDispatchId && groupIds.has(d.creatorDispatchId))
     )
-    let prevId = syntheticId
-    let lyr = 2
-    for (const root of roots.slice(-4)) {
-      const wNode = attachDispatchSubtree(
+
+    let lyr = 1
+    let totalSubs = 0
+    for (const root of roots.slice(-5)) {
+      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      const res = attachDispatchSubtree(
+        tb,
         root,
         prevId,
         'flow',
         undefined,
-        grp.botId,
-        undefined,
-        undefined,
         lyr,
         sorted,
         visited,
-        bot?.workspaceId
+        bot?.workspaceId,
+        searchTokens
       )
-      if (wNode) {
-        prevId = wNode.id
+      totalSubs += res.subagentCount
+      if (res.node) {
+        tb.spineIds.push(res.node.id)
         lyr += 1
       }
     }
 
+    const activeWorker = [...tb.nodes].reverse().find((n) => n.kind === 'worker' && n.status === 'working')
+    const currentStepLabel = activeWorker
+      ? `当前：${truncateText(activeWorker.title, 22)}`
+      : grp.status === 'done'
+        ? `已完成 · ${sorted.length} 步`
+        : '会话任务'
+    tb.currentStepLabel = currentStepLabel
+    brief.currentStepLabel = currentStepLabel
+    brief.subagentCount = totalSubs
+    brief.stepCount = Math.max(1, tb.nodes.length - 1)
+    brief.searchText = searchTokens.join(' ').toLowerCase()
+
+    taskBuilds.set(taskId, tb)
+    taskOrder.push(taskId)
+
     const briefList = botTaskBriefs.get(grp.botId) ?? []
-    briefList.push({
-      nodeId: syntheticId,
-      title: groupTitle,
-      status: grp.status,
-      updatedAt: grp.latestAt,
-      currentStepLabel: grp.status === 'working' ? 'Worker 执行中' : undefined,
-      dispatchCount: sorted.length,
-      crossBotCount: 0,
-      workspaceId: bot?.workspaceId
-    })
+    briefList.push(brief)
     botTaskBriefs.set(grp.botId, briefList)
 
     if (grp.status === 'working' || grp.status === 'needs_you') {
       attention.push({
-        nodeId: syntheticId,
+        nodeId: taskId,
+        taskId,
         botId: grp.botId,
-        botName: bot?.name ?? grp.botId.slice(0, 8),
+        botName,
         title: groupTitle,
         status: grp.status,
         hint: sorted[sorted.length - 1].progressNote ?? '活跃会话派发',
@@ -1266,78 +1368,69 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Ensure every Bot with visible items (or all bots if none have visible items) gets a Layer 1 Bot Node
-  if (visibleBotIds.size === 0) {
-    for (const bot of data.bots) visibleBotIds.add(bot.id)
+  // ==================== Resolve Cross-Bot Collaborations (L1 Topology + L2 Wake Branches) ====================
+  interface CrossEvent {
+    fromBotId: string
+    toBotId: string
+    fromTaskId?: string
+    fromNodeId?: string
+    toTaskId?: string
+    kind: 'handoff' | 'question'
+    subject: string
+    bodyPreview?: string
+    at: number
   }
 
-  // Resolve cross-bot handoff & question edges BEFORE creating bot nodes so connected bots are included
-  // Aggregate repeated messages between the same (fromBotId, toBotId, kind) into one crisp labeled edge
-  const pendingCrossMap = new Map<
-    string,
-    {
-      fromNodeId: string
-      toNodeId: string
-      fromBotId: string
-      toBotId: string
-      kind: 'cross_bot_handoff' | 'cross_bot_question'
-      subject: string
-      at: number
-      count: number
-    }
-  >()
-
-  const resolveEndpoint = (
+  const resolveCrossEnd = (
     sessionId: string | undefined,
     botIdHint: string | undefined,
     msgAt: number
-  ): { nodeId: string; botId: string } | null => {
+  ): { botId: string; taskId?: string; nodeId?: string } | null => {
+    if (sessionId) {
+      const workerHit = workerSessionToTask.get(sessionId)
+      if (workerHit) {
+        return { botId: workerHit.botId, taskId: workerHit.taskId, nodeId: workerHit.nodeId }
+      }
+    }
     const botId = (sessionId ? data.sessionToBotId[sessionId] : undefined) ?? botIdHint
     if (!botId) return null
+
     if (sessionId) {
-      const anchors = chatToAnchorNodes.get(sessionId)
+      const anchors = chatToTaskAnchors.get(sessionId)
       if (anchors && anchors.length > 0) {
-        const best = [...anchors].sort((a, b) => Math.abs(a.at - msgAt) - Math.abs(b.at - msgAt))[0]
-        return { nodeId: best.nodeId, botId: best.botId }
+        const LIFETIME_PRE_SLACK = 10 * 60_000
+        const intervalDist = (a: TaskSessionAnchor): number => {
+          const start = a.createdAt - LIFETIME_PRE_SLACK
+          if (msgAt < start) return start - msgAt
+          if (msgAt > a.endAt) return msgAt - a.endAt
+          return 0
+        }
+        const best = [...anchors].sort((a, b) => {
+          const dDiff = intervalDist(a) - intervalDist(b)
+          if (dDiff !== 0) return dDiff
+          const createdDiff = Math.abs(a.createdAt - msgAt) - Math.abs(b.createdAt - msgAt)
+          if (createdDiff !== 0) return createdDiff
+          return Math.abs(a.lastAt - msgAt) - Math.abs(b.lastAt - msgAt)
+        })[0]
+        return { botId: best.botId, taskId: best.taskId, nodeId: best.taskId }
       }
     }
-    return { nodeId: `bot:${botId}`, botId }
+
+    // Fallback: closest visible task owned by this bot within 24h of the message
+    const briefs = botTaskBriefs.get(botId) ?? []
+    if (briefs.length > 0) {
+      const best = [...briefs].sort(
+        (a, b) => Math.abs(a.updatedAt - msgAt) - Math.abs(b.updatedAt - msgAt)
+      )[0]
+      if (Math.abs(best.updatedAt - msgAt) <= DAY_MS) {
+        return { botId, taskId: best.taskId, nodeId: best.taskId }
+      }
+    }
+    return { botId }
   }
 
-  const recordCrossWake = (
-    fromEnd: { nodeId: string; botId: string },
-    toEnd: { nodeId: string; botId: string },
-    kind: 'cross_bot_handoff' | 'cross_bot_question',
-    subject: string,
-    at: number
-  ) => {
-    // Route cross-bot links cleanly between Bot nodes when linking distinct bots without a matching target item,
-    // or directly from active item -> target bot/item; deduplicate by (fromBotId, toBotId, kind) to avoid spaghetti.
-    const pairKey = `${fromEnd.botId}->${toEnd.botId}:${kind}`
-    const existing = pendingCrossMap.get(pairKey)
-    if (existing) {
-      existing.count += 1
-      if (at > existing.at) {
-        existing.at = at
-        existing.subject = subject
-        existing.fromNodeId = fromEnd.nodeId
-        existing.toNodeId = toEnd.nodeId
-      }
-      return
-    }
-    visibleBotIds.add(fromEnd.botId)
-    visibleBotIds.add(toEnd.botId)
-    pendingCrossMap.set(pairKey, {
-      fromNodeId: fromEnd.nodeId,
-      toNodeId: toEnd.nodeId,
-      fromBotId: fromEnd.botId,
-      toBotId: toEnd.botId,
-      kind,
-      subject,
-      at,
-      count: 1
-    })
-  }
+  const crossEvents: CrossEvent[] = []
+  const msgById = new Map(data.crossMessages.map((m) => [m.id, m]))
 
   for (const msg of data.crossMessages) {
     const inWindow =
@@ -1352,22 +1445,24 @@ export function buildGraphSnapshot(
           (b) => b.name === msg.fromBotNameHint || `bot:${b.name}` === msg.fromBotNameHint
         )?.id
       : undefined
-    const fromEnd = resolveEndpoint(msg.fromSessionId, fromHintBot, msg.createdAt)
-    const toEnd = resolveEndpoint(msg.toSessionId, undefined, msg.createdAt)
-    if (!fromEnd || !toEnd || fromEnd.nodeId === toEnd.nodeId) continue
-    if (
-      !visibleBotIds.has(fromEnd.botId) &&
-      !visibleBotIds.has(toEnd.botId) &&
-      range !== 'all'
-    ) {
-      continue
-    }
+    const fromEnd = resolveCrossEnd(msg.fromSessionId, fromHintBot, msg.createdAt)
+    const toEnd = resolveCrossEnd(msg.toSessionId, undefined, msg.createdAt)
+    if (!fromEnd || !toEnd || fromEnd.botId === toEnd.botId) continue
+    if (!fromEnd.taskId && !toEnd.taskId && range !== 'all') continue
 
-    const edgeKind = msg.type === 'handoff' ? 'cross_bot_handoff' : 'cross_bot_question'
-    recordCrossWake(fromEnd, toEnd, edgeKind, truncateText(msg.subject, 48), msg.createdAt)
+    crossEvents.push({
+      fromBotId: fromEnd.botId,
+      toBotId: toEnd.botId,
+      fromTaskId: fromEnd.taskId,
+      fromNodeId: fromEnd.nodeId,
+      toTaskId: toEnd.taskId,
+      kind: msg.type,
+      subject: truncateText(msg.subject, 52),
+      bodyPreview: msg.bodyPreview ? truncateText(msg.bodyPreview, 180) : undefined,
+      at: msg.createdAt
+    })
   }
 
-  const msgById = new Map(data.crossMessages.map((m) => [m.id, m]))
   for (const del of data.delegations) {
     if (msgById.has(del.messageId)) continue
     const inWindow =
@@ -1375,92 +1470,358 @@ export function buildGraphSnapshot(
       (range === '7d' && nowMs - del.lastAt <= SEVEN_DAYS_MS) ||
       (range === 'active_24h' && nowMs - del.lastAt <= DAY_MS)
     if (!inWindow) continue
-    const fromEnd = resolveEndpoint(del.source, undefined, del.lastAt)
-    const toEnd = resolveEndpoint(del.target, undefined, del.lastAt)
-    if (!fromEnd || !toEnd || fromEnd.nodeId === toEnd.nodeId) continue
-    recordCrossWake(fromEnd, toEnd, 'cross_bot_question', '跨会话委托', del.lastAt)
+    const fromEnd = resolveCrossEnd(del.source, undefined, del.lastAt)
+    const toEnd = resolveCrossEnd(del.target, undefined, del.lastAt)
+    if (!fromEnd || !toEnd || fromEnd.botId === toEnd.botId) continue
+    if (!fromEnd.taskId && !toEnd.taskId && range !== 'all') continue
+
+    crossEvents.push({
+      fromBotId: fromEnd.botId,
+      toBotId: toEnd.botId,
+      fromTaskId: fromEnd.taskId,
+      fromNodeId: fromEnd.nodeId,
+      toTaskId: toEnd.taskId,
+      kind: 'question',
+      subject: '跨 Bot 协作委托',
+      at: del.lastAt
+    })
   }
 
-  const pendingCrossEdges = [...pendingCrossMap.values()]
-
-  // Create Bot Layer-1 nodes for all visible bots
-  for (const botId of visibleBotIds) {
-    const bot = botMap.get(botId) ?? {
-      id: botId,
-      name: `Bot ${botId.slice(0, 6)}`,
-      agent: 'antigravity',
-      dirPath: '',
-      folderName: botId.slice(0, 8)
+  // Aggregate L1 Bot Collaboration Strip edges (distinct bots only!)
+  const collabMap = new Map<
+    string,
+    {
+      fromBotId: string
+      toBotId: string
+      kind: 'handoff' | 'question'
+      count: number
+      latestSubject: string
+      latestAt: number
+      relatedTaskIds: Set<string>
+      primaryTaskId?: string
     }
-    const counts = botCounts.get(botId) ?? {
-      workingCount: 0,
-      needsYouCount: 0,
-      waitingCount: 0,
-      done24hCount: 0
-    }
-    const bStatus = botOverallStatus(counts)
-    const briefs = botTaskBriefs.get(botId) ?? []
-    const statParts: string[] = []
-    if (counts.workingCount > 0) statParts.push(`${counts.workingCount} 运行中`)
-    if (counts.needsYouCount > 0) statParts.push(`${counts.needsYouCount} 待拍板`)
-    if (counts.waitingCount > 0) statParts.push(`${counts.waitingCount} 等待`)
-    if (counts.done24hCount > 0) statParts.push(`${counts.done24hCount} 今日完成`)
+  >()
 
-    addNode({
-      id: `bot:${botId}`,
-      kind: 'bot',
-      botId,
-      title: bot.name,
-      subtitle: statParts.join(' · ') || `${briefs.length} 条任务`,
-      badge: bot.agent,
-      status: bStatus,
-      isCurrent: counts.workingCount > 0 || counts.needsYouCount > 0,
-      agent: bot.agent,
-      workspaceId: bot.workspaceId,
-      summary: statParts.join(' / ') || '当前无进行中任务',
+  // Also aggregate outgoing cross-bot wake branches per (fromTaskId, parentNodeId, toBotId, kind)
+  const taskCrossBranchMap = new Map<
+    string,
+    {
+      taskId: string
+      parentNodeId: string
+      toBotId: string
+      toTaskId?: string
+      kind: 'handoff' | 'question'
+      count: number
+      latestSubject: string
+      latestAt: number
+      timeline: TimelineEntry[]
+    }
+  >()
+
+  for (const ce of crossEvents) {
+    const collabKey = `${ce.fromBotId}->${ce.toBotId}:${ce.kind}`
+    const existingCollab = collabMap.get(collabKey)
+    if (existingCollab) {
+      existingCollab.count += 1
+      if (ce.fromTaskId) existingCollab.relatedTaskIds.add(ce.fromTaskId)
+      if (ce.toTaskId) existingCollab.relatedTaskIds.add(ce.toTaskId)
+      if (ce.at >= existingCollab.latestAt) {
+        existingCollab.latestAt = ce.at
+        existingCollab.latestSubject = ce.subject
+        existingCollab.primaryTaskId = ce.fromTaskId ?? ce.toTaskId ?? existingCollab.primaryTaskId
+      }
+    } else {
+      const related = new Set<string>()
+      if (ce.fromTaskId) related.add(ce.fromTaskId)
+      if (ce.toTaskId) related.add(ce.toTaskId)
+      collabMap.set(collabKey, {
+        fromBotId: ce.fromBotId,
+        toBotId: ce.toBotId,
+        kind: ce.kind,
+        count: 1,
+        latestSubject: ce.subject,
+        latestAt: ce.at,
+        relatedTaskIds: related,
+        primaryTaskId: ce.fromTaskId ?? ce.toTaskId
+      })
+    }
+
+    // Attach outgoing cross-bot branch node onto source TaskGraph
+    if (ce.fromTaskId && taskBuilds.has(ce.fromTaskId)) {
+      const tb = taskBuilds.get(ce.fromTaskId)!
+      const parentNodeId =
+        ce.fromNodeId && tb.nodeMap.has(ce.fromNodeId) ? ce.fromNodeId : tb.taskId
+      const branchKey = `${ce.fromTaskId}|${parentNodeId}|${ce.toBotId}|${ce.kind}`
+      const fromBotName = botNameMap.get(ce.fromBotId) ?? ce.fromBotId.slice(0, 6)
+      const toBotName = botNameMap.get(ce.toBotId) ?? ce.toBotId.slice(0, 6)
+      const tlItem: TimelineEntry = {
+        id: `cross:${ce.fromBotId}:${ce.toBotId}:${ce.at}`,
+        kind: ce.kind,
+        actorLabel: `${fromBotName} → ${toBotName}`,
+        summary: ce.subject,
+        detail: ce.bodyPreview,
+        at: ce.at
+      }
+
+      const existingBranch = taskCrossBranchMap.get(branchKey)
+      if (existingBranch) {
+        existingBranch.count += 1
+        existingBranch.timeline.push(tlItem)
+        if (ce.at >= existingBranch.latestAt) {
+          existingBranch.latestAt = ce.at
+          existingBranch.latestSubject = ce.subject
+          if (ce.toTaskId) existingBranch.toTaskId = ce.toTaskId
+        }
+      } else {
+        taskCrossBranchMap.set(branchKey, {
+          taskId: ce.fromTaskId,
+          parentNodeId,
+          toBotId: ce.toBotId,
+          toTaskId: ce.toTaskId,
+          kind: ce.kind,
+          count: 1,
+          latestSubject: ce.subject,
+          latestAt: ce.at,
+          timeline: [tlItem]
+        })
+      }
+
+      tb.brief.crossBotCount += 1
+      if (!tb.brief.crossBotKinds.includes(ce.kind)) {
+        tb.brief.crossBotKinds.push(ce.kind)
+      }
+    }
+
+    // Attach incoming cross-bot provenance link onto target TaskGraph root node (for right drawer jump!)
+    if (ce.toTaskId && taskBuilds.has(ce.toTaskId)) {
+      const targetTb = taskBuilds.get(ce.toTaskId)!
+      const targetRoot = targetTb.nodeMap.get(targetTb.taskId)
+      const fromBotName = botNameMap.get(ce.fromBotId) ?? ce.fromBotId.slice(0, 6)
+      const fromTb = ce.fromTaskId ? taskBuilds.get(ce.fromTaskId) : undefined
+      if (targetRoot) {
+        targetRoot.crossLinks = targetRoot.crossLinks ?? []
+        const existingIn = targetRoot.crossLinks.find(
+          (cl) =>
+            cl.direction === 'incoming' &&
+            cl.peerBotId === ce.fromBotId &&
+            cl.kind === ce.kind
+        )
+        if (existingIn) {
+          existingIn.count += 1
+          if (ce.at >= existingIn.at) {
+            existingIn.at = ce.at
+            existingIn.subject = ce.subject
+            if (ce.fromTaskId) existingIn.peerTaskId = ce.fromTaskId
+          }
+        } else {
+          targetRoot.crossLinks.push({
+            direction: 'incoming',
+            kind: ce.kind,
+            peerBotId: ce.fromBotId,
+            peerBotName: fromBotName,
+            peerTaskId: ce.fromTaskId,
+            peerTaskNumber: fromTb?.itemNumber,
+            peerTaskTitle: fromTb?.title,
+            subject: ce.subject,
+            count: 1,
+            at: ce.at
+          })
+        }
+      }
+      targetTb.brief.crossBotCount += 1
+      if (!targetTb.brief.crossBotKinds.includes(ce.kind)) {
+        targetTb.brief.crossBotKinds.push(ce.kind)
+      }
+    }
+  }
+
+  // Emit L2 Cross-Bot Wake Branch Nodes strictly underneath their triggering parent node
+  for (const br of taskCrossBranchMap.values()) {
+    const tb = taskBuilds.get(br.taskId)
+    if (!tb) continue
+    const toBot = botMap.get(br.toBotId)
+    const toBotName = toBot?.name ?? `Bot ${br.toBotId.slice(0, 6)}`
+    const targetTb = br.toTaskId ? taskBuilds.get(br.toTaskId) : undefined
+    const edgeKind = br.kind === 'handoff' ? 'cross_bot_handoff' : 'cross_bot_question'
+    const edgePrefix = br.kind === 'handoff' ? '派发' : '问询'
+    const edgeLabel =
+      br.count > 1 ? `${edgePrefix} · ${toBotName} ×${br.count}` : `${edgePrefix} · ${toBotName}`
+    const crossNodeId = `cross:${br.parentNodeId}->${br.toBotId}:${br.kind}`
+
+    const peerStatus: NodeStatus =
+      targetTb?.status ?? (tb.status === 'waiting' && br.kind === 'question' ? 'waiting' : 'done')
+
+    addTaskNode(tb, {
+      id: crossNodeId,
+      kind: 'cross_bot',
+      botId: br.toBotId,
+      itemUid: tb.itemUid,
+      itemNumber: tb.itemNumber,
+      title: br.latestSubject,
+      subtitle: targetTb
+        ? `${toBotName} · ${targetTb.itemNumber ? `#${targetTb.itemNumber}` : '关联任务'}`
+        : toBotName,
+      badge: br.kind === 'handoff' ? '跨 Bot 派发' : '跨 Bot 问询',
+      status: peerStatus,
+      isCurrent: false,
+      updatedAt: br.latestAt,
+      workspaceId: toBot?.workspaceId,
+      summary: br.timeline[br.timeline.length - 1]?.detail ?? br.latestSubject,
       links: [],
-      timeline: briefs.slice(0, 8).map((b) => ({
-        id: `bot-brief:${b.nodeId}`,
-        kind: b.status,
-        actorLabel: bot.name,
-        summary: b.number ? `#${b.number} ${b.title}` : b.title,
-        detail: b.currentStepLabel,
-        at: b.updatedAt
-      })),
-      layer: 0,
+      timeline: br.timeline.sort((a, b) => a.at - b.at),
+      eventCount: br.count,
+      crossKind: br.kind,
+      targetBotId: br.toBotId,
+      targetBotName: toBotName,
+      targetTaskId: targetTb?.taskId,
+      targetTaskNumber: targetTb?.itemNumber,
+      crossLinks: [
+        {
+          direction: 'outgoing',
+          kind: br.kind,
+          peerBotId: br.toBotId,
+          peerBotName: toBotName,
+          peerTaskId: targetTb?.taskId,
+          peerTaskNumber: targetTb?.itemNumber,
+          peerTaskTitle: targetTb?.title,
+          subject: br.latestSubject,
+          count: br.count,
+          at: br.latestAt
+        }
+      ],
+      layer: 2,
       x: 0,
       y: 0,
-      width: 216,
-      height: 84
+      width: L2_NODE_WIDTH,
+      height: L2_NODE_HEIGHT
     })
-  }
 
-  // Emit cross-bot edges
-  for (const ce of pendingCrossEdges) {
-    if (!nodeMap.has(ce.fromNodeId) || !nodeMap.has(ce.toNodeId)) continue
-    const sameBot = ce.fromBotId === ce.toBotId
-    const labelPrefix = ce.kind === 'cross_bot_handoff' ? '转交' : '问询'
-    const baseLabel = sameBot ? `跨会话${labelPrefix}` : `跨Bot${labelPrefix}`
-    addEdge({
-      id: `edge:cross:${ce.fromNodeId}->${ce.toNodeId}:${ce.kind}`,
-      from: ce.fromNodeId,
-      to: ce.toNodeId,
-      kind: ce.kind,
-      label: ce.count > 1 ? `${baseLabel} ×${ce.count}` : baseLabel,
-      subject: ce.subject,
-      at: ce.at,
+    addTaskEdge(tb, {
+      id: `edge:${br.parentNodeId}->${crossNodeId}`,
+      from: br.parentNodeId,
+      to: crossNodeId,
+      kind: edgeKind,
+      label: edgeLabel,
+      subject: br.latestSubject,
+      at: br.latestAt,
       isCrossBot: true
     })
-    // Increment crossBotCount on item briefs
-    for (const brief of botTaskBriefs.get(ce.fromBotId) ?? []) {
-      if (brief.nodeId === ce.fromNodeId) brief.crossBotCount += 1
-    }
-    for (const brief of botTaskBriefs.get(ce.toBotId) ?? []) {
-      if (brief.nodeId === ce.toNodeId) brief.crossBotCount += 1
-    }
   }
 
-  // Build ordered BotSummary list (include all bots so sidebar shows full roster)
+  // ==================== Finalize Each L2 TaskGraph (Boundary Fallback + Child Counts + Layout) ====================
+  const taskGraphs: Record<string, TaskGraph> = {}
+  let totalNodes = 0
+  let totalEdges = 0
+
+  for (const taskId of taskOrder) {
+    const tb = taskBuilds.get(taskId)!
+
+    // Boundary Fallback: if a lightweight task has NO worker, NO MR link, NO active blocker, NO wake children,
+    // draw 1 concise progress summary card to the right of Task Root so it never looks like a lone dot!
+    if (tb.nodes.length === 1) {
+      tb.isLightweight = true
+      const sumNodeId = `ms:${tb.itemUid ?? tb.taskId}:summary`
+      const rootNode = tb.nodes[0]
+      const summaryTitle =
+        tb.latestSummary && tb.latestSummary.trim().length > 0
+          ? truncateText(tb.latestSummary, 52)
+          : tb.status === 'done'
+            ? '已完成任务闭环'
+            : tb.status === 'canceled'
+              ? '任务已取消'
+              : 'Bot 持续推进中'
+      addTaskNode(tb, {
+        id: sumNodeId,
+        kind: 'milestone',
+        milestoneKind: 'summary',
+        botId: tb.botId,
+        itemUid: tb.itemUid,
+        itemNumber: tb.itemNumber,
+        title: summaryTitle,
+        subtitle: `${Math.max(1, tb.eventsCount)} 条动态`,
+        badge: '进展摘要',
+        status: tb.status,
+        isCurrent: tb.status === 'working',
+        startedAt: rootNode.startedAt,
+        updatedAt: tb.updatedAt,
+        workspaceId: tb.workspaceId,
+        summary: tb.latestSummary ?? rootNode.title,
+        links: [],
+        timeline: rootNode.timeline.slice(-6),
+        eventCount: Math.max(1, tb.eventsCount),
+        layer: 1,
+        x: 0,
+        y: 0,
+        width: L2_NODE_WIDTH,
+        height: L2_NODE_HEIGHT
+      })
+      addTaskEdge(tb, {
+        id: `edge:${tb.taskId}->${sumNodeId}`,
+        from: tb.taskId,
+        to: sumNodeId,
+        kind: 'flow',
+        at: tb.updatedAt
+      })
+      tb.spineIds.push(sumNodeId)
+    }
+
+    // Compute wakeChildCount per node (number of direct wake branch children below each node)
+    const wakeCountByNode = new Map<string, number>()
+    for (const e of tb.edges) {
+      if (e.kind !== 'flow' && e.kind !== 'owns') {
+        wakeCountByNode.set(e.from, (wakeCountByNode.get(e.from) ?? 0) + 1)
+      }
+    }
+    for (const n of tb.nodes) {
+      const cnt = wakeCountByNode.get(n.id) ?? 0
+      if (cnt > 0) n.wakeChildCount = cnt
+    }
+
+    // Run deterministic L2 Single-Task DAG layout (zero overlap, zero trunk crossing!)
+    const bounds = layoutTaskGraph(tb.nodes, tb.edges)
+
+    // Keep stepCount accurate on L1 brief
+    tb.brief.stepCount = Math.max(1, tb.nodes.length - 1)
+
+    taskGraphs[taskId] = {
+      taskId: tb.taskId,
+      botId: tb.botId,
+      botName: tb.botName,
+      itemUid: tb.itemUid,
+      itemNumber: tb.itemNumber,
+      title: tb.title,
+      status: tb.status,
+      updatedAt: tb.updatedAt,
+      workspaceId: tb.workspaceId,
+      currentStepLabel: tb.currentStepLabel,
+      lifecycle: tb.lifecycle,
+      nodes: tb.nodes,
+      edges: tb.edges,
+      bounds
+    }
+
+    totalNodes += tb.nodes.length
+    totalEdges += tb.edges.length
+  }
+
+  // Emit L1 Bot Collaboration Strip list
+  const collaborations: BotCollaborationEdge[] = [...collabMap.values()]
+    .map((c) => ({
+      id: `collab:${c.fromBotId}->${c.toBotId}:${c.kind}`,
+      fromBotId: c.fromBotId,
+      fromBotName: botNameMap.get(c.fromBotId) ?? `Bot ${c.fromBotId.slice(0, 6)}`,
+      toBotId: c.toBotId,
+      toBotName: botNameMap.get(c.toBotId) ?? `Bot ${c.toBotId.slice(0, 6)}`,
+      kind: c.kind,
+      count: c.count,
+      latestSubject: c.latestSubject,
+      latestAt: c.latestAt,
+      relatedTaskIds: [...c.relatedTaskIds],
+      primaryTaskId: c.primaryTaskId
+    }))
+    .sort((a, b) => b.latestAt - a.latestAt)
+
+  // Build ordered BotSummary list (bots with active working/needs_you tasks on top!)
   const bots: BotSummary[] = data.bots
     .map((bot) => {
       const counts = botCounts.get(bot.id) ?? {
@@ -1469,7 +1830,15 @@ export function buildGraphSnapshot(
         waitingCount: 0,
         done24hCount: 0
       }
-      const items = (botTaskBriefs.get(bot.id) ?? []).sort((a, b) => b.updatedAt - a.updatedAt)
+      const items = (botTaskBriefs.get(bot.id) ?? []).sort((a, b) => {
+        const rank = (s: NodeStatus) =>
+          s === 'needs_you' ? 0 : s === 'working' ? 1 : s === 'waiting' ? 2 : s === 'planned' ? 3 : 4
+        const diff = rank(a.status) - rank(b.status)
+        return diff !== 0 ? diff : b.updatedAt - a.updatedAt
+      })
+      const visibleDoneCount = items.filter(
+        (it) => it.status === 'done' || it.status === 'canceled'
+      ).length
       return {
         id: bot.id,
         name: bot.name,
@@ -1482,15 +1851,22 @@ export function buildGraphSnapshot(
         needsYouCount: counts.needsYouCount,
         waitingCount: counts.waitingCount,
         done24hCount: counts.done24hCount,
+        visibleDoneCount,
         totalVisibleItems: items.length,
         items
       } satisfies BotSummary
     })
     .sort((a, b) => {
+      const visActive = (x: BotSummary) =>
+        x.items.filter((it) => it.status === 'working' || it.status === 'needs_you').length
+      const visWait = (x: BotSummary) =>
+        x.items.filter((it) => it.status === 'waiting').length
       const score = (x: BotSummary) =>
-        x.needsYouCount * 1000 +
+        (x.totalVisibleItems > 0 ? 100_000 : 0) +
+        visActive(x) * 2_000 +
+        x.needsYouCount * 1_000 +
         x.workingCount * 500 +
-        x.waitingCount * 200 +
+        visWait(x) * 200 +
         x.totalVisibleItems * 10 +
         x.done24hCount
       const diff = score(b) - score(a)
@@ -1513,24 +1889,23 @@ export function buildGraphSnapshot(
     return r !== 0 ? r : b.updatedAt - a.updatedAt
   })
 
-  // Run deterministic layered DAG layout
-  const layout = layoutGraph(nodes, edges, bots)
-
   const activeBots = bots.filter(
     (b) => b.workingCount > 0 || b.needsYouCount > 0 || b.waitingCount > 0
   ).length
-  const crossBotEdges = edges.filter((e) => e.isCrossBot).length
+  const visibleActiveBots = bots.filter((b) => b.totalVisibleItems > 0).length
 
   const metrics: GlobalMetrics = {
     botCount: bots.length,
     activeBots,
+    visibleActiveBots,
+    visibleTasks: taskOrder.length,
     working: globalWorking,
     needsYou: globalNeedsYou,
     waiting: globalWaiting,
     done24h: globalDone24h,
-    totalNodes: nodes.length,
-    totalEdges: edges.length,
-    crossBotEdges
+    totalNodes,
+    totalEdges,
+    crossBotEdges: collaborations.length
   }
 
   return {
@@ -1540,10 +1915,9 @@ export function buildGraphSnapshot(
     sourceStatus: data.sourceStatus,
     metrics,
     bots,
+    collaborations,
     attention: attention.slice(0, 12),
-    nodes,
-    edges,
-    bounds: layout.bounds,
-    bandHeaders: layout.bandHeaders
+    taskOrder,
+    taskGraphs
   }
 }

@@ -8,9 +8,13 @@ test('decodeBotGraphDoc handles live marker, empty text, and snapshot documents 
     mode: 'live'
   })
 
-  const live = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"range":"7d"}')
+  const live = decodeBotGraphDoc(
+    '{"kind":"bot-task-graph","version":1,"view":"task","range":"7d","activeTaskId":"item:item-101"}'
+  )
   assert.equal(live.mode, 'live')
+  assert.equal(live.view, 'task')
   assert.equal(live.range, '7d')
+  assert.equal(live.activeTaskId, 'item:item-101')
 
   const invalid = decodeBotGraphDoc('{not-json')
   assert.equal(invalid.mode, 'live')
