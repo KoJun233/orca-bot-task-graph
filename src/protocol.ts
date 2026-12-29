@@ -350,15 +350,20 @@ export interface BotGraphDocument {
   range?: TimeRange
   themeOverride?: ThemeOverride
   activeTaskId?: string
+  expandedTaskIds?: string[]
+  collapsedBotIds?: string[]
   focusNodeId?: string
   focusBotId?: string
   selectedNodeId?: string
   sidebarCollapsed?: boolean
+  searchQuery?: string
+  fitMode?: 'focus' | 'all'
   pinnedTooltipTerm?: string
   previewQaNodeId?: string
   workerGrouping?: WorkerGroupingMode
   wrapMode?: SpineWrapMode
   qaDisplay?: QaDisplayMode
+  showCrossBotLines?: boolean
   showDisplaySettings?: boolean
   snapshot?: GraphSnapshot
 }

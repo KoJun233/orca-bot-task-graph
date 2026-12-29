@@ -75,6 +75,9 @@ export interface TaskLayoutOptions {
   maxRowWidth?: number
   wrapMode?: SpineWrapMode
   qaDisplay?: QaDisplayMode
+  rootWidth?: number
+  rootHeight?: number
+  continuationIndentX?: number
 }
 
 export interface DisplayTaskGraphOptions extends TaskLayoutOptions {
@@ -591,6 +594,10 @@ export function layoutTaskGraph(
   // Trace horizontal main spine starting from the task root ('item') or first node.
   // Promotes a single sequential `follow_up` continuation horizontally along the main trunk!
   const rootNode = nodes.find((n) => n.kind === 'item') ?? nodes[0]
+  if (rootNode) {
+    if (options?.rootWidth !== undefined) rootNode.width = options.rootWidth
+    if (options?.rootHeight !== undefined) rootNode.height = options.rootHeight
+  }
   const placed = new Set<string>()
   const spine: GraphNode[] = []
   const spineEdges: GraphEdge[] = []
@@ -682,8 +689,10 @@ export function layoutTaskGraph(
   for (let rowIdx = 0; rowIdx < spineRows.length; rowIdx += 1) {
     const rowNodes = spineRows[rowIdx]
     const rowMaxHeight = Math.max(...rowNodes.map((n) => n.height))
-    let spineX = PAD_X
-    let rowMaxRight = PAD_X
+    const rowStartX =
+      rowIdx > 0 && options?.continuationIndentX ? PAD_X + options.continuationIndentX : PAD_X
+    let spineX = rowStartX
+    let rowMaxRight = rowStartX
 
     for (let colIdx = 0; colIdx < rowNodes.length; colIdx += 1) {
       const sNode = rowNodes[colIdx]
@@ -846,7 +855,10 @@ export function buildDisplayTaskGraph(
     const bounds = layoutTaskGraph(clonedNodes, clonedEdges, {
       maxRowWidth,
       wrapMode,
-      qaDisplay
+      qaDisplay,
+      rootWidth: options.rootWidth,
+      rootHeight: options.rootHeight,
+      continuationIndentX: options.continuationIndentX
     })
     return {
       ...baseGraph,
@@ -901,7 +913,10 @@ export function buildDisplayTaskGraph(
     const bounds = layoutTaskGraph(clonedNodes, clonedEdges, {
       maxRowWidth,
       wrapMode,
-      qaDisplay
+      qaDisplay,
+      rootWidth: options.rootWidth,
+      rootHeight: options.rootHeight,
+      continuationIndentX: options.continuationIndentX
     })
     return {
       ...baseGraph,
@@ -1103,7 +1118,10 @@ export function buildDisplayTaskGraph(
   const bounds = layoutTaskGraph(projectedNodes, projectedEdges, {
     maxRowWidth,
     wrapMode,
-    qaDisplay
+    qaDisplay,
+    rootWidth: options.rootWidth,
+    rootHeight: options.rootHeight,
+    continuationIndentX: options.continuationIndentX
   })
 
   // Recompute downward wakeChildCount on projected nodes
@@ -1134,89 +1152,156 @@ export function buildDisplayTaskGraph(
   }
 }
 
-// ==================== Global 2D Topology Layout ====================
+// ==================== Unified Full-Canvas Three-Column Tree Layout (v0.4.0) ====================
 
-export const TOPO_NODE_WIDTH = 216
-export const TOPO_BOT_HEIGHT = 68
-export const TOPO_TASK_HEIGHT = 100
-const TOPO_LANE_PAD_X = 10
-const TOPO_LANE_PAD_Y = 10
-const TOPO_TASK_GAP_Y = 14
-const TOPO_BOT_TO_TASKS_GAP_Y = 18
-const TOPO_ADJ_COLLAB_GAP_X = 132
-const TOPO_PLAIN_GAP_X = 38
-const TOPO_ROW_GAP_Y = 84
-const TOPO_MAX_COLS_PER_ROW = 4
+export const UNIFIED_BOT_WIDTH = 216
+export const UNIFIED_BOT_HEIGHT = 70
+export const UNIFIED_TASK_WIDTH = 262
+export const UNIFIED_TASK_HEIGHT = 96
+export const UNIFIED_BOT_TO_TASK_GAP_X = 64
+export const UNIFIED_BOT_BUS_OFFSET_X = 28
 
-export interface TopologyNode {
+const UNIFIED_TASK_GAP_Y = 11
+const UNIFIED_EXPANDED_EXTRA_GAP_Y = 7
+const UNIFIED_BOT_BAND_GAP_Y = 20
+const UNIFIED_IDLE_SECTION_GAP_Y = 36
+const UNIFIED_IDLE_BOT_GAP_Y = 12
+const UNIFIED_BAND_PAD_X = 14
+const UNIFIED_BAND_PAD_Y = 12
+const UNIFIED_CROSS_LANE_BASE = 72
+const UNIFIED_CROSS_LANE_STEP = 50
+const UNIFIED_CONTINUATION_INDENT_X = UNIFIED_TASK_WIDTH + 48
+
+export interface UnifiedCanvasOptions {
+  expandedTaskIds?: ReadonlySet<string> | readonly string[]
+  collapsedBotIds?: ReadonlySet<string> | readonly string[]
+  searchQuery?: string
+  workerGrouping?: WorkerGroupingMode
+  qaDisplay?: QaDisplayMode
+  wrapMode?: SpineWrapMode
+  showCrossBotLines?: boolean
+  maxChainRowWidth?: number
+}
+
+export interface UnifiedBotNode {
   id: string
-  kind: 'bot' | 'task'
+  kind: 'bot'
   botId: string
   botName: string
-  taskId?: string
-  itemNumber?: number
-  title: string
-  subtitle?: string
+  agent: string
   status: NodeStatus
-  isCurrent: boolean
-  stepCount?: number
-  dispatchCount?: number
-  subagentCount?: number
-  crossBotCount?: number
-  hasMrLink?: boolean
-  updatedAt?: number
+  isIdle: boolean
+  isCollapsed: boolean
+  isSearchMatch: boolean
+  summaryText: string
+  totalVisibleTasks: number
+  expandedTaskCount: number
+  workingCount: number
+  needsYouCount: number
+  waitingCount: number
+  done24hCount: number
   workspaceId?: string
-  workingCount?: number
-  needsYouCount?: number
-  waitingCount?: number
-  totalVisibleItems?: number
-  col: number
-  row: number
   x: number
   y: number
   width: number
   height: number
 }
 
-export interface TopologyEdge {
+export interface UnifiedTaskNode {
+  id: string
+  kind: 'task'
+  botId: string
+  botName: string
+  taskId: string
+  itemNumber?: number
+  title: string
+  status: NodeStatus
+  isCurrent: boolean
+  isExpanded: boolean
+  isSearchMatch: boolean
+  updatedAt: number
+  workspaceId?: string
+  workerCount: number
+  roundCount: number
+  qaCount: number
+  subagentCount: number
+  crossBotCount: number
+  crossBotKinds: CrossBotRelationKind[]
+  hasMrLink: boolean
+  expandHint: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface UnifiedChainNode {
+  id: string
+  taskId: string
+  botId: string
+  node: GraphNode
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface UnifiedEdge {
   id: string
   from: string
   to: string
-  kind: 'owns' | 'cross_bot_handoff' | 'cross_bot_sync' | 'cross_bot_question'
-  crossKind?: CrossBotRelationKind
+  kind: GraphEdge['kind']
+  category: 'owns' | 'chain' | 'cross_bot_corridor'
+  taskId?: string
+  botId?: string
   label?: string
   subject?: string
-  count: number
-  isCrossBot: boolean
-  fromCol: number
-  toCol: number
-  fromRow: number
-  toRow: number
-  parallelIndex: number
-  parallelTotal: number
+  count?: number
+  isCrossBot?: boolean
+  isExpandedBranch?: boolean
+  isActiveFlow?: boolean
+  wrapTurnX?: number
+  wrapCorridorY?: number
+  busX?: number
+  corridorX?: number
+  fromPortY?: number
+  toPortY?: number
+  labelX?: number
+  labelY?: number
 }
 
-export interface TopologyColumnFrame {
+export interface UnifiedBotBand {
   botId: string
   botName: string
   status: NodeStatus
+  isIdle: boolean
   x: number
   y: number
   width: number
   height: number
 }
 
-export interface GlobalTopologyGraph {
-  nodes: TopologyNode[]
-  edges: TopologyEdge[]
-  columns: TopologyColumnFrame[]
-  bounds: TaskLayoutBounds
+export interface UnifiedCanvasGraph {
+  bots: UnifiedBotNode[]
+  tasks: UnifiedTaskNode[]
+  chainNodes: UnifiedChainNode[]
+  edges: UnifiedEdge[]
+  bands: UnifiedBotBand[]
+  idleDividerY?: number
+  idleDividerX?: number
+  idleBotCount: number
+  taskedBotCount: number
   activeBotCount: number
   visibleTaskCount: number
+  expandedTaskIds: string[]
   crossEdgeCount: number
+  bounds: TaskLayoutBounds
+  focusBoxes: FitBox[]
+  primaryExpandedBoxes: FitBox[]
+  allBoxes: FitBox[]
 }
 
-function filterBriefsForQuery(bot: BotSummary, query: string): BotTaskBrief[] {
+export function filterBriefsForQuery(bot: BotSummary, query: string): BotTaskBrief[] {
   if (!query) return bot.items
   if (bot.name.toLowerCase().includes(query)) return bot.items
   return bot.items.filter((task) => {
@@ -1246,408 +1331,953 @@ function crossRelationText(kind: CrossBotRelationKind): string {
   return '问询'
 }
 
-/**
- * Deterministic Global 2D Topology Layout:
- * Places active Bots (plus any peer Bot involved in cross-Bot collaborations) as crisp columns
- * grouped along collaboration chains, stacks each Bot's compact task cards vertically inside
- * its column lane, and routes cross-Bot collaboration edges cleanly (派发 / 回传同步 / 问询)
- * through generous inter-column corridors with zero node overlaps.
- */
-export function layoutGlobalTopology(
-  snapshot: GraphSnapshot,
-  searchQuery = ''
-): GlobalTopologyGraph {
-  const q = searchQuery.trim().toLowerCase()
-  const botById = new Map(snapshot.bots.map((b) => [b.id, b]))
+function toStringSet(input?: ReadonlySet<string> | readonly string[]): Set<string> {
+  if (!input) return new Set()
+  return input instanceof Set ? new Set(input) : new Set(input)
+}
 
-  const matchedTasksByBot = new Map<string, BotTaskBrief[]>()
-  for (const bot of snapshot.bots) {
-    const matched = filterBriefsForQuery(bot, q)
-    if (matched.length > 0) {
-      matchedTasksByBot.set(bot.id, matched)
-    }
+function formatBotCardSummary(tasks: readonly BotTaskBrief[]): string {
+  if (tasks.length === 0) return '当前空闲'
+  let working = 0
+  let needsYou = 0
+  let waiting = 0
+  let done = 0
+  let failed = 0
+  let canceled = 0
+  for (const t of tasks) {
+    if (t.status === 'working') working += 1
+    else if (t.status === 'needs_you') needsYou += 1
+    else if (t.status === 'waiting') waiting += 1
+    else if (t.status === 'done') done += 1
+    else if (t.status === 'failed') failed += 1
+    else if (t.status === 'canceled') canceled += 1
   }
+  const parts: string[] = []
+  if (working > 0) parts.push(`${working} 运行中`)
+  if (needsYou > 0) parts.push(`${needsYou} 待拍板`)
+  if (waiting > 0) parts.push(`${waiting} 等待中`)
+  if (done > 0) parts.push(`${done} 完成`)
+  if (parts.length === 0 && failed > 0) parts.push(`${failed} 失败`)
+  if (parts.length === 0 && canceled > 0) parts.push(`${canceled} 已取消`)
+  if (parts.length === 0) parts.push(`${tasks.length} 项任务`)
+  return parts.slice(0, 2).join(' · ')
+}
 
-  // Determine participating bots: bots with matched tasks + peer bots in visible collaborations
-  const collabBotIds = new Set<string>()
-  const visibleCollabs: BotCollaborationEdge[] = []
-  for (const c of snapshot.collaborations) {
-    const fromVisible =
-      matchedTasksByBot.has(c.fromBotId) ||
-      (!q && botById.has(c.fromBotId)) ||
-      (q && c.fromBotName.toLowerCase().includes(q))
-    const toVisible =
-      matchedTasksByBot.has(c.toBotId) ||
-      (!q && botById.has(c.toBotId)) ||
-      (q && c.toBotName.toLowerCase().includes(q))
-
-    if (!q || fromVisible || toVisible) {
-      visibleCollabs.push(c)
-      collabBotIds.add(c.fromBotId)
-      collabBotIds.add(c.toBotId)
-    }
-  }
-
-  const participatingIds = new Set<string>([...matchedTasksByBot.keys(), ...collabBotIds])
-  if (participatingIds.size === 0) {
+function summarizeTaskChainBrief(
+  task: BotTaskBrief,
+  baseTg: TaskGraph | undefined,
+  workerGrouping: WorkerGroupingMode
+): { workerCount: number; roundCount: number; qaCount: number; expandHint: string } {
+  if (!baseTg) {
+    const fallbackCount = task.dispatchCount
     return {
-      nodes: [],
+      workerCount: fallbackCount,
+      roundCount: fallbackCount,
+      qaCount: task.qaCount ?? 0,
+      expandHint: fallbackCount > 0 ? `${fallbackCount} Worker` : '进展摘要'
+    }
+  }
+  const workerNodes = baseTg.nodes.filter((n) => n.kind === 'worker')
+  const roundCount = workerNodes.length
+  const physicalGroups = new Set<string>()
+  for (const w of workerNodes) {
+    physicalGroups.add(w.workerGroupKey ?? `wg:${w.dispatchId ?? w.id}`)
+  }
+  const workerCount = workerGrouping === 'grouped' ? physicalGroups.size : roundCount
+  const qaCount = baseTg.nodes.filter((n) => n.kind === 'qa').length
+
+  let expandHint: string
+  if (roundCount > 0) {
+    if (workerGrouping === 'grouped') {
+      expandHint =
+        roundCount > workerCount
+          ? `${workerCount} Worker · ${roundCount} 轮`
+          : `${workerCount} Worker`
+    } else {
+      expandHint = `${roundCount} 步 Worker`
+    }
+  } else if (qaCount > 0) {
+    expandHint = '问答拍板'
+  } else if (task.hasMrLink) {
+    expandHint = 'MR 产出'
+  } else {
+    expandHint = '进展摘要'
+  }
+
+  return { workerCount, roundCount, qaCount, expandHint }
+}
+
+function computeActiveChainEdges(tg: TaskGraph): Set<string> {
+  const active = new Set<string>()
+  const queue = tg.nodes
+    .filter((n) => n.status === 'working')
+    .map((n) => n.id)
+  const visited = new Set<string>(queue)
+  while (queue.length > 0) {
+    const curr = queue.shift()!
+    for (const e of tg.edges) {
+      if (e.to === curr) {
+        active.add(e.id)
+        if (!visited.has(e.from)) {
+          visited.add(e.from)
+          queue.push(e.from)
+        }
+      }
+    }
+  }
+  return active
+}
+
+function statusPriorityRank(status: NodeStatus): number {
+  if (status === 'working') return 0
+  if (status === 'needs_you') return 1
+  if (status === 'waiting') return 2
+  if (status === 'planned') return 3
+  return 4
+}
+
+/**
+ * Deterministic Full-Canvas Three-Column Horizontal Tree Layout (v0.4.0):
+ * - Column 1 (leftmost): ALL Bots sorted by active -> visible tasks -> idle (softly muted at bottom)
+ * - Column 2: Each expanded Bot's visible tasks connected via crisp rounded horizontal tree bus
+ * - Column 3+: Each expanded task's full execution chain (grouped Worker Containers, compact QA pills,
+ *   MR / active blockers, downward Subagent / Sub-worker / Cross-Bot branches), supporting arbitrary
+ *   multi-task simultaneous expansion with 0 AABB overlaps and 0 edge-card collisions
+ * - Left outer corridor: Optional cross-Bot collaboration arcs (派发 / 回传同步 / 问询) strictly left of
+ *   Column 1, interval-packed across parallel lanes with non-overlapping pills
+ */
+export function layoutUnifiedCanvas(
+  snapshot: GraphSnapshot,
+  options: UnifiedCanvasOptions = {}
+): UnifiedCanvasGraph {
+  const q = (options.searchQuery ?? '').trim().toLowerCase()
+  const workerGrouping: WorkerGroupingMode = options.workerGrouping ?? 'grouped'
+  const qaDisplay: QaDisplayMode = options.qaDisplay ?? 'compact'
+  const wrapMode: SpineWrapMode = options.wrapMode ?? 'none'
+  const showCrossBotLines = options.showCrossBotLines ?? true
+  const maxChainRowWidth =
+    options.maxChainRowWidth !== undefined && Number.isFinite(options.maxChainRowWidth)
+      ? options.maxChainRowWidth
+      : DEFAULT_MAX_ROW_WIDTH
+  const expandedSet = toStringSet(options.expandedTaskIds)
+  const collapsedBotSet = toStringSet(options.collapsedBotIds)
+
+  // 1. Filter visible Bots & matched tasks
+  interface CandidateBot {
+    bot: BotSummary
+    matchedTasks: BotTaskBrief[]
+    botNameMatches: boolean
+    hasActive: boolean
+    latestTaskAt: number
+    origIdx: number
+  }
+
+  const candidates: CandidateBot[] = []
+  for (let idx = 0; idx < snapshot.bots.length; idx += 1) {
+    const bot = snapshot.bots[idx]
+    const botNameMatches = q.length > 0 && bot.name.toLowerCase().includes(q)
+    const matchedTasks = filterBriefsForQuery(bot, q)
+    if (q.length > 0 && !botNameMatches && matchedTasks.length === 0) {
+      continue
+    }
+    const hasActive =
+      matchedTasks.some(
+        (t) => t.status === 'working' || t.status === 'needs_you' || t.status === 'waiting'
+      ) ||
+      (!q && bot.workingCount + bot.needsYouCount + bot.waitingCount > 0)
+    const latestTaskAt = matchedTasks.reduce((mx, t) => Math.max(mx, t.updatedAt), 0)
+    candidates.push({
+      bot,
+      matchedTasks,
+      botNameMatches,
+      hasActive,
+      latestTaskAt,
+      origIdx: idx
+    })
+  }
+
+  if (candidates.length === 0) {
+    return {
+      bots: [],
+      tasks: [],
+      chainNodes: [],
       edges: [],
-      columns: [],
-      bounds: { width: 640, height: 360 },
+      bands: [],
+      idleBotCount: 0,
+      taskedBotCount: 0,
       activeBotCount: 0,
       visibleTaskCount: 0,
-      crossEdgeCount: 0
+      expandedTaskIds: [],
+      crossEdgeCount: 0,
+      bounds: { width: 640, height: 360 },
+      focusBoxes: [],
+      primaryExpandedBoxes: [],
+      allBoxes: []
     }
   }
 
-  // Build undirected adjacency among participating bots so collaborating bots stay adjacent!
-  const adj = new Map<string, Set<string>>()
-  const outDeg = new Map<string, number>()
-  const collabPairSet = new Set<string>()
-  for (const id of participatingIds) {
-    adj.set(id, new Set())
-  }
+  const visibleBotIds = new Set(candidates.map((c) => c.bot.id))
+  const visibleCollabs: BotCollaborationEdge[] = showCrossBotLines
+    ? snapshot.collaborations.filter(
+        (c) =>
+          c.fromBotId !== c.toBotId &&
+          visibleBotIds.has(c.fromBotId) &&
+          visibleBotIds.has(c.toBotId)
+      )
+    : []
+
+  const collabPeerIds = new Set<string>()
   for (const c of visibleCollabs) {
-    if (!participatingIds.has(c.fromBotId) || !participatingIds.has(c.toBotId)) continue
-    adj.get(c.fromBotId)!.add(c.toBotId)
-    adj.get(c.toBotId)!.add(c.fromBotId)
-    outDeg.set(c.fromBotId, (outDeg.get(c.fromBotId) ?? 0) + 1)
-    const pk = [c.fromBotId, c.toBotId].sort().join('::')
-    collabPairSet.add(pk)
+    collabPeerIds.add(c.fromBotId)
+    collabPeerIds.add(c.toBotId)
   }
 
-  const botPriorityRank = (id: string): number => {
-    const idx = snapshot.bots.findIndex((b) => b.id === id)
-    return idx === -1 ? 999 : idx
-  }
+  // 2. Sort Bots: active (working/needs_you/waiting) -> visible tasks -> idle (collab peers first)
+  candidates.sort((a, b) => {
+    const tierA = a.hasActive ? 0 : a.matchedTasks.length > 0 ? 1 : 2
+    const tierB = b.hasActive ? 0 : b.matchedTasks.length > 0 ? 1 : 2
+    if (tierA !== tierB) return tierA - tierB
 
-  // Extract connected components and order nodes along paths inside each component
-  const visited = new Set<string>()
-  const components: string[][] = []
-
-  const allSorted = [...participatingIds].sort((a, b) => {
-    const aHasCollab = (adj.get(a)?.size ?? 0) > 0 ? 0 : 1
-    const bHasCollab = (adj.get(b)?.size ?? 0) > 0 ? 0 : 1
-    if (aHasCollab !== bHasCollab) return aHasCollab - bHasCollab
-    return botPriorityRank(a) - botPriorityRank(b)
+    if (tierA === 0) {
+      const rankA = Math.min(
+        statusPriorityRank(a.bot.status),
+        ...a.matchedTasks.map((t) => statusPriorityRank(t.status))
+      )
+      const rankB = Math.min(
+        statusPriorityRank(b.bot.status),
+        ...b.matchedTasks.map((t) => statusPriorityRank(t.status))
+      )
+      if (rankA !== rankB) return rankA - rankB
+      if (b.latestTaskAt !== a.latestTaskAt) return b.latestTaskAt - a.latestTaskAt
+    } else if (tierA === 1) {
+      if (b.latestTaskAt !== a.latestTaskAt) return b.latestTaskAt - a.latestTaskAt
+      if (b.matchedTasks.length !== a.matchedTasks.length) {
+        return b.matchedTasks.length - a.matchedTasks.length
+      }
+    } else {
+      const aCollab = collabPeerIds.has(a.bot.id) ? 0 : 1
+      const bCollab = collabPeerIds.has(b.bot.id) ? 0 : 1
+      if (aCollab !== bCollab) return aCollab - bCollab
+    }
+    return a.origIdx - b.origIdx
   })
 
-  for (const seed of allSorted) {
-    if (visited.has(seed)) continue
-    // BFS to gather component members
-    const compMembers: string[] = []
-    const queue = [seed]
-    const seen = new Set<string>([seed])
-    while (queue.length > 0) {
-      const curr = queue.shift()!
-      compMembers.push(curr)
-      for (const nb of adj.get(curr) ?? []) {
-        if (!seen.has(nb)) {
-          seen.add(nb)
-          queue.push(nb)
-        }
-      }
-    }
+  // 3. Interval-pack cross-Bot left corridor lanes based on final vertical Bot order
+  const botOrderIndex = new Map<string, number>()
+  candidates.forEach((c, idx) => botOrderIndex.set(c.bot.id, idx))
 
-    // Order component members along path starting from lowest-degree outgoing node
-    const ordered: string[] = []
-    const compVisited = new Set<string>()
-    while (compVisited.size < compMembers.length) {
-      const nextStart = compMembers
-        .filter((id) => !compVisited.has(id))
-        .sort((a, b) => {
-          const degDiff = (adj.get(a)?.size ?? 0) - (adj.get(b)?.size ?? 0)
-          if (degDiff !== 0) return degDiff
-          const outDiff = (outDeg.get(b) ?? 0) - (outDeg.get(a) ?? 0)
-          if (outDiff !== 0) return outDiff
-          return botPriorityRank(a) - botPriorityRank(b)
-        })[0]
-
-      let curr: string | undefined = nextStart
-      while (curr && !compVisited.has(curr)) {
-        compVisited.add(curr)
-        visited.add(curr)
-        ordered.push(curr)
-        const nextNb = [...(adj.get(curr) ?? [])]
-          .filter((n) => !compVisited.has(n))
-          .sort((a, b) => {
-            const degDiff = (adj.get(a)?.size ?? 0) - (adj.get(b)?.size ?? 0)
-            if (degDiff !== 0) return degDiff
-            return botPriorityRank(a) - botPriorityRank(b)
-          })[0]
-        curr = nextNb
-      }
-    }
-    components.push(ordered)
+  interface PlannedCrossCollab {
+    collab: BotCollaborationEdge
+    label: string
+    pillHalfW: number
+    minIdx: number
+    maxIdx: number
+    laneIdx: number
   }
 
-  // Pack components into rows (keep connected clusters on the same row whenever <= 5 bots)
-  const rows: string[][] = []
-  let currentRow: string[] = []
-  for (const comp of components) {
-    if (comp.length > TOPO_MAX_COLS_PER_ROW) {
-      if (currentRow.length > 0) {
-        rows.push(currentRow)
-        currentRow = []
+  const plannedCross: PlannedCrossCollab[] = visibleCollabs
+    .map((collab) => {
+      const a = botOrderIndex.get(collab.fromBotId)!
+      const b = botOrderIndex.get(collab.toBotId)!
+      const baseText = crossRelationText(collab.kind)
+      const label = collab.count > 1 ? `${baseText} ×${collab.count}` : baseText
+      const pillHalfW = Math.ceil(estimateEdgePillWidth(label, true) / 2)
+      return {
+        collab,
+        label,
+        pillHalfW,
+        minIdx: Math.min(a, b),
+        maxIdx: Math.max(a, b),
+        laneIdx: 0
       }
-      if (comp.length <= 5) {
-        rows.push(comp)
-      } else {
-        for (let i = 0; i < comp.length; i += TOPO_MAX_COLS_PER_ROW) {
-          rows.push(comp.slice(i, i + TOPO_MAX_COLS_PER_ROW))
-        }
-      }
-    } else if (currentRow.length + comp.length > TOPO_MAX_COLS_PER_ROW && currentRow.length > 0) {
-      rows.push(currentRow)
-      currentRow = [...comp]
-    } else {
-      currentRow.push(...comp)
-    }
-  }
-  if (currentRow.length > 0) rows.push(currentRow)
-
-  const nodes: TopologyNode[] = []
-  const edges: TopologyEdge[] = []
-  const columns: TopologyColumnFrame[] = []
-  const nodeMap = new Map<string, TopologyNode>()
-
-  const hasUpperSkyway = rows.some((row) =>
-    visibleCollabs.some((c) => {
-      const a = row.indexOf(c.fromBotId)
-      const b = row.indexOf(c.toBotId)
-      return a !== -1 && b !== -1 && Math.abs(a - b) > 1
     })
-  )
+    .sort((a, b) => {
+      const spanA = a.maxIdx - a.minIdx
+      const spanB = b.maxIdx - b.minIdx
+      if (spanA !== spanB) return spanA - spanB
+      if (a.minIdx !== b.minIdx) return a.minIdx - b.minIdx
+      return a.collab.id.localeCompare(b.collab.id)
+    })
 
-  let cursorY = PAD_Y + (hasUpperSkyway ? 48 : 8)
-  let maxX = PAD_X + 360
-  let maxY = cursorY + 180
+  const laneIntervals: Array<Array<{ min: number; max: number }>> = []
+  for (const item of plannedCross) {
+    let assigned = -1
+    for (let l = 0; l < laneIntervals.length; l += 1) {
+      const conflicts = laneIntervals[l].some(
+        (iv) => !(item.maxIdx < iv.min || item.minIdx > iv.max)
+      )
+      if (!conflicts) {
+        assigned = l
+        laneIntervals[l].push({ min: item.minIdx, max: item.maxIdx })
+        break
+      }
+    }
+    if (assigned === -1) {
+      assigned = laneIntervals.length
+      laneIntervals.push([{ min: item.minIdx, max: item.maxIdx }])
+    }
+    item.laneIdx = assigned
+  }
+
+  const numCrossLanes = laneIntervals.length
+  const maxCrossPillHalfW = plannedCross.reduce((mx, c) => Math.max(mx, c.pillHalfW), 44)
+  const crossLane0Offset = Math.max(UNIFIED_CROSS_LANE_BASE, maxCrossPillHalfW + 18)
+  const crossLaneStep = UNIFIED_CROSS_LANE_STEP
+  const col1X =
+    numCrossLanes > 0
+      ? Math.max(
+          PAD_X,
+          maxCrossPillHalfW + 22 + crossLane0Offset + (numCrossLanes - 1) * crossLaneStep
+        )
+      : PAD_X
+  const col2X = col1X + UNIFIED_BOT_WIDTH + UNIFIED_BOT_TO_TASK_GAP_X
+  const botBusX = col1X + UNIFIED_BOT_WIDTH + UNIFIED_BOT_BUS_OFFSET_X
+
+  // 4. Layout all Bot swimlanes top-to-bottom
+  const bots: UnifiedBotNode[] = []
+  const tasks: UnifiedTaskNode[] = []
+  const chainNodes: UnifiedChainNode[] = []
+  const edges: UnifiedEdge[] = []
+  const bands: UnifiedBotBand[] = []
+  const focusBoxes: FitBox[] = []
+  const allBoxes: FitBox[] = []
+  const expandedTaskIdsOut: string[] = []
+  const usedGlobalNodeIds = new Set<string>()
+  const primaryCandidateMap = new Map<string, { rank: number; updatedAt: number; boxes: FitBox[] }>()
+
+  let cursorY = PAD_Y
+  let maxRight = col1X + UNIFIED_BOT_WIDTH
+  let maxBottom = PAD_Y + UNIFIED_BOT_HEIGHT
+  let idleDividerY: number | undefined
+  let idleDividerX: number | undefined
+  let taskedBotCount = 0
+  let idleBotCount = 0
+  let activeBotCount = 0
   let visibleTaskCount = 0
+  let seenTasked = false
 
-  rows.forEach((rowBots, rowIdx) => {
-    let cursorX = PAD_X + TOPO_LANE_PAD_X
-    let rowBottomY = cursorY
-
-    rowBots.forEach((botId, colIdx) => {
-      if (colIdx > 0) {
-        const prevBotId = rowBots[colIdx - 1]
-        const pairKey = [prevBotId, botId].sort().join('::')
-        const gap = collabPairSet.has(pairKey) ? TOPO_ADJ_COLLAB_GAP_X : TOPO_PLAIN_GAP_X
-        cursorX += gap
+  for (const cand of candidates) {
+    const { bot, matchedTasks, botNameMatches, hasActive } = cand
+    const isIdle = matchedTasks.length === 0
+    if (isIdle) {
+      idleBotCount += 1
+      if (seenTasked && idleDividerY === undefined) {
+        idleDividerY = cursorY + 4
+        idleDividerX = col1X
+        cursorY += UNIFIED_IDLE_SECTION_GAP_Y
       }
+    } else {
+      seenTasked = true
+      taskedBotCount += 1
+    }
+    if (hasActive) activeBotCount += 1
 
-      const bot = botById.get(botId)
-      const botName = bot?.name ?? `Bot ${botId.slice(0, 6)}`
-      const tasks = matchedTasksByBot.get(botId) ?? []
-      const botNodeId = `bot:${botId}`
+    const botNodeId = `bot:${bot.id}`
+    usedGlobalNodeIds.add(botNodeId)
 
-      const botStatus: NodeStatus = bot?.status ?? 'idle'
-      const countParts: string[] = []
-      if ((bot?.workingCount ?? 0) > 0) countParts.push(`${bot!.workingCount} 运行`)
-      if ((bot?.needsYouCount ?? 0) > 0) countParts.push(`${bot!.needsYouCount} 待拍板`)
-      if ((bot?.waitingCount ?? 0) > 0) countParts.push(`${bot!.waitingCount} 等待`)
-      if (countParts.length === 0) {
-        countParts.push(tasks.length > 0 ? `${tasks.length} 项任务` : '协作待命')
-      }
+    // During search, automatically reveal matched tasks so matches are immediately visible
+    const isCollapsed = isIdle || (!q && collapsedBotSet.has(bot.id))
+    const summaryText = formatBotCardSummary(matchedTasks)
 
-      const botNode: TopologyNode = {
+    if (isCollapsed) {
+      const botY = cursorY
+      const botNode: UnifiedBotNode = {
         id: botNodeId,
         kind: 'bot',
-        botId,
-        botName,
-        title: botName,
-        subtitle: countParts.join(' · '),
-        status: botStatus,
-        isCurrent: botStatus === 'working' || botStatus === 'needs_you',
-        workspaceId: bot?.workspaceId,
-        workingCount: bot?.workingCount ?? 0,
-        needsYouCount: bot?.needsYouCount ?? 0,
-        waitingCount: bot?.waitingCount ?? 0,
-        totalVisibleItems: tasks.length,
-        col: colIdx,
-        row: rowIdx,
-        x: cursorX,
-        y: cursorY,
-        width: TOPO_NODE_WIDTH,
-        height: TOPO_BOT_HEIGHT
+        botId: bot.id,
+        botName: bot.name,
+        agent: bot.agent,
+        status: isIdle ? 'idle' : bot.status,
+        isIdle,
+        isCollapsed: !isIdle,
+        isSearchMatch: botNameMatches,
+        summaryText,
+        totalVisibleTasks: matchedTasks.length,
+        expandedTaskCount: 0,
+        workingCount: bot.workingCount,
+        needsYouCount: bot.needsYouCount,
+        waitingCount: bot.waitingCount,
+        done24hCount: bot.done24hCount,
+        workspaceId: bot.workspaceId,
+        x: col1X,
+        y: botY,
+        width: UNIFIED_BOT_WIDTH,
+        height: UNIFIED_BOT_HEIGHT
       }
-      nodes.push(botNode)
-      nodeMap.set(botNodeId, botNode)
-
-      let taskY = cursorY + TOPO_BOT_HEIGHT + TOPO_BOT_TO_TASKS_GAP_Y
-      let colBottom = cursorY + TOPO_BOT_HEIGHT
-
-      for (const task of tasks) {
-        visibleTaskCount += 1
-        const taskNode: TopologyNode = {
-          id: task.taskId,
-          kind: 'task',
-          botId,
-          botName,
-          taskId: task.taskId,
-          itemNumber: task.number,
-          title: task.title,
-          subtitle: task.currentStepLabel,
-          status: task.status,
-          isCurrent: task.status === 'working' || task.status === 'needs_you',
-          stepCount: task.stepCount,
-          dispatchCount: task.dispatchCount,
-          subagentCount: task.subagentCount,
-          crossBotCount: task.crossBotCount,
-          hasMrLink: task.hasMrLink,
-          updatedAt: task.updatedAt,
-          workspaceId: task.workspaceId,
-          col: colIdx,
-          row: rowIdx,
-          x: cursorX,
-          y: taskY,
-          width: TOPO_NODE_WIDTH,
-          height: TOPO_TASK_HEIGHT
-        }
-        nodes.push(taskNode)
-        nodeMap.set(task.taskId, taskNode)
-
-        edges.push({
-          id: `topo-owns:${botNodeId}->${task.taskId}`,
-          from: botNodeId,
-          to: task.taskId,
-          kind: 'owns',
-          count: 1,
-          isCrossBot: false,
-          fromCol: colIdx,
-          toCol: colIdx,
-          fromRow: rowIdx,
-          toRow: rowIdx,
-          parallelIndex: 0,
-          parallelTotal: 1
+      bots.push(botNode)
+      allBoxes.push({ x: botNode.x, y: botNode.y, width: botNode.width, height: botNode.height })
+      if (!isIdle) {
+        focusBoxes.push({
+          x: botNode.x,
+          y: botNode.y,
+          width: botNode.width,
+          height: botNode.height
         })
-
-        colBottom = taskY + TOPO_TASK_HEIGHT
-        taskY += TOPO_TASK_HEIGHT + TOPO_TASK_GAP_Y
+        bands.push({
+          botId: bot.id,
+          botName: bot.name,
+          status: bot.status,
+          isIdle: false,
+          x: col1X - UNIFIED_BAND_PAD_X,
+          y: botY - UNIFIED_BAND_PAD_Y,
+          width: UNIFIED_BOT_WIDTH + UNIFIED_BAND_PAD_X * 2,
+          height: UNIFIED_BOT_HEIGHT + UNIFIED_BAND_PAD_Y * 2
+        })
       }
 
-      columns.push({
-        botId,
-        botName,
-        status: botStatus,
-        x: cursorX - TOPO_LANE_PAD_X,
-        y: cursorY - TOPO_LANE_PAD_Y,
-        width: TOPO_NODE_WIDTH + TOPO_LANE_PAD_X * 2,
-        height: colBottom - cursorY + TOPO_LANE_PAD_Y * 2
-      })
+      maxRight = Math.max(maxRight, botNode.x + botNode.width + UNIFIED_BAND_PAD_X)
+      maxBottom = Math.max(maxBottom, botY + UNIFIED_BOT_HEIGHT + (isIdle ? 0 : UNIFIED_BAND_PAD_Y))
+      cursorY =
+        botY +
+        UNIFIED_BOT_HEIGHT +
+        (isIdle ? UNIFIED_IDLE_BOT_GAP_Y : UNIFIED_BOT_BAND_GAP_Y + UNIFIED_BAND_PAD_Y)
+      continue
+    }
 
-      maxX = Math.max(maxX, cursorX + TOPO_NODE_WIDTH + TOPO_LANE_PAD_X)
-      rowBottomY = Math.max(rowBottomY, colBottom + TOPO_LANE_PAD_Y)
-      cursorX += TOPO_NODE_WIDTH + TOPO_LANE_PAD_X * 2
-    })
+    // Expanded Bot with >= 1 visible tasks
+    const bandTopY = cursorY
+    let taskCursorY = bandTopY
+    let bandMaxRight = col2X + UNIFIED_TASK_WIDTH
+    let bandLastBottom = bandTopY + UNIFIED_BOT_HEIGHT
+    let botExpandedCount = 0
+    const botTaskNodes: UnifiedTaskNode[] = []
+    const botExpandedTaskBoxes: Array<{
+      taskId: string
+      status: NodeStatus
+      updatedAt: number
+      boxes: FitBox[]
+    }> = []
 
-    maxY = Math.max(maxY, rowBottomY)
-    cursorY = rowBottomY + TOPO_ROW_GAP_Y
-  })
+    for (let tIdx = 0; tIdx < matchedTasks.length; tIdx += 1) {
+      const taskBrief = matchedTasks[tIdx]
+      visibleTaskCount += 1
+      const baseTg = snapshot.taskGraphs[taskBrief.taskId]
+      const isExpanded = Boolean(baseTg && expandedSet.has(taskBrief.taskId))
+      const chainSummary = summarizeTaskChainBrief(taskBrief, baseTg, workerGrouping)
+      const isSearchMatch = q.length > 0 && !botNameMatches
 
-  // Build deduplicated cross-Bot collaboration edges cleanly linking tasks (or Bot hub fallback)
-  interface RawTopoCross {
-    from: string
-    to: string
-    kind: CrossBotRelationKind
-    count: number
-    subject: string
-    latestAt: number
-  }
-  const crossDedup = new Map<string, RawTopoCross>()
-
-  for (const c of visibleCollabs) {
-    const links =
-      c.taskLinks && c.taskLinks.length > 0
-        ? c.taskLinks
-        : [
-            {
-              fromTaskId: c.fromTaskId,
-              toTaskId: c.toTaskId,
-              subject: c.latestSubject,
-              count: c.count,
-              latestAt: c.latestAt
-            }
-          ]
-
-    for (const lnk of links) {
-      const fromId =
-        lnk.fromTaskId && nodeMap.has(lnk.fromTaskId) ? lnk.fromTaskId : `bot:${c.fromBotId}`
-      const toId = lnk.toTaskId && nodeMap.has(lnk.toTaskId) ? lnk.toTaskId : `bot:${c.toBotId}`
-      if (!nodeMap.has(fromId) || !nodeMap.has(toId) || fromId === toId) continue
-
-      const key = `${fromId}->${toId}:${c.kind}`
-      const existing = crossDedup.get(key)
-      if (existing) {
-        existing.count += lnk.count
-        if (lnk.latestAt >= existing.latestAt) {
-          existing.latestAt = lnk.latestAt
-          existing.subject = lnk.subject
+      if (!isExpanded || !baseTg) {
+        const taskY = taskCursorY
+        const taskNode: UnifiedTaskNode = {
+          id: taskBrief.taskId,
+          kind: 'task',
+          botId: bot.id,
+          botName: bot.name,
+          taskId: taskBrief.taskId,
+          itemNumber: taskBrief.number,
+          title: taskBrief.title,
+          status: taskBrief.status,
+          isCurrent: taskBrief.status === 'working' || taskBrief.status === 'needs_you',
+          isExpanded: false,
+          isSearchMatch,
+          updatedAt: taskBrief.updatedAt,
+          workspaceId: taskBrief.workspaceId,
+          workerCount: chainSummary.workerCount,
+          roundCount: chainSummary.roundCount,
+          qaCount: chainSummary.qaCount,
+          subagentCount: taskBrief.subagentCount,
+          crossBotCount: taskBrief.crossBotCount,
+          crossBotKinds: taskBrief.crossBotKinds,
+          hasMrLink: taskBrief.hasMrLink,
+          expandHint: chainSummary.expandHint,
+          x: col2X,
+          y: taskY,
+          width: UNIFIED_TASK_WIDTH,
+          height: UNIFIED_TASK_HEIGHT
         }
-      } else {
-        crossDedup.set(key, {
+        usedGlobalNodeIds.add(taskNode.id)
+        tasks.push(taskNode)
+        botTaskNodes.push(taskNode)
+        const tBox: FitBox = {
+          x: taskNode.x,
+          y: taskNode.y,
+          width: taskNode.width,
+          height: taskNode.height
+        }
+        allBoxes.push(tBox)
+        focusBoxes.push(tBox)
+        bandLastBottom = Math.max(bandLastBottom, taskY + UNIFIED_TASK_HEIGHT)
+        taskCursorY = taskY + UNIFIED_TASK_HEIGHT + UNIFIED_TASK_GAP_Y
+        continue
+      }
+
+      // Expanded task: project execution chain using the Column 2 Task Card as its root node!
+      botExpandedCount += 1
+      expandedTaskIdsOut.push(taskBrief.taskId)
+      if (tIdx > 0) {
+        taskCursorY += UNIFIED_EXPANDED_EXTRA_GAP_Y
+      }
+
+      const proj = buildDisplayTaskGraph(baseTg, {
+        workerGrouping,
+        qaDisplay,
+        wrapMode,
+        maxRowWidth: maxChainRowWidth,
+        rootWidth: UNIFIED_TASK_WIDTH,
+        rootHeight: UNIFIED_TASK_HEIGHT,
+        continuationIndentX: UNIFIED_CONTINUATION_INDENT_X
+      })
+      const rootNode = proj.nodes.find((n) => n.kind === 'item') ?? proj.nodes[0]
+
+      let pMinY = Infinity
+      let pMaxY = -Infinity
+      let pMaxX = -Infinity
+      for (const n of proj.nodes) {
+        pMinY = Math.min(pMinY, n.y)
+        pMaxY = Math.max(pMaxY, n.y + n.height)
+        pMaxX = Math.max(pMaxX, n.x + n.width)
+      }
+      for (const e of proj.edges) {
+        if (e.wrapTurnX !== undefined) pMaxX = Math.max(pMaxX, e.wrapTurnX + 12)
+        if (e.wrapCorridorY !== undefined) pMaxY = Math.max(pMaxY, e.wrapCorridorY + 12)
+      }
+      if (!Number.isFinite(pMinY)) pMinY = 0
+      if (!Number.isFinite(pMaxY)) pMaxY = UNIFIED_TASK_HEIGHT
+      if (!Number.isFinite(pMaxX)) pMaxX = (rootNode?.x ?? PAD_X) + UNIFIED_TASK_WIDTH
+
+      const dx = col2X - (rootNode?.x ?? PAD_X)
+      const dy = taskCursorY - pMinY
+
+      const taskY = rootNode ? rootNode.y + dy : taskCursorY
+      const taskNode: UnifiedTaskNode = {
+        id: taskBrief.taskId,
+        kind: 'task',
+        botId: bot.id,
+        botName: bot.name,
+        taskId: taskBrief.taskId,
+        itemNumber: taskBrief.number,
+        title: taskBrief.title,
+        status: taskBrief.status,
+        isCurrent: taskBrief.status === 'working' || taskBrief.status === 'needs_you',
+        isExpanded: true,
+        isSearchMatch,
+        updatedAt: taskBrief.updatedAt,
+        workspaceId: taskBrief.workspaceId,
+        workerCount: chainSummary.workerCount,
+        roundCount: chainSummary.roundCount,
+        qaCount: chainSummary.qaCount,
+        subagentCount: taskBrief.subagentCount,
+        crossBotCount: taskBrief.crossBotCount,
+        crossBotKinds: taskBrief.crossBotKinds,
+        hasMrLink: taskBrief.hasMrLink,
+        expandHint: chainSummary.expandHint,
+        x: col2X,
+        y: taskY,
+        width: UNIFIED_TASK_WIDTH,
+        height: UNIFIED_TASK_HEIGHT
+      }
+      usedGlobalNodeIds.add(taskNode.id)
+      tasks.push(taskNode)
+      botTaskNodes.push(taskNode)
+
+      const thisTaskBoxes: FitBox[] = [
+        { x: taskNode.x, y: taskNode.y, width: taskNode.width, height: taskNode.height }
+      ]
+      allBoxes.push(thisTaskBoxes[0])
+      focusBoxes.push(thisTaskBoxes[0])
+
+      // Map local projected node IDs to globally unique canvas IDs (root maps to taskBrief.taskId)
+      const localToGlobalId = new Map<string, string>()
+      if (rootNode) {
+        localToGlobalId.set(rootNode.id, taskBrief.taskId)
+      }
+      for (const n of proj.nodes) {
+        if (rootNode && n.id === rootNode.id) continue
+        const globalId = usedGlobalNodeIds.has(n.id) ? `${taskBrief.taskId}::${n.id}` : n.id
+        usedGlobalNodeIds.add(globalId)
+        localToGlobalId.set(n.id, globalId)
+
+        const placedNode: GraphNode = {
+          ...n,
+          id: globalId,
+          x: n.x + dx,
+          y: n.y + dy
+        }
+        chainNodes.push({
+          id: globalId,
+          taskId: taskBrief.taskId,
+          botId: bot.id,
+          node: placedNode,
+          x: placedNode.x,
+          y: placedNode.y,
+          width: placedNode.width,
+          height: placedNode.height
+        })
+        const cBox: FitBox = {
+          x: placedNode.x,
+          y: placedNode.y,
+          width: placedNode.width,
+          height: placedNode.height
+        }
+        allBoxes.push(cBox)
+        focusBoxes.push(cBox)
+        thisTaskBoxes.push(cBox)
+      }
+
+      const activeChainEdges = computeActiveChainEdges(proj)
+      for (const e of proj.edges) {
+        const fromId = localToGlobalId.get(e.from)
+        const toId = localToGlobalId.get(e.to)
+        if (!fromId || !toId || fromId === toId) continue
+        edges.push({
+          id: `chain:${taskBrief.taskId}:${e.id}`,
           from: fromId,
           to: toId,
-          kind: c.kind,
-          count: lnk.count,
-          subject: lnk.subject,
-          latestAt: lnk.latestAt
+          kind: e.kind,
+          category: 'chain',
+          taskId: taskBrief.taskId,
+          botId: bot.id,
+          label: e.label,
+          subject: e.subject,
+          isCrossBot: e.isCrossBot,
+          isActiveFlow: activeChainEdges.has(e.id),
+          wrapTurnX: e.wrapTurnX !== undefined ? e.wrapTurnX + dx : undefined,
+          wrapCorridorY: e.wrapCorridorY !== undefined ? e.wrapCorridorY + dy : undefined
         })
       }
+
+      botExpandedTaskBoxes.push({
+        taskId: taskBrief.taskId,
+        status: taskBrief.status,
+        updatedAt: taskBrief.updatedAt,
+        boxes: thisTaskBoxes
+      })
+
+      bandMaxRight = Math.max(bandMaxRight, pMaxX + dx)
+      const subBandBottom = Math.max(pMaxY + dy, taskY + UNIFIED_TASK_HEIGHT)
+      bandLastBottom = Math.max(bandLastBottom, subBandBottom)
+      taskCursorY = subBandBottom + UNIFIED_TASK_GAP_Y + UNIFIED_EXPANDED_EXTRA_GAP_Y
+    }
+
+    // Center Column 1 Bot node vertically with the span of its Column 2 Task Cards
+    const firstTask = botTaskNodes[0]
+    const lastTask = botTaskNodes[botTaskNodes.length - 1]
+    const midY =
+      firstTask && lastTask
+        ? (firstTask.y + firstTask.height / 2 + (lastTask.y + lastTask.height / 2)) / 2
+        : bandTopY + UNIFIED_BOT_HEIGHT / 2
+    const rawBotY = Math.round(midY - UNIFIED_BOT_HEIGHT / 2)
+    const botY = Math.max(bandTopY, Math.min(bandLastBottom - UNIFIED_BOT_HEIGHT, rawBotY))
+
+    const botNode: UnifiedBotNode = {
+      id: botNodeId,
+      kind: 'bot',
+      botId: bot.id,
+      botName: bot.name,
+      agent: bot.agent,
+      status: bot.status,
+      isIdle: false,
+      isCollapsed: false,
+      isSearchMatch: botNameMatches,
+      summaryText,
+      totalVisibleTasks: matchedTasks.length,
+      expandedTaskCount: botExpandedCount,
+      workingCount: bot.workingCount,
+      needsYouCount: bot.needsYouCount,
+      waitingCount: bot.waitingCount,
+      done24hCount: bot.done24hCount,
+      workspaceId: bot.workspaceId,
+      x: col1X,
+      y: botY,
+      width: UNIFIED_BOT_WIDTH,
+      height: UNIFIED_BOT_HEIGHT
+    }
+    bots.push(botNode)
+    const botBox: FitBox = {
+      x: botNode.x,
+      y: botNode.y,
+      width: botNode.width,
+      height: botNode.height
+    }
+    allBoxes.push(botBox)
+    focusBoxes.push(botBox)
+
+    for (const exp of botExpandedTaskBoxes) {
+      primaryCandidateMap.set(exp.taskId, {
+        rank: statusPriorityRank(exp.status),
+        updatedAt: exp.updatedAt,
+        boxes: [botBox, ...exp.boxes]
+      })
+    }
+
+    for (const tNode of botTaskNodes) {
+      edges.push({
+        id: `owns:${botNodeId}->${tNode.id}`,
+        from: botNodeId,
+        to: tNode.id,
+        kind: 'owns',
+        category: 'owns',
+        botId: bot.id,
+        taskId: tNode.taskId,
+        busX: botBusX,
+        isExpandedBranch: tNode.isExpanded,
+        isActiveFlow: tNode.status === 'working'
+      })
+    }
+
+    bands.push({
+      botId: bot.id,
+      botName: bot.name,
+      status: bot.status,
+      isIdle: false,
+      x: col1X - UNIFIED_BAND_PAD_X,
+      y: bandTopY - UNIFIED_BAND_PAD_Y,
+      width: bandMaxRight - col1X + UNIFIED_BAND_PAD_X * 2,
+      height: bandLastBottom - bandTopY + UNIFIED_BAND_PAD_Y * 2
+    })
+
+    maxRight = Math.max(maxRight, bandMaxRight + UNIFIED_BAND_PAD_X)
+    maxBottom = Math.max(maxBottom, bandLastBottom + UNIFIED_BAND_PAD_Y)
+    cursorY = bandLastBottom + UNIFIED_BOT_BAND_GAP_Y + UNIFIED_BAND_PAD_Y
+  }
+
+  // 5. Route Cross-Bot Left Corridor Edges cleanly (strictly left of Column 1, zero overlap)
+  const botNodeById = new Map(bots.map((b) => [b.botId, b]))
+  const botLeftTouchCount = new Map<string, number>()
+  const botLeftTouchCursor = new Map<string, number>()
+  for (const item of plannedCross) {
+    botLeftTouchCount.set(
+      item.collab.fromBotId,
+      (botLeftTouchCount.get(item.collab.fromBotId) ?? 0) + 1
+    )
+    botLeftTouchCount.set(
+      item.collab.toBotId,
+      (botLeftTouchCount.get(item.collab.toBotId) ?? 0) + 1
+    )
+  }
+
+  const nextLeftPortY = (botId: string): number => {
+    const b = botNodeById.get(botId)!
+    const total = botLeftTouchCount.get(botId) ?? 1
+    const idx = botLeftTouchCursor.get(botId) ?? 0
+    botLeftTouchCursor.set(botId, idx + 1)
+    if (total <= 1) return Math.round(b.y + b.height / 2)
+    const span = Math.min(34, (total - 1) * 12)
+    const start = b.y + b.height / 2 - span / 2
+    return Math.round(start + (span * idx) / (total - 1))
+  }
+
+  const placedCorridorPills: Array<{ x: number; y: number; halfW: number }> = []
+  let crossEdgeCount = 0
+
+  for (const item of plannedCross) {
+    const fromBot = botNodeById.get(item.collab.fromBotId)
+    const toBot = botNodeById.get(item.collab.toBotId)
+    if (!fromBot || !toBot) continue
+
+    const corridorX = col1X - crossLane0Offset - item.laneIdx * crossLaneStep
+    const fromPortY = nextLeftPortY(fromBot.botId)
+    const toPortY = nextLeftPortY(toBot.botId)
+    const minY = Math.min(fromPortY, toPortY)
+    const maxY = Math.max(fromPortY, toPortY)
+    const baseLabelY = Math.round((fromPortY + toPortY) / 2)
+
+    let labelY = baseLabelY
+    const collides = (cy: number): boolean =>
+      placedCorridorPills.some(
+        (p) => Math.abs(corridorX - p.x) < item.pillHalfW + p.halfW + 8 && Math.abs(cy - p.y) < 28
+      )
+    if (collides(labelY)) {
+      const boundLo = maxY - minY >= 48 ? minY + 18 : minY
+      const boundHi = maxY - minY >= 48 ? maxY - 18 : maxY
+      for (let step = 1; step <= 10; step += 1) {
+        const up = baseLabelY - step * 28
+        if (up >= boundLo && !collides(up)) {
+          labelY = up
+          break
+        }
+        const dn = baseLabelY + step * 28
+        if (dn <= boundHi && !collides(dn)) {
+          labelY = dn
+          break
+        }
+      }
+    }
+    placedCorridorPills.push({ x: corridorX, y: labelY, halfW: item.pillHalfW })
+
+    edges.push({
+      id: `cross-corridor:${item.collab.id}`,
+      from: fromBot.id,
+      to: toBot.id,
+      kind: crossRelationToEdgeKind(item.collab.kind),
+      category: 'cross_bot_corridor',
+      label: item.label,
+      subject: item.collab.latestSubject,
+      count: item.collab.count,
+      isCrossBot: true,
+      isActiveFlow: fromBot.status === 'working' || toBot.status === 'working',
+      corridorX,
+      fromPortY,
+      toPortY,
+      labelX: corridorX,
+      labelY
+    })
+    crossEdgeCount += 1
+
+    const leftEdgeX = Math.max(8, corridorX - item.pillHalfW)
+    allBoxes.push({
+      x: leftEdgeX,
+      y: minY,
+      width: col1X - leftEdgeX,
+      height: Math.max(24, maxY - minY)
+    })
+    // Include left corridor horizontally in focusBoxes without pulling vertical focus bounds down to idle Bots
+    if (!fromBot.isIdle || !toBot.isIdle) {
+      const anchorBot = !fromBot.isIdle ? fromBot : toBot
+      focusBoxes.push({
+        x: leftEdgeX,
+        y: anchorBot.y,
+        width: col1X - leftEdgeX,
+        height: anchorBot.height
+      })
     }
   }
 
-  // Count parallel edges per unordered endpoint pair so curves separate cleanly
-  const unorderedTotals = new Map<string, number>()
-  const unorderedCursor = new Map<string, number>()
-  const crossList = [...crossDedup.values()]
-  for (const item of crossList) {
-    const pk = [item.from, item.to].sort().join('::')
-    unorderedTotals.set(pk, (unorderedTotals.get(pk) ?? 0) + 1)
+  // Combine all expanded task subtrees + their parent Bots so multi-expanded framing keeps all expanded chains visible
+  const sortedPrimary = [...primaryCandidateMap.values()].sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank
+    return b.updatedAt - a.updatedAt
+  })
+  const primaryExpandedBoxes: FitBox[] =
+    sortedPrimary.length <= 1
+      ? (sortedPrimary[0]?.boxes ?? [])
+      : sortedPrimary.flatMap((entry) => entry.boxes)
+
+  return {
+    bots,
+    tasks,
+    chainNodes,
+    edges,
+    bands,
+    idleDividerY,
+    idleDividerX,
+    idleBotCount,
+    taskedBotCount,
+    activeBotCount,
+    visibleTaskCount,
+    expandedTaskIds: expandedTaskIdsOut,
+    crossEdgeCount,
+    bounds: {
+      width: Math.max(640, maxRight + PAD_X),
+      height: Math.max(360, maxBottom + PAD_Y)
+    },
+    focusBoxes: focusBoxes.length > 0 ? focusBoxes : allBoxes,
+    primaryExpandedBoxes,
+    allBoxes
+  }
+}
+
+/**
+ * Computes comfortable viewport framing for the unified full-canvas graph:
+ * - `'focus'` (default initial view): frames active/tasked Bots + Col 2 tasks + expanded chain at crisp
+ *   75%~104% readability without shrinking because of idle Bots stacked calmly below.
+ * - `'fit'` (适配全图): frames the entire panorama including all idle Bots & left cross-Bot corridor.
+ * - `'reset100'`: sets 100% scale anchored cleanly on the primary focused task / top-left content.
+ */
+export function computeUnifiedFocusViewport(
+  graph: Pick<UnifiedCanvasGraph, 'focusBoxes' | 'primaryExpandedBoxes' | 'allBoxes'>,
+  viewportWidth: number,
+  viewportHeight: number,
+  mode: 'focus' | 'fit' | 'reset100' = 'focus'
+): FitViewportResult {
+  if (mode === 'fit') {
+    return computeFitViewport(graph.allBoxes, viewportWidth, viewportHeight, {
+      mode: 'fit',
+      padX: 34,
+      padTop: 32,
+      padBottom: 56,
+      minScale: 0.28,
+      maxScale: 1.08
+    })
   }
 
-  let crossEdgeCount = 0
-  for (const item of crossList) {
-    const fromNode = nodeMap.get(item.from)!
-    const toNode = nodeMap.get(item.to)!
-    const pk = [item.from, item.to].sort().join('::')
-    const pIdx = unorderedCursor.get(pk) ?? 0
-    unorderedCursor.set(pk, pIdx + 1)
-    const pTotal = unorderedTotals.get(pk) ?? 1
+  const boxes = graph.focusBoxes.length > 0 ? graph.focusBoxes : graph.allBoxes
+  if (boxes.length === 0 || viewportWidth <= 0 || viewportHeight <= 0) {
+    return {
+      scale: 1,
+      tx: 48,
+      ty: 48,
+      contentWidth: 0,
+      contentHeight: 0,
+      minX: 0,
+      minY: 0
+    }
+  }
 
-    const baseLabel = crossRelationText(item.kind)
-    const label = item.count > 1 ? `${baseLabel} ×${item.count}` : baseLabel
-    edges.push({
-      id: `topo-cross:${item.from}->${item.to}:${item.kind}`,
-      from: item.from,
-      to: item.to,
-      kind: crossRelationToEdgeKind(item.kind),
-      crossKind: item.kind,
-      label,
-      subject: item.subject,
-      count: item.count,
-      isCrossBot: true,
-      fromCol: fromNode.col,
-      toCol: toNode.col,
-      fromRow: fromNode.row,
-      toRow: toNode.row,
-      parallelIndex: pIdx,
-      parallelTotal: pTotal
-    })
-    crossEdgeCount += 1
+  const boundsOf = (list: readonly FitBox[]) => {
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const b of list) {
+      minX = Math.min(minX, b.x)
+      minY = Math.min(minY, b.y)
+      maxX = Math.max(maxX, b.x + b.width)
+      maxY = Math.max(maxY, b.y + b.height)
+    }
+    return {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width: Math.max(160, maxX - minX),
+      height: Math.max(96, maxY - minY)
+    }
+  }
+
+  const focus = boundsOf(boxes)
+  const padX = viewportWidth < 960 ? 24 : 34
+  const padTop = 22
+  const padBottom = 56
+  const availW = Math.max(180, viewportWidth - padX * 2)
+  const availH = Math.max(140, viewportHeight - padTop - padBottom)
+  const hasPrim = graph.primaryExpandedBoxes.length > 0
+  const prim = hasPrim ? boundsOf(graph.primaryExpandedBoxes) : null
+
+  let scale: number
+  if (mode === 'reset100') {
+    scale = 1.0
+  } else {
+    const horizScale = availW / focus.width
+    const vertScale = availH / focus.height
+    const rawScale = Math.min(horizScale, vertScale)
+    const primVertCap =
+      prim && prim.height > availH / 0.82 ? Math.max(0.58, availH / prim.height) : 0.82
+    // Keep typography crisp (~78%~104%) for single focus, while gently fitting multi-expanded chains
+    const minFocusScale = Math.max(0.56, Math.min(0.82, horizScale, primVertCap))
+    scale = Math.max(minFocusScale, Math.min(1.04, rawScale))
+  }
+
+  const scaledW = focus.width * scale
+  const scaledH = focus.height * scale
+  const tx =
+    scaledW <= availW
+      ? padX + (availW - scaledW) / 2 - focus.minX * scale
+      : padX - focus.minX * scale
+
+  let ty: number
+  if (scaledH <= availH) {
+    ty = padTop + (availH - scaledH) / 2 - focus.minY * scale
+  } else if (prim) {
+    // Prefer top-aligned framing whenever expanded task(s) fit cleanly from the top
+    if ((prim.maxY - focus.minY) * scale <= availH) {
+      ty = padTop - focus.minY * scale
+    } else if (prim.height * scale <= availH) {
+      ty = padTop + (availH - prim.height * scale) / 2 - prim.minY * scale
+    } else {
+      ty = padTop - prim.minY * scale
+    }
+  } else {
+    ty = padTop - focus.minY * scale
   }
 
   return {
-    nodes,
-    edges,
-    columns,
-    bounds: {
-      width: Math.max(560, maxX + PAD_X),
-      height: Math.max(280, maxY + PAD_Y)
-    },
-    activeBotCount: participatingIds.size,
-    visibleTaskCount,
-    crossEdgeCount
+    scale,
+    tx,
+    ty,
+    contentWidth: focus.width,
+    contentHeight: focus.height,
+    minX: focus.minX,
+    minY: focus.minY
   }
 }

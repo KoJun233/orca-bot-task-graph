@@ -488,13 +488,19 @@ test('HTML & CSS enforce CJK-first font stack, anti-aliasing, font-weight 500 ti
   assert.match(themeCss, /text-rendering:\s*optimizeLegibility;/)
   assert.match(themeCss, /font-synthesis-weight:\s*none;/)
 
-  // 4. Chinese task/node titles calibrated to weight 500 (no heavy 590/620/680 faux-bold)
-  assert.match(canvasCss, /\.sb-task-title\s*\{[^}]*font-weight:\s*500;/s)
+  // 4. Chinese Bot/task/node titles calibrated to weight 500 (no heavy 590/620/680 faux-bold)
+  assert.match(canvasCss, /\.tree-bot-name\s*\{[^}]*font-weight:\s*500;/s)
+  assert.match(canvasCss, /\.tree-task-title\s*\{[^}]*font-weight:\s*500;/s)
   assert.match(canvasCss, /\.node-title\s*\{[^}]*font-weight:\s*500;/s)
-  assert.match(canvasCss, /\.topo-task-title\s*\{[^}]*font-weight:\s*500;/s)
 
-  // 5. v0.3.3 structural invariants: body-mounted QA popover, display settings popover,
-  // Worker Container styling, and overlay inspector drawer (zero reflow jitter on click!)
+  // 5. v0.4.0 structural invariants: 100% full-canvas (no left sidebar, no dual-mode tabs),
+  // unified topbar range/search/display settings, cross-Bot toggle + quick expand actions,
+  // body-mounted QA popover, Worker Container styling, and overlay inspector drawer
+  assert.equal(html.includes('id="sidebar"'), false, 'Left sidebar must be completely removed in v0.4.0')
+  assert.equal(html.includes('id="btn-toggle-sidebar"'), false, 'Sidebar toggle button must be removed')
+  assert.equal(html.includes('id="mode-switch"'), false, 'Dual-view mode switcher must be removed')
+  assert.ok(html.includes('id="range-segment"'))
+  assert.ok(html.includes('id="search-input"'))
   assert.ok(html.includes('id="btg-qa-popover"'))
   assert.ok(html.includes('id="display-settings-popover"'))
   assert.ok(html.includes('data-worker-grouping="grouped"'))
@@ -502,8 +508,13 @@ test('HTML & CSS enforce CJK-first font stack, anti-aliasing, font-weight 500 ti
   assert.ok(html.includes('data-wrap-mode="none"'))
   assert.ok(html.includes('data-wrap-mode="decision"'))
   assert.ok(html.includes('data-wrap-mode="viewport"'))
+  assert.ok(html.includes('id="btn-toggle-cross-bot"'))
+  assert.ok(html.includes('id="btn-keep-single-expanded"'))
+  assert.ok(html.includes('id="btn-collapse-all-chains"'))
   assert.match(canvasCss, /\.btg-qa-popover\s*\{[^}]*position:\s*fixed;[^}]*pointer-events:\s*none;/s)
   assert.match(canvasCss, /\.g-node\.kind-worker-container\s*\{/s)
+  assert.match(canvasCss, /\.g-node\.kind-tree-bot\s*\{/s)
+  assert.match(canvasCss, /\.g-node\.kind-tree-task\s*\{/s)
   assert.match(canvasCss, /\.inspector\s*\{[^}]*position:\s*absolute;/s)
 })
 
@@ -906,15 +917,21 @@ test('DisplayPrefs persists user customization to localStorage and normalizes in
     }
   }
 
-  // Defaults (v2 storage key smoothly upgrades previous v1 defaults to wrapMode='none')
+  // Defaults (v2 storage key smoothly upgrades previous v1 defaults to wrapMode='none' & showCrossBotLines=true)
   assert.equal(DISPLAY_PREFS_STORAGE_KEY, 'btg.displayPrefs.v2')
   assert.equal(DEFAULT_DISPLAY_PREFS.wrapMode, 'none')
+  assert.equal(DEFAULT_DISPLAY_PREFS.showCrossBotLines, true)
   mem.set('btg.displayPrefs.v1', JSON.stringify({ workerGrouping: 'grouped', qaDisplay: 'compact', wrapMode: 'decision' }))
   assert.deepEqual(loadDisplayPrefs(storage), DEFAULT_DISPLAY_PREFS)
   assert.equal(isDefaultDisplayPrefs(DEFAULT_DISPLAY_PREFS), true)
 
-  // Save custom combination & reload (including all 3 wrapModes)
-  const custom = { workerGrouping: 'flat' as const, qaDisplay: 'expanded' as const, wrapMode: 'decision' as const }
+  // Save custom combination & reload (including cross-Bot toggle + all 3 wrapModes)
+  const custom = {
+    workerGrouping: 'flat' as const,
+    qaDisplay: 'expanded' as const,
+    wrapMode: 'decision' as const,
+    showCrossBotLines: false
+  }
   saveDisplayPrefs(custom, storage)
   assert.ok(mem.has(DISPLAY_PREFS_STORAGE_KEY))
   assert.deepEqual(loadDisplayPrefs(storage), custom)
@@ -926,11 +943,13 @@ test('DisplayPrefs persists user customization to localStorage and normalizes in
   assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'viewport', qaDisplay: 'invalid' }), {
     workerGrouping: 'grouped',
     qaDisplay: 'compact',
-    wrapMode: 'viewport'
+    wrapMode: 'viewport',
+    showCrossBotLines: true
   })
-  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'none' }), {
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'none', showCrossBotLines: false }), {
     workerGrouping: 'grouped',
     qaDisplay: 'compact',
-    wrapMode: 'none'
+    wrapMode: 'none',
+    showCrossBotLines: false
   })
 })

@@ -29,8 +29,15 @@ test('decodeBotGraphDoc handles live marker, task/topology views, legacy overvie
   const legacyOverview = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"view":"overview"}')
   assert.equal(legacyOverview.view, 'topology')
 
-  const noneWrap = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"wrapMode":"none"}')
+  const noneWrap = decodeBotGraphDoc(
+    '{"kind":"bot-task-graph","version":1,"wrapMode":"none","expandedTaskIds":["item:1","item:2"],"collapsedBotIds":["bot-idle"],"showCrossBotLines":false,"searchQuery":"网关","fitMode":"all"}'
+  )
   assert.equal(noneWrap.wrapMode, 'none')
+  assert.deepEqual(noneWrap.expandedTaskIds, ['item:1', 'item:2'])
+  assert.deepEqual(noneWrap.collapsedBotIds, ['bot-idle'])
+  assert.equal(noneWrap.showCrossBotLines, false)
+  assert.equal(noneWrap.searchQuery, '网关')
+  assert.equal(noneWrap.fitMode, 'all')
 
   const invalid = decodeBotGraphDoc('{not-json')
   assert.equal(invalid.mode, 'live')

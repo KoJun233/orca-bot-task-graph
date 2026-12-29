@@ -8,23 +8,10 @@
     <link rel="stylesheet" href="./canvas.css" />
   </head>
   <body>
-    <div id="shell" class="app-shell" data-mode="task">
-      <!-- ==================== UNIFIED 2D CANVAS STUDIO TOPBAR ==================== -->
+    <div id="shell" class="app-shell">
+      <!-- ==================== UNIFIED FULL-CANVAS STUDIO TOPBAR ==================== -->
       <header class="topbar">
         <div class="topbar-left">
-          <button
-            id="btn-toggle-sidebar"
-            class="icon-btn"
-            type="button"
-            title="收起 / 展开左侧任务栏"
-            aria-expanded="true"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
-              <line x1="9" y1="4" x2="9" y2="20"></line>
-            </svg>
-          </button>
-
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="5" height="5" rx="1"></rect>
@@ -34,72 +21,42 @@
             </svg>
           </span>
           <h1 class="brand-title">Bot 任务图谱</h1>
-
-          <!-- Dual 2D Canvas Mode Switcher -->
-          <div id="mode-switch" class="mode-switch" role="tablist" aria-label="2D 画布模式">
-            <button
-              class="mode-btn active"
-              type="button"
-              role="tab"
-              aria-selected="true"
-              data-mode="task"
-            >
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.5" y="8.5" width="5.5" height="7" rx="1.2"></rect>
-                <rect x="16" y="3.5" width="5.5" height="6" rx="1.2"></rect>
-                <rect x="16" y="14.5" width="5.5" height="6" rx="1.2"></rect>
-                <path d="M8 12h4M12 6.5v11M12 6.5h4M12 17.5h4"></path>
-              </svg>
-              <span>任务节点图</span>
-            </button>
-            <button
-              class="mode-btn"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              data-mode="topology"
-            >
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="5.5" cy="6.5" r="2.5"></circle>
-                <circle cx="18.5" cy="6.5" r="2.5"></circle>
-                <circle cx="5.5" cy="17.5" r="2.5"></circle>
-                <circle cx="18.5" cy="17.5" r="2.5"></circle>
-                <path d="M8 6.5h8M8 17.5h8M5.5 9v6M18.5 9v6"></path>
-              </svg>
-              <span>全局 2D 拓扑</span>
-            </button>
-          </div>
+          <span class="stats-pill" title="当前范围内的活跃 Bot 与可见任务统计">
+            <span class="live-dot"></span>
+            <span id="topbar-stats-text">加载中…</span>
+          </span>
         </div>
 
-        <!-- Center Context: Compact Lifecycle Progress Bar (Task Mode) / Topology Summary (Topology Mode) -->
         <div class="topbar-center">
-          <div id="task-context-bar" class="task-context-bar">
-            <div class="task-crumb">
-              <span id="crumb-bot" class="crumb-bot"></span>
-              <span class="crumb-sep">/</span>
-              <span id="crumb-num" class="crumb-num"></span>
-              <span id="crumb-title" class="crumb-title">加载中…</span>
-            </div>
-            <span class="context-sep" aria-hidden="true"></span>
-            <div id="lifecycle-strip" class="lifecycle-strip" aria-label="任务生命周期进度"></div>
+          <div id="range-segment" class="range-seg" role="tablist" aria-label="时间范围">
+            <button class="range-btn active" type="button" role="tab" aria-selected="true" data-range="active_24h">活跃+24h</button>
+            <button class="range-btn" type="button" role="tab" aria-selected="false" data-range="active">仅活跃</button>
+            <button class="range-btn" type="button" role="tab" aria-selected="false" data-range="7d">近7天</button>
+            <button class="range-btn" type="button" role="tab" aria-selected="false" data-range="all">全部历史</button>
           </div>
 
-          <div id="topology-context-bar" class="topology-context-bar" hidden>
-            <span class="stats-pill">
-              <span class="live-dot"></span>
-              <span id="topo-stats-text">全局 2D 拓扑</span>
-            </span>
-            <span class="topo-hint">点击任意任务节点直接切入任务节点图</span>
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input
+              id="search-input"
+              type="search"
+              placeholder="搜索 Bot / #号 / 标题 / Worker…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="btn-clear-search" class="search-clear" type="button" hidden title="清除搜索">×</button>
           </div>
         </div>
 
-        <!-- Right: Zoom, Display Settings & Refresh Controls -->
         <div class="topbar-right">
           <div class="zoom-group" aria-label="画布缩放控制">
             <button id="btn-zoom-out" class="icon-btn compact" type="button" title="缩小">−</button>
             <button id="btn-zoom-reset" class="zoom-label-btn" type="button" title="重置为 100%">100%</button>
             <button id="btn-zoom-in" class="icon-btn compact" type="button" title="放大">+</button>
-            <button id="btn-fit-view" class="ghost-btn fit-btn" type="button" title="适配全图 (双击画布空白处)">适配全图</button>
+            <button id="btn-fit-view" class="ghost-btn fit-btn" type="button" title="适配含空闲 Bot 在内的完整全景图 (双击空白处)">适配全图</button>
           </div>
 
           <div id="display-settings-anchor" class="display-settings-anchor">
@@ -107,7 +64,7 @@
               id="btn-display-settings"
               class="ghost-btn display-btn"
               type="button"
-              title="画布显示设置（Worker 归组、问答样式与换行方式）"
+              title="画布显示设置（Worker 归组、问答样式、换行方式与跨 Bot 协作线）"
               aria-haspopup="dialog"
               aria-expanded="false"
               aria-controls="display-settings-popover"
@@ -158,6 +115,27 @@
                 </div>
                 <div id="wrap-mode-hint" class="display-group-hint">外部主干单行横向展开，不产生多余折行</div>
               </div>
+              <div class="display-group display-toggle-group">
+                <div class="display-toggle-row">
+                  <span class="display-toggle-label">跨 Bot 协作线</span>
+                  <button
+                    id="btn-toggle-cross-bot"
+                    class="display-switch active"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="切换跨 Bot 协作线显示"
+                  >
+                    <span class="display-switch-thumb"></span>
+                  </button>
+                </div>
+                <div id="cross-bot-hint" class="display-group-hint">在最左列外廊绘制 Bot 间派发、回传同步与问询连线</div>
+              </div>
+              <div class="display-divider"></div>
+              <div class="display-quick-actions">
+                <button id="btn-keep-single-expanded" class="display-action-btn" type="button">仅保留单条展开</button>
+                <button id="btn-collapse-all-chains" class="display-action-btn" type="button">全部收起链路</button>
+              </div>
             </div>
           </div>
 
@@ -172,54 +150,8 @@
         </div>
       </header>
 
-      <!-- ==================== MAIN WORKSPACE: LEFT NARROW SIDEBAR + PURE 2D CANVAS + RIGHT INSPECTOR ==================== -->
+      <!-- ==================== 100% FULL-WIDTH 2D CANVAS + OVERLAY RIGHT INSPECTOR ==================== -->
       <div class="workspace-body">
-        <!-- Collapsible Left Narrow Task Sidebar (252px) -->
-        <aside id="sidebar" class="sidebar" aria-label="Bot 与任务导航">
-          <div class="sidebar-controls">
-            <div id="range-segment" class="range-grid" role="tablist" aria-label="时间范围">
-              <button class="range-btn active" type="button" data-range="active_24h">活跃 + 24h</button>
-              <button class="range-btn" type="button" data-range="active">仅活跃</button>
-              <button class="range-btn" type="button" data-range="7d">近 7 天</button>
-              <button class="range-btn" type="button" data-range="all">全部历史</button>
-            </div>
-
-            <div class="search-box">
-              <svg class="search-icon" viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"></circle>
-                <path d="m21 21-4.3-4.3"></path>
-              </svg>
-              <input
-                id="search-input"
-                type="search"
-                placeholder="搜索 Bot / #号 / 标题 / Worker…"
-                autocomplete="off"
-                spellcheck="false"
-              />
-              <button id="btn-clear-search" class="search-clear" type="button" hidden title="清除搜索">×</button>
-            </div>
-
-            <div class="sidebar-meta-row">
-              <span class="sidebar-live-dot"></span>
-              <span id="sidebar-stats" class="sidebar-stats">加载中…</span>
-            </div>
-          </div>
-
-          <div id="sidebar-list" class="sidebar-list"></div>
-
-          <!-- Folded Idle Bots Bar -->
-          <footer id="idle-bots-footer" class="idle-bots-footer" hidden>
-            <button id="btn-toggle-idle" class="idle-footer-head" type="button" aria-expanded="false">
-              <span id="idle-bots-label" class="idle-label">空闲 Bot</span>
-              <svg class="idle-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="m6 9 6 6 6-6"></path>
-              </svg>
-            </button>
-            <div id="idle-bots-pills" class="idle-pills" hidden></div>
-          </footer>
-        </aside>
-
-        <!-- Full-Area 2D Dot-Grid Interactive Canvas -->
         <main id="viewport" class="viewport">
           <div id="stage" class="stage">
             <div id="lanes-layer" class="lanes-layer"></div>
@@ -232,18 +164,18 @@
           <div id="canvas-empty" class="canvas-empty" hidden>
             <div class="empty-card">
               <h3 id="canvas-empty-title">当前范围内暂无任务</h3>
-              <p id="canvas-empty-desc">可切换至「近 7 天」或「全部历史」，或清除搜索关键字查看完整任务图谱。</p>
+              <p id="canvas-empty-desc">可切换至「近7天」或「全部历史」，或清除搜索关键字查看完整任务图谱。</p>
               <div class="empty-actions">
                 <button id="btn-empty-action" class="primary-btn" type="button">切换至全部历史</button>
               </div>
             </div>
           </div>
 
-          <!-- Minimalist Context-Aware Floating Legend with `?` Term Explanations -->
+          <!-- Minimalist Floating Legend with `?` Term Explanations -->
           <div id="legend-bar" class="legend-bar" aria-label="图例与名词说明"></div>
         </main>
 
-        <!-- Right On-Demand Inspector Drawer (collapsed by default) -->
+        <!-- Right On-Demand Overlay Inspector Drawer (collapsed by default, zero canvas reflow!) -->
         <aside id="inspector" class="inspector collapsed" aria-hidden="true">
           <div class="inspector-head">
             <div class="inspector-badges">

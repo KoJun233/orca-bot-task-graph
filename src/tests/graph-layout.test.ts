@@ -7,6 +7,7 @@ import {
   computeCanvasMaxRowWidth,
   computeFitViewport,
   computeQaNodeWidth,
+  computeUnifiedFocusViewport,
   computeWorkerContainerHeight,
   L2_NODE_HEIGHT,
   L2_NODE_WIDTH,
@@ -15,9 +16,13 @@ import {
   L2_QA_NODE_HEIGHT,
   L2_TRUNK_OFFSET_X,
   L2_WORKER_CONTAINER_WIDTH,
-  layoutGlobalTopology,
   layoutTaskGraph,
-  shouldShowEdgeLabel
+  layoutUnifiedCanvas,
+  shouldShowEdgeLabel,
+  UNIFIED_BOT_HEIGHT,
+  UNIFIED_BOT_WIDTH,
+  UNIFIED_TASK_HEIGHT,
+  UNIFIED_TASK_WIDTH
 } from '../layout.ts'
 import type { GraphEdge, GraphNode, TaskGraph } from '../protocol.ts'
 import {
@@ -284,7 +289,7 @@ test('buildGraphSnapshot filters accurately across all 4 time ranges and picks d
   assert.equal(pickDefaultTaskId(withoutNy), 'item:item-103')
 })
 
-test('Global 2D topology lays out active Bots, tasks, and all 3 cross-Bot relation types with zero overlap', async () => {
+test('Unified full-canvas tree lays out all Bots on leftmost column, expands default/multiple tasks with 0 overlaps, routes cross-Bot left corridor, and frames crisp focus viewport', async () => {
   env = createRichFixtureEnv()
   const data = await collectLocalBotData({ paths: env.paths })
   const snap = buildGraphSnapshot(data, { range: 'active_24h', nowMs: env.nowMs })
@@ -294,54 +299,161 @@ test('Global 2D topology lays out active Bots, tasks, and all 3 cross-Bot relati
   const handoff = snap.collaborations.find((c) => c.kind === 'handoff')
   const syncBack = snap.collaborations.find((c) => c.kind === 'sync_back')
   const question = snap.collaborations.find((c) => c.kind === 'question')
-
-  assert.ok(handoff, 'Expected 派发 (handoff) collaboration')
+  assert.ok(handoff && syncBack && question)
   assert.equal(handoff.fromBotName, 'PlannerBot')
   assert.equal(handoff.toBotName, 'ApiBot')
-
-  assert.ok(syncBack, 'Expected 回传同步 (sync_back) collaboration')
   assert.equal(syncBack.fromBotName, 'ApiBot')
   assert.equal(syncBack.toBotName, 'PlannerBot')
-
-  assert.ok(question, 'Expected 问询 (question) collaboration')
   assert.equal(question.fromBotName, 'DocsBot')
   assert.equal(question.toBotName, 'OpsBot')
 
-  // Build & verify Global 2D Topology layout
-  const topo = layoutGlobalTopology(snap)
-  assert.equal(topo.activeBotCount, 4, 'Includes 3 bots with visible tasks + OpsBot receiving question')
-  assert.equal(topo.visibleTaskCount, 4)
-  assert.equal(topo.crossEdgeCount, 3)
+  // 1. Default view: all 4 Bots on leftmost column (3 tasked Bots first, 1 idle Bot softly below divider),
+  //    ONLY 1 highest-priority task (#101 working) expanded by default
+  const defaultTaskId = pickDefaultTaskId(snap)!
+  assert.equal(defaultTaskId, 'item:item-101')
 
-  // Zero AABB overlap across all Bot + Task cards AND across Bot column lanes
-  assertNoBoxOverlaps(topo.nodes, 'global-topology-nodes')
-  assertNoBoxOverlaps(
-    topo.columns.map((c) => ({ id: `lane:${c.botId}`, x: c.x, y: c.y, width: c.width, height: c.height })),
-    'global-topology-lanes'
-  )
+  const g1 = layoutUnifiedCanvas(snap, { expandedTaskIds: [defaultTaskId] })
+  assert.equal(g1.bots.length, 4, 'All 4 Bots (including idle OpsBot) must appear in Column 1')
+  assert.equal(g1.taskedBotCount, 3)
+  assert.equal(g1.idleBotCount, 1)
+  assert.equal(g1.visibleTaskCount, 4)
+  assert.deepEqual(g1.expandedTaskIds, ['item:item-101'])
+  assert.equal(g1.crossEdgeCount, 3)
+  assert.ok(g1.idleDividerY !== undefined, 'Expected idle divider above idle Bots')
 
-  // Zero dangling edges & all 3 cross-bot edge kinds rendered with clear labels
-  const topoNodeIds = new Set(topo.nodes.map((n) => n.id))
-  for (const e of topo.edges) {
-    assert.ok(topoNodeIds.has(e.from), `Dangling topology edge.from: ${e.from}`)
-    assert.ok(topoNodeIds.has(e.to), `Dangling topology edge.to: ${e.to}`)
+  // Active working Bot (ApiBot) first, idle OpsBot strictly last; all Bots aligned on exact Column 1 X
+  assert.equal(g1.bots[0].botName, 'ApiBot')
+  assert.equal(g1.bots[g1.bots.length - 1].botName, 'OpsBot')
+  assert.equal(g1.bots[g1.bots.length - 1].isIdle, true)
+  const col1X = g1.bots[0].x
+  for (const b of g1.bots) {
+    assert.equal(b.x, col1X, `Bot ${b.botName} must align strictly on Column 1`)
+    assert.equal(b.width, UNIFIED_BOT_WIDTH)
+    assert.equal(b.height, UNIFIED_BOT_HEIGHT)
+  }
+  const col2X = g1.tasks[0].x
+  assert.ok(col2X > col1X + UNIFIED_BOT_WIDTH)
+  for (const t of g1.tasks) {
+    assert.equal(t.x, col2X, `Task ${t.id} must align strictly on Column 2`)
+    assert.equal(t.width, UNIFIED_TASK_WIDTH)
+    assert.equal(t.height, UNIFIED_TASK_HEIGHT)
   }
 
-  const crossKinds = new Set(topo.edges.filter((e) => e.isCrossBot).map((e) => e.kind))
+  // Zero AABB overlap across ALL Bots + Tasks + Chain nodes + zero dangling edges
+  const boxesOf = (g: ReturnType<typeof layoutUnifiedCanvas>) => [
+    ...g.bots,
+    ...g.tasks,
+    ...g.chainNodes
+  ]
+  assertNoBoxOverlaps(boxesOf(g1), 'unified-default-1-expanded')
+  const g1Ids = new Set(boxesOf(g1).map((n) => n.id))
+  for (const e of g1.edges) {
+    assert.ok(g1Ids.has(e.from) && g1Ids.has(e.to), `Dangling unified edge ${e.from} -> ${e.to}`)
+  }
+
+  // All 3 cross-Bot edges route strictly inside the left outer corridor (< col1X, never crossing Col 2/3!)
+  const crossEdges = g1.edges.filter((e) => e.category === 'cross_bot_corridor')
+  assert.equal(crossEdges.length, 3)
+  const crossKinds = new Set(crossEdges.map((e) => e.kind))
   assert.ok(crossKinds.has('cross_bot_handoff'))
   assert.ok(crossKinds.has('cross_bot_sync'))
   assert.ok(crossKinds.has('cross_bot_question'))
+  for (const ce of crossEdges) {
+    assert.ok(ce.corridorX !== undefined && ce.corridorX < col1X - 40, 'Cross-bot arc must stay strictly left of Column 1')
+  }
 
-  const crossLabels = new Set(topo.edges.filter((e) => e.isCrossBot).map((e) => e.label))
-  assert.ok(crossLabels.has('派发'))
-  assert.ok(crossLabels.has('回传同步'))
-  assert.ok(crossLabels.has('问询'))
+  // Toggling showCrossBotLines=false removes corridor arcs and reclaims left corridor margin cleanly
+  const gNoCross = layoutUnifiedCanvas(snap, {
+    expandedTaskIds: [defaultTaskId],
+    showCrossBotLines: false
+  })
+  assert.equal(gNoCross.crossEdgeCount, 0)
+  assert.ok(gNoCross.bots[0].x < col1X, 'Disabling cross-Bot lines should reclaim left corridor margin')
 
-  // Fits cleanly in standard widescreen viewport
-  const topoFit = computeFitViewport(topo.columns, 1188, 808, { mode: 'auto' })
+  // 2. Collapsing a Bot hides its Column 2 tasks & Col 3+ chain without overlap
+  const gCollapsedBot = layoutUnifiedCanvas(snap, {
+    expandedTaskIds: [defaultTaskId],
+    collapsedBotIds: ['bot-api']
+  })
+  assert.equal(gCollapsedBot.bots.find((b) => b.botId === 'bot-api')?.isCollapsed, true)
+  assert.equal(gCollapsedBot.tasks.some((t) => t.botId === 'bot-api'), false)
+  assert.equal(gCollapsedBot.chainNodes.some((c) => c.botId === 'bot-api'), false)
+  assertNoBoxOverlaps(boxesOf(gCollapsedBot), 'unified-collapsed-bot')
+
+  // 3. Simultaneous multi-task expansion (3 tasks across 3 Bots!) -> 0 overlaps across all 24 display combinations
+  const multiIds = ['item:item-101', 'item:item-102', 'item:item-103']
+  for (const workerGrouping of ['grouped', 'flat'] as const) {
+    for (const qaDisplay of ['compact', 'expanded'] as const) {
+      for (const wrapMode of ['none', 'decision', 'viewport'] as const) {
+        for (const showCrossBotLines of [true, false] as const) {
+          const gm = layoutUnifiedCanvas(snap, {
+            expandedTaskIds: multiIds,
+            workerGrouping,
+            qaDisplay,
+            wrapMode,
+            showCrossBotLines,
+            maxChainRowWidth: 920
+          })
+          assert.equal(gm.expandedTaskIds.length, 3)
+          assertNoBoxOverlaps(
+            boxesOf(gm),
+            `unified-multi-${workerGrouping}-${qaDisplay}-${wrapMode}-${showCrossBotLines}`
+          )
+          const ids = new Set(boxesOf(gm).map((n) => n.id))
+          for (const e of gm.edges) {
+            assert.ok(ids.has(e.from) && ids.has(e.to), `Dangling edge in multi-expanded ${e.id}`)
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Search filtering matches by #number, Bot name, and Worker keyword
+  const gByNum = layoutUnifiedCanvas(snap, { expandedTaskIds: [], searchQuery: '#102' })
+  assert.equal(gByNum.bots.length, 1)
+  assert.equal(gByNum.bots[0].botName, 'PlannerBot')
+  assert.equal(gByNum.tasks.length, 1)
+  assert.equal(gByNum.tasks[0].itemNumber, 102)
+  assert.equal(gByNum.tasks[0].isSearchMatch, true)
+
+  const gByBot = layoutUnifiedCanvas(snap, { expandedTaskIds: [], searchQuery: 'DocsBot' })
+  assert.equal(gByBot.bots.length, 1)
+  assert.equal(gByBot.bots[0].botName, 'DocsBot')
+  assert.equal(gByBot.bots[0].isSearchMatch, true)
+
+  // 5. Initial focus viewport stays crisp (75%~105%) even when 6 extra idle Bots are stacked below!
+  const snapManyIdle = {
+    ...snap,
+    bots: [
+      ...snap.bots,
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `bot-extra-idle-${i}`,
+        name: `IdleBot-${i}`,
+        agent: 'codex',
+        status: 'idle' as const,
+        workingCount: 0,
+        needsYouCount: 0,
+        waitingCount: 0,
+        done24hCount: 0,
+        visibleDoneCount: 0,
+        totalVisibleItems: 0,
+        items: []
+      }))
+    ]
+  }
+  const gManyIdle = layoutUnifiedCanvas(snapManyIdle, { expandedTaskIds: [defaultTaskId] })
+  assert.equal(gManyIdle.idleBotCount, 7)
+  assertNoBoxOverlaps(boxesOf(gManyIdle), 'unified-many-idle-bots')
+
+  const focusFit = computeUnifiedFocusViewport(gManyIdle, 1400, 820, 'focus')
+  const fullFit = computeUnifiedFocusViewport(gManyIdle, 1400, 820, 'fit')
   assert.ok(
-    topoFit.scale >= 0.78 && topoFit.scale <= 1.12,
-    `Expected topology fit scale in [0.78, 1.12], got ${topoFit.scale.toFixed(3)}`
+    focusFit.scale >= 0.75 && focusFit.scale <= 1.05,
+    `Expected crisp initial focus scale in [0.75, 1.05] despite 7 idle Bots below, got ${focusFit.scale.toFixed(3)}`
+  )
+  assert.ok(
+    focusFit.scale > fullFit.scale,
+    `Initial focus scale (${focusFit.scale.toFixed(3)}) should stay larger than full panorama fit (${fullFit.scale.toFixed(3)})`
   )
 })
 

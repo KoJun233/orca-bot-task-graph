@@ -13,6 +13,12 @@ function normalizeViewMode(raw: unknown): CanvasViewMode | undefined {
   return undefined
 }
 
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out = raw.filter((v): v is string => typeof v === 'string' && v.length > 0)
+  return out
+}
+
 export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
   const trimmed = rawText.trim()
   if (!trimmed) return { ...DEFAULT_BOTGRAPH_DOC }
@@ -30,10 +36,14 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
             ? parsed.themeOverride
             : undefined,
         activeTaskId: parsed.activeTaskId,
+        expandedTaskIds: normalizeStringArray(parsed.expandedTaskIds),
+        collapsedBotIds: normalizeStringArray(parsed.collapsedBotIds),
         focusNodeId: parsed.focusNodeId,
         focusBotId: parsed.focusBotId,
         selectedNodeId: parsed.selectedNodeId,
         sidebarCollapsed: typeof parsed.sidebarCollapsed === 'boolean' ? parsed.sidebarCollapsed : undefined,
+        searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : undefined,
+        fitMode: parsed.fitMode === 'focus' || parsed.fitMode === 'all' ? parsed.fitMode : undefined,
         pinnedTooltipTerm: typeof parsed.pinnedTooltipTerm === 'string' ? parsed.pinnedTooltipTerm : undefined,
         previewQaNodeId: typeof parsed.previewQaNodeId === 'string' ? parsed.previewQaNodeId : undefined,
         workerGrouping:
@@ -50,6 +60,8 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
           parsed.qaDisplay === 'compact' || parsed.qaDisplay === 'expanded'
             ? parsed.qaDisplay
             : undefined,
+        showCrossBotLines:
+          typeof parsed.showCrossBotLines === 'boolean' ? parsed.showCrossBotLines : undefined,
         showDisplaySettings:
           typeof parsed.showDisplaySettings === 'boolean' ? parsed.showDisplaySettings : undefined,
         snapshot: parsed.snapshot
