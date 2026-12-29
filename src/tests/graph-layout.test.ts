@@ -56,6 +56,17 @@ function assertCleanDownwardBranches(tg: TaskGraph): void {
     assert.ok(parent, `[${tg.taskId}] missing parent ${edge.from}`)
     assert.ok(child, `[${tg.taskId}] missing child ${edge.to}`)
 
+    // Single sequential `follow_up` edges promoted onto the horizontal main spine
+    // either flow left-to-right on the same row or wrap via a reserved inter-row corridor
+    const isHorizontalSpineFollowUp =
+      edge.kind === 'follow_up' &&
+      (edge.wrapCorridorY !== undefined ||
+        (child.x > parent.x + parent.width - 1 &&
+          Math.abs(child.y + child.height / 2 - (parent.y + parent.height / 2)) <= 12))
+    if (isHorizontalSpineFollowUp) {
+      continue
+    }
+
     assert.ok(
       child.y >= parent.y + parent.height,
       `[${tg.taskId}] Wake child ${child.id} (y=${child.y}) should be strictly below parent ${parent.id} (bottom=${parent.y + parent.height})`
@@ -110,7 +121,7 @@ test('classifyCrossBotRelation cleanly separates 派发 (handoff), 回传同步 
   assert.equal(classifyCrossBotRelation('question', 'sync status check?', ''), 'question')
 })
 
-test('glossary dictionary covers all 10 required terms, aliases, and node/edge mappings', () => {
+test('glossary dictionary covers all 11 required terms (including 问答拍板), aliases, and node/edge mappings', () => {
   for (const term of REQUIRED_GLOSSARY_TERMS) {
     const entry = GLOSSARY[term]
     assert.ok(entry, `Missing required glossary term: ${term}`)
@@ -118,11 +129,16 @@ test('glossary dictionary covers all 10 required terms, aliases, and node/edge m
     assert.equal(lookupGlossary(term)?.term, term)
   }
 
+  // Verify v0.3.2 问答拍板 & updated 追派 descriptions
+  assert.ok(GLOSSARY['问答拍板'].description.includes('追派'))
+  assert.ok(GLOSSARY['追派'].description.includes('拍板回复'))
+
   // Aliases & decorated labels resolve accurately
   assert.equal(lookupGlossary('跨 Bot 派发')?.term, '派发')
   assert.equal(lookupGlossary('回传同步 · PlannerBot ×2')?.term, '回传同步')
   assert.equal(lookupGlossary('执行 (4)')?.term, '执行')
   assert.equal(lookupGlossary('关联产出')?.term, 'MR 产出')
+  assert.equal(lookupGlossary('已拍板')?.term, '问答拍板')
 
   // Edge & node mappings
   assert.equal(edgeKindToGlossaryTerm('follow_up'), '追派')
@@ -134,6 +150,7 @@ test('glossary dictionary covers all 10 required terms, aliases, and node/edge m
   assert.equal(edgeKindToGlossaryTerm('cross_bot_question'), '问询')
 
   assert.equal(nodeToGlossaryTerm('worker'), 'Worker')
+  assert.equal(nodeToGlossaryTerm('qa'), '问答拍板')
   assert.equal(nodeToGlossaryTerm('subagent'), 'Subagent')
   assert.equal(nodeToGlossaryTerm('milestone', 'needs_you'), '当前卡点')
   assert.equal(nodeToGlossaryTerm('milestone', 'link'), 'MR 产出')
@@ -375,10 +392,15 @@ test('Single-task 2D graphs denoise shells, preserve lifecycle + timeline, emit 
     'Expected cross_bot_sync edge labeled 回传同步 on #104'
   )
 
-  // 3. Item 102 keeps active needs_you blocker + outgoing 派发 branch
+  // 3. Item 102 upgrades active needs_you blocker to pending Q&A node + keeps outgoing 派发 branch
   const tg102 = snap.taskGraphs['item:item-102']
   assert.ok(tg102)
-  assert.ok(tg102.nodes.find((n) => n.milestoneKind === 'needs_you' && n.isCurrent))
+  const pending102 = tg102.nodes.find((n) => n.milestoneKind === 'needs_you' && n.isCurrent)
+  assert.ok(pending102)
+  assert.equal(pending102.kind, 'qa')
+  assert.equal(pending102.qaStatus, 'pending')
+  assert.ok(pending102.qaQuestionPreview?.includes('4 个新增配置字段'))
+  assert.equal(pending102.qaAnswerPreview, '等待你的决策回复...')
   assert.ok(tg102.nodes.find((n) => n.kind === 'cross_bot' && n.crossKind === 'handoff'))
 
   // 4. Item 103 keeps active waiting blocker + outgoing 问询 branch
@@ -392,4 +414,312 @@ test('Single-task 2D graphs denoise shells, preserve lifecycle + timeline, emit 
   assert.ok(tg105)
   assert.equal(tg105.nodes.length, 2)
   assert.equal(tg105.nodes[1].milestoneKind, 'summary')
+})
+
+test('Consecutive multi-round Q&A merges into 1 node (×5 轮), while inter-stage Q&A splices Worker → 问答拍板 —追派→ 下游 Worker horizontally with clean row wrap', async () => {
+  env = createRichFixtureEnv()
+  const now = env.nowMs
+  const toSqlUtc = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19)
+
+  // Inject Item 201: 5 pre-work Q&As (merged into 1 node) -> Stage 1 -> QA1 —追派→ Stage 2 -> QA2 —追派→ Stage 3 -> MR
+  // Plus a Subagent on Stage 1 and a 子 Worker on Stage 2 to verify horizontal trunk + downward branch separation!
+  {
+    const db = new DatabaseSync(env.paths.botItemsDb)
+    db.prepare(
+      `INSERT INTO items (uid, number, owner_bot_id, chat_id, source, title, description, done_means, status, last_activity_at, created_at, updated_at)
+       VALUES ('item-201', 201, 'bot-api', 'sess-api-qa', 'chat', '灰度网关协议升级与发布闭环', '多阶段决策与追派演示', '全部阶段完成并提交 MR', 'working', ?, ?, ?)`
+    ).run(now - 2 * 60_000, now - 120 * 60_000, now - 2 * 60_000)
+
+    const insEv = db.prepare(
+      `INSERT INTO item_events (id, item_uid, kind, actor, data, created_at) VALUES (?, 'item-201', ?, ?, ?, ?)`
+    )
+    insEv.run(700, 'made', '{"kind":"bot","botId":"bot-api"}', '{"title":"灰度网关协议升级"}', now - 120 * 60_000)
+
+    // 5 consecutive pre-work Q&A rounds BEFORE first Worker (no worker activity between them => merge into 1 ×5 轮 node!)
+    for (let r = 1; r <= 5; r += 1) {
+      const askId = 700 + r * 2 - 1
+      const ansId = 700 + r * 2
+      const tAsk = now - (118 - r * 2) * 60_000
+      const tAns = tAsk + 45_000
+      insEv.run(
+        askId,
+        'commented',
+        '{"kind":"bot","botId":"bot-api"}',
+        JSON.stringify({
+          text: `需求澄清第 ${r} 轮`,
+          ask: {
+            context: `第 ${r} 轮方案范围澄清说明`,
+            questions: [{ prompt: `开工确认 Q${r}：是否纳入灰度协议字段 v${r}？` }]
+          }
+        }),
+        tAsk
+      )
+      insEv.run(
+        ansId,
+        'commented',
+        '{"kind":"owner"}',
+        JSON.stringify({ text: `第 ${r} 轮确认：按方案 v${r} 执行。`, answers: `e${askId}` }),
+        tAns
+      )
+    }
+
+    // Inter-stage QA #1 (between Stage 1 completion at -80m and Stage 2 follow_up start at -68m)
+    insEv.run(
+      720,
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '调研已完成，请拍板改造范围',
+        ask: {
+          context: '阶段一调研定位到 3 处路由解析兼容点，建议一并重构路由表缓存。',
+          questions: [{ prompt: '是否在本迭代一并重构路由表缓存？' }]
+        }
+      }),
+      now - 76 * 60_000
+    )
+    insEv.run(
+      721,
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '同意一并重构路由表缓存，先跑通单测再提 MR。', answers: 'e720' }),
+      now - 72 * 60_000
+    )
+
+    // Inter-stage QA #2 (between Stage 2 completion at -40m and Stage 3 follow_up start at -28m)
+    insEv.run(
+      730,
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '开发与单测全部通过，确认推送分支',
+        ask: {
+          context: '28 项单测全部通过，diff 涉及 6 个文件，无破坏性变更。',
+          questions: [{ prompt: '是否推送分支并创建草案 MR？' }]
+        }
+      }),
+      now - 35 * 60_000
+    )
+    insEv.run(
+      731,
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '确认推送分支并创建 MR，补充变更清单。', answers: 'e730' }),
+      now - 31 * 60_000
+    )
+
+    db.prepare(`INSERT INTO item_links VALUES ('item-201', 'dispatch', 'ctx-q1', 712)`).run()
+    db.prepare(
+      `INSERT INTO item_links VALUES ('item-201', 'pr', 'https://git.example.com/acme/demo-gateway/-/merge_requests/88', 740)`
+    ).run()
+    db.close()
+  }
+
+  {
+    const db = new DatabaseSync(env.paths.orchestrationDb)
+    // Stage 1: Research (-95m -> -80m)
+    db.prepare(`INSERT INTO tasks VALUES ('task-q1', 'run-q', NULL, '阶段一：协议兼容调研', '阶段一：协议兼容调研', '', 'completed', ?)`).run(
+      toSqlUtc(now - 95 * 60_000)
+    )
+    db.prepare(
+      `INSERT INTO dispatch_contexts (id, run_id, task_id, assignee_orca_session_id, creator_orca_session_id, origin_ref, status, dispatched_at, completed_at, created_at)
+       VALUES ('ctx-q1', 'run-q', 'task-q1', 'sess-q1', 'sess-api-qa', 'bot-item:item-201', 'completed', ?, ?, ?)`
+    ).run(toSqlUtc(now - 95 * 60_000), toSqlUtc(now - 80 * 60_000), toSqlUtc(now - 95 * 60_000))
+    db.prepare(`INSERT INTO worker_dispatches VALUES ('ctx-q1', 'succeeded', 'ws-api-wt', 'term-q1', '{}', NULL)`).run()
+
+    // Stage 2: Follow-up Implementation (-68m -> -40m)
+    db.prepare(`INSERT INTO tasks VALUES ('task-q2', 'run-q', NULL, '阶段二：重构路由表缓存与核心开发', '阶段二：重构路由表缓存与核心开发', '', 'completed', ?)`).run(
+      toSqlUtc(now - 68 * 60_000)
+    )
+    db.prepare(
+      `INSERT INTO dispatch_contexts (id, run_id, task_id, assignee_orca_session_id, creator_orca_session_id, origin_ref, status, follow_up_of_dispatch_id, dispatched_at, completed_at, created_at)
+       VALUES ('ctx-q2', 'run-q', 'task-q2', 'sess-q2', 'sess-api-qa', 'bot-item:item-201', 'completed', 'ctx-q1', ?, ?, ?)`
+    ).run(toSqlUtc(now - 68 * 60_000), toSqlUtc(now - 40 * 60_000), toSqlUtc(now - 68 * 60_000))
+    db.prepare(`INSERT INTO worker_dispatches VALUES ('ctx-q2', 'succeeded', 'ws-api-wt', 'term-q2', '{}', NULL)`).run()
+
+    // Sub-worker under Stage 2 (parallel downward branch)
+    db.prepare(`INSERT INTO tasks VALUES ('task-q2-sub', 'run-q', 'task-q2', '集成测试校验子 Worker', '集成测试校验子 Worker', '', 'completed', ?)`).run(
+      toSqlUtc(now - 52 * 60_000)
+    )
+    db.prepare(
+      `INSERT INTO dispatch_contexts (id, run_id, task_id, creator_dispatch_id, creator_orca_session_id, status, dispatched_at, completed_at, created_at)
+       VALUES ('ctx-q2-sub', 'run-q', 'task-q2-sub', 'ctx-q2', 'sess-q2', 'completed', ?, ?, ?)`
+    ).run(toSqlUtc(now - 52 * 60_000), toSqlUtc(now - 44 * 60_000), toSqlUtc(now - 52 * 60_000))
+    db.prepare(`INSERT INTO worker_dispatches VALUES ('ctx-q2-sub', 'succeeded', 'ws-api-wt', 'term-q2s', '{}', NULL)`).run()
+
+    // Stage 3: Follow-up Push & MR (-28m -> running)
+    db.prepare(`INSERT INTO tasks VALUES ('task-q3', 'run-q', NULL, '阶段三：推送分支并创建 MR !88', '阶段三：推送分支并创建 MR !88', '', 'dispatched', ?)`).run(
+      toSqlUtc(now - 28 * 60_000)
+    )
+    db.prepare(
+      `INSERT INTO dispatch_contexts (id, run_id, task_id, assignee_orca_session_id, creator_orca_session_id, origin_ref, status, follow_up_of_dispatch_id, dispatched_at, created_at)
+       VALUES ('ctx-q3', 'run-q', 'task-q3', 'sess-q3', 'sess-api-qa', 'bot-item:item-201', 'dispatched', 'ctx-q2', ?, ?)`
+    ).run(toSqlUtc(now - 28 * 60_000), toSqlUtc(now - 28 * 60_000))
+    db.prepare(`INSERT INTO worker_dispatches VALUES ('ctx-q3', 'ready', 'ws-api-wt', 'term-q3', '{}', NULL)`).run()
+    db.close()
+  }
+
+  {
+    const db = new DatabaseSync(env.paths.agentSessionsDb)
+    // Subagent under Stage 1 (sess-q1)
+    db.prepare(`INSERT INTO journal_item_subagent_names VALUES ('sess-q1', 'ep-1', 'sub-q1', 'orca:subagent%3Asub-q1', 1, 0, 1, 0)`).run()
+    db.prepare(`INSERT INTO journal_items VALUES ('sess-q1', 'ep-1', 'orca:subagent%3Asub-q1', 0, 1, 'completed', ?)`).run(
+      JSON.stringify({
+        itemId: 'orca:subagent%3Asub-q1',
+        body: {
+          blocks: [
+            {
+              type: 'subagent',
+              id: 'sub-q1',
+              label: 'Protocol Diff Analyzer',
+              state: 'completed',
+              tokens: 64000,
+              startedAt: now - 90 * 60_000,
+              settledAt: now - 84 * 60_000,
+              lastMessage: '已定位 3 处路由解析兼容点。'
+            }
+          ]
+        }
+      })
+    )
+    db.close()
+  }
+
+  const data = await collectLocalBotData({ paths: env.paths })
+  const snap = buildGraphSnapshot(data, { range: 'active_24h', nowMs: now })
+  const tg = snap.taskGraphs['item:item-201']
+  assert.ok(tg, 'Expected TaskGraph for item-201')
+
+  // 1. Verify 5 consecutive pre-work rounds merged into 1 node, while 2 inter-stage rounds stayed separate (total 3 QA nodes)
+  const qaNodes = tg.nodes.filter((n) => n.kind === 'qa')
+  assert.equal(qaNodes.length, 3, 'Expected 1 merged pre-work QA node + 2 distinct inter-stage QA nodes')
+
+  const preQa = qaNodes.find((n) => n.id === 'qa:item-201:e701')
+  const midQa1 = qaNodes.find((n) => n.id === 'qa:item-201:e720')
+  const midQa2 = qaNodes.find((n) => n.id === 'qa:item-201:e730')
+  assert.ok(preQa && midQa1 && midQa2)
+  assert.equal(preQa.qaRounds?.length, 5, 'Expected 5 consecutive pre-work Q&A rounds merged into 1 node')
+  assert.equal(preQa.eventCount, 5)
+  assert.equal(midQa1.qaRounds?.length, 1)
+  assert.equal(midQa2.qaRounds?.length, 1)
+
+  // 2. Verify exact causal wiring:
+  // item -> preQa -> W1 -> midQa1 —追派→ W2 -> midQa2 —追派→ W3 -> MR
+  const hasEdge = (from: string, to: string, kind?: GraphEdge['kind']) =>
+    tg.edges.some((e) => e.from === from && e.to === to && (!kind || e.kind === kind))
+
+  assert.equal(hasEdge('item:item-201', preQa.id, 'flow'), true)
+  assert.equal(hasEdge(preQa.id, 'worker:ctx-q1', 'flow'), true)
+  assert.equal(hasEdge('worker:ctx-q1', midQa1.id, 'flow'), true)
+  assert.equal(hasEdge(midQa1.id, 'worker:ctx-q2', 'follow_up'), true)
+  assert.equal(hasEdge('worker:ctx-q2', midQa2.id, 'flow'), true)
+  assert.equal(hasEdge(midQa2.id, 'worker:ctx-q3', 'follow_up'), true)
+  assert.equal(hasEdge('worker:ctx-q3', 'ms:item-201:links', 'flow'), true)
+
+  // Verify downstream follow_up Workers record triggering QA node + reply summary for right drawer
+  const w2 = tg.nodes.find((n) => n.id === 'worker:ctx-q2')
+  const w3 = tg.nodes.find((n) => n.id === 'worker:ctx-q3')
+  assert.equal(w2?.triggeredByQaNodeId, midQa1.id)
+  assert.ok(w2?.triggeredByReplySummary?.includes('同意一并重构路由表缓存'))
+  assert.equal(w3?.triggeredByQaNodeId, midQa2.id)
+  assert.ok(w3?.triggeredByReplySummary?.includes('确认推送分支并创建 MR'))
+
+  // 3. Verify horizontal spine progression + clean row wrap (> 5 spine columns => 2 rows, QA —追派→ W stays unbroken!)
+  assertNoBoxOverlaps(tg.nodes, 'qa-multi-stage-201')
+  assertCleanDownwardBranches(tg)
+
+  const midQa1Edge = tg.edges.find((e) => e.from === midQa1.id && e.to === 'worker:ctx-q2')
+  const midQa2Edge = tg.edges.find((e) => e.from === midQa2.id && e.to === 'worker:ctx-q3')
+  assert.ok(midQa1Edge && midQa2Edge)
+  assert.equal(midQa1Edge.wrapCorridorY, undefined, 'QA1 —追派→ W2 should stay unbroken on the same row')
+  assert.equal(midQa2Edge.wrapCorridorY, undefined, 'QA2 —追派→ W3 should stay unbroken on the same row')
+  assert.ok(
+    Math.abs(midQa1.y + midQa1.height / 2 - (w2!.y + w2!.height / 2)) <= 4,
+    'QA1 and W2 should align horizontally'
+  )
+  assert.ok(
+    Math.abs(midQa2.y + midQa2.height / 2 - (w3!.y + w3!.height / 2)) <= 4,
+    'QA2 and W3 should align horizontally'
+  )
+
+  // Downward parallel children (Subagent on W1, Sub-worker on W2) sit strictly below their parents
+  const w1 = tg.nodes.find((n) => n.id === 'worker:ctx-q1')!
+  const sub1 = tg.nodes.find((n) => n.kind === 'subagent')!
+  const subW2 = tg.nodes.find((n) => n.id === 'worker:ctx-q2-sub')!
+  assert.ok(sub1.y >= w1.y + w1.height)
+  assert.ok(subW2.y >= w2!.y + w2!.height)
+
+  // Fit viewport remains crisp and readable (not microscopic!)
+  const fit = computeFitViewport(tg.nodes, 1188, 808, { mode: 'auto' })
+  assert.ok(
+    fit.scale >= 0.72 && fit.scale <= 1.12,
+    `Expected wrapped 8-spine-node + 2-branch graph fit scale >= 0.72, got ${fit.scale.toFixed(3)}`
+  )
+})
+
+test('Single sequential follow_up chain (<= 5 columns) flows on 1 horizontal row while parallel multi-follow-up forks drop downward', () => {
+  const makeNode = (id: string, kind: GraphNode['kind']): GraphNode => ({
+    id,
+    kind,
+    botId: 'bot-api',
+    title: id,
+    status: 'done',
+    isCurrent: false,
+    links: [],
+    timeline: [],
+    layer: 0,
+    x: 0,
+    y: 0,
+    width: kind === 'qa' ? 264 : L2_NODE_WIDTH,
+    height: kind === 'qa' ? 104 : L2_NODE_HEIGHT
+  })
+
+  // 1. 5-column horizontal spine: Item -> W1 -> QA1 —追派→ W2 -> MR (plus Subagent below W1)
+  const nodesA: GraphNode[] = [
+    makeNode('item:a', 'item'),
+    makeNode('worker:w1', 'worker'),
+    makeNode('qa:a1', 'qa'),
+    makeNode('worker:w2', 'worker'),
+    makeNode('ms:mr', 'milestone'),
+    makeNode('sub:s1', 'subagent')
+  ]
+  const edgesA: GraphEdge[] = [
+    { id: 'e1', from: 'item:a', to: 'worker:w1', kind: 'flow' },
+    { id: 'e2', from: 'worker:w1', to: 'qa:a1', kind: 'flow' },
+    { id: 'e3', from: 'qa:a1', to: 'worker:w2', kind: 'follow_up', label: '追派' },
+    { id: 'e4', from: 'worker:w2', to: 'ms:mr', kind: 'flow' },
+    { id: 'e5', from: 'worker:w1', to: 'sub:s1', kind: 'subagent', label: 'Subagent' }
+  ]
+
+  layoutTaskGraph(nodesA, edgesA)
+  assertNoBoxOverlaps(nodesA, '5-col-horizontal-qa-chain')
+
+  // All 5 spine nodes sit on the exact same horizontal centerline (no staircase!)
+  const spineA = nodesA.slice(0, 5)
+  const centerY0 = spineA[0].y + spineA[0].height / 2
+  for (let i = 1; i < spineA.length; i += 1) {
+    assert.ok(
+      Math.abs(spineA[i].y + spineA[i].height / 2 - centerY0) <= 2,
+      `Spine node ${spineA[i].id} should share horizontal centerline with root`
+    )
+    assert.ok(spineA[i].x > spineA[i - 1].x + spineA[i - 1].width)
+  }
+  // Subagent branches strictly below W1
+  assert.ok(nodesA[5].y >= nodesA[1].y + nodesA[1].height)
+
+  // 2. Parallel multi-follow-up fork: W1 spawns TWO follow_up children (fuA, fuB) => both branch downward
+  const nodesB: GraphNode[] = [
+    makeNode('item:b', 'item'),
+    makeNode('worker:w1', 'worker'),
+    makeNode('worker:fuA', 'worker'),
+    makeNode('worker:fuB', 'worker')
+  ]
+  const edgesB: GraphEdge[] = [
+    { id: 'eb1', from: 'item:b', to: 'worker:w1', kind: 'flow' },
+    { id: 'eb2', from: 'worker:w1', to: 'worker:fuA', kind: 'follow_up', label: '追派' },
+    { id: 'eb3', from: 'worker:w1', to: 'worker:fuB', kind: 'follow_up', label: '追派' }
+  ]
+  layoutTaskGraph(nodesB, edgesB)
+  assertNoBoxOverlaps(nodesB, 'parallel-multi-followup-fork')
+  assert.ok(nodesB[2].y >= nodesB[1].y + nodesB[1].height, 'Parallel follow-up A should branch below W1')
+  assert.ok(nodesB[3].y >= nodesB[2].y + nodesB[2].height, 'Parallel follow-up B should branch below A')
 })

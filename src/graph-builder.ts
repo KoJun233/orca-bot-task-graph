@@ -13,6 +13,7 @@ import type {
   GraphSnapshot,
   LifecycleStage,
   NodeStatus,
+  QaRound,
   TaskGraph,
   TimelineEntry,
   TimeRange
@@ -24,9 +25,17 @@ import type {
   RawItem,
   RawItemEvent,
   RawItemLink,
+  RawItemQaPair,
   RawSubagentRun
 } from './collector.ts'
-import { L2_NODE_HEIGHT, L2_NODE_WIDTH, layoutTaskGraph, pickDefaultTaskId } from './layout.ts'
+import {
+  L2_NODE_HEIGHT,
+  L2_NODE_WIDTH,
+  L2_QA_NODE_HEIGHT,
+  L2_QA_NODE_WIDTH,
+  layoutTaskGraph,
+  pickDefaultTaskId
+} from './layout.ts'
 
 export { pickDefaultTaskId }
 
@@ -76,6 +85,92 @@ function truncateText(text: string, maxLen: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
   if (clean.length <= maxLen) return clean
   return `${clean.slice(0, maxLen - 1)}…`
+}
+
+function truncateMultiline(text: string, maxLen: number): string {
+  const clean = text.trim()
+  if (clean.length <= maxLen) return clean
+  return `${clean.slice(0, maxLen - 1)}…`
+}
+
+function dispatchStartAt(d: RawDispatch): number {
+  return d.dispatchedAt ?? d.createdAt
+}
+
+function dispatchEndAt(d: RawDispatch): number | undefined {
+  const dStatus = inferDispatchStatus(d)
+  return (
+    d.completedAt ??
+    (dStatus === 'done' || dStatus === 'failed' || dStatus === 'canceled' ? d.changedAt : undefined)
+  )
+}
+
+interface QaGroup {
+  id: string
+  rounds: RawItemQaPair[]
+  firstAskedAt: number
+  lastAnsweredAt: number
+  totalResponseMs: number
+}
+
+/**
+ * Groups consecutive answered Q&A rounds when NO Worker started or completed between them
+ * (anti-spam merging for multi-round discovery interviews like `/grill-me`), while keeping
+ * Q&A rounds separated by real Worker activity as distinct causal nodes.
+ */
+function groupAnsweredQaPairs(
+  answered: readonly RawItemQaPair[],
+  dispatches: readonly RawDispatch[]
+): QaGroup[] {
+  if (answered.length === 0) return []
+
+  const workerActivityTs: number[] = []
+  for (const d of dispatches) {
+    workerActivityTs.push(dispatchStartAt(d))
+    const endAt = dispatchEndAt(d)
+    if (endAt !== undefined) workerActivityTs.push(endAt)
+  }
+
+  const sorted = [...answered].sort((a, b) => {
+    if (a.askedAt !== b.askedAt) return a.askedAt - b.askedAt
+    return a.askEventNum - b.askEventNum
+  })
+
+  const groups: QaGroup[] = []
+  let bucket: RawItemQaPair[] = [sorted[0]]
+
+  const flushBucket = (): void => {
+    const first = bucket[0]
+    const last = bucket[bucket.length - 1]
+    const totalResponseMs =
+      bucket.length === 1
+        ? (first.responseDurationMs ?? 0)
+        : bucket.reduce((sum, r) => sum + (r.responseDurationMs ?? 0), 0)
+    groups.push({
+      id: `qa:${first.itemUid}:${first.askEventId}`,
+      rounds: bucket,
+      firstAskedAt: first.askedAt,
+      lastAnsweredAt: last.answeredAt ?? last.askedAt,
+      totalResponseMs
+    })
+  }
+
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = sorted[i - 1]
+    const curr = sorted[i]
+    const hasWorkerBetween = workerActivityTs.some(
+      (ts) => ts > prev.askedAt && ts <= curr.askedAt
+    )
+    if (hasWorkerBetween) {
+      flushBucket()
+      bucket = [curr]
+    } else {
+      bucket.push(curr)
+    }
+  }
+  flushBucket()
+
+  return groups
 }
 
 function cleanDispatchTitle(raw: string): string {
@@ -288,6 +383,13 @@ export function buildGraphSnapshot(
     linksByItem.set(lnk.itemUid, arr)
   }
 
+  const qaPairsByItem = new Map<string, RawItemQaPair[]>()
+  for (const qa of data.itemQaPairs ?? []) {
+    const arr = qaPairsByItem.get(qa.itemUid) ?? []
+    arr.push(qa)
+    qaPairsByItem.set(qa.itemUid, arr)
+  }
+
   // Index dispatches
   const dispatchMap = new Map<string, RawDispatch>()
   const dispatchByTaskId = new Map<string, RawDispatch>()
@@ -493,6 +595,110 @@ export function buildGraphSnapshot(
     tb.edges.push(edge)
   }
 
+  const makeQaNode = (params: {
+    id: string
+    tb: InternalTaskBuild
+    rounds: readonly RawItemQaPair[]
+    qaStatus: 'answered' | 'pending'
+    layer: number
+    workspaceId?: string
+    searchTokens: string[]
+  }): GraphNode => {
+    const { id, tb, rounds, qaStatus, layer, workspaceId, searchTokens } = params
+    const first = rounds[0]
+    const last = rounds[rounds.length - 1]
+    const isPending = qaStatus === 'pending'
+
+    const qaRounds: QaRound[] = rounds.map((r) => {
+      const round: QaRound = {
+        askEventId: r.askEventId,
+        prompts: r.prompts.map((p) => truncateText(p, 260)),
+        askedAt: r.askedAt,
+        status: r.status
+      }
+      if (r.context) round.context = truncateMultiline(r.context, 1200)
+      if (r.answerEventId) round.answerEventId = r.answerEventId
+      if (r.answerText) round.answerText = truncateMultiline(r.answerText, 1200)
+      if (r.answeredAt !== undefined) round.answeredAt = r.answeredAt
+      if (r.responseDurationMs !== undefined) round.responseDurationMs = r.responseDurationMs
+      return round
+    })
+
+    for (const r of rounds) {
+      for (const p of r.prompts) searchTokens.push(truncateText(p, 80))
+      if (r.answerText) searchTokens.push(truncateText(r.answerText, 80))
+    }
+
+    const primaryPrompt = last.prompts[0] ?? truncateText(last.context, 80) ?? '等待确认决策'
+    const answerRaw = last.answerText ?? ''
+    const qaQuestionPreview = truncateText(primaryPrompt, 42)
+    const qaAnswerPreview = isPending ? '等待你的决策回复...' : truncateText(answerRaw, 42)
+    const durationMs = isPending
+      ? Math.max(0, nowMs - first.askedAt)
+      : rounds.length === 1
+        ? (first.responseDurationMs ?? 0)
+        : rounds.reduce((sum, r) => sum + (r.responseDurationMs ?? 0), 0)
+
+    const qaTimeline: TimelineEntry[] = []
+    for (const r of rounds) {
+      qaTimeline.push({
+        id: `qa-ask:${r.askEventId}`,
+        kind: 'qa_ask',
+        actorLabel: tb.botName,
+        summary: `Bot 提问：${truncateText(r.prompts[0] ?? '决策确认', 80)}`,
+        detail: r.context ? truncateText(r.context, 180) : undefined,
+        at: r.askedAt
+      })
+      if (r.status === 'answered' && r.answerText && r.answeredAt !== undefined) {
+        qaTimeline.push({
+          id: `qa-ans:${r.answerEventId ?? r.askEventId}`,
+          kind: 'qa_answer',
+          actorLabel: '主人',
+          summary: '主人拍板回复',
+          detail: truncateText(r.answerText, 180),
+          at: r.answeredAt
+        })
+      }
+    }
+
+    const node: GraphNode = {
+      id,
+      kind: 'qa',
+      botId: tb.botId,
+      itemUid: tb.itemUid,
+      itemNumber: tb.itemNumber,
+      title: truncateText(primaryPrompt, 54),
+      badge: '问答拍板',
+      status: isPending ? 'needs_you' : 'done',
+      isCurrent: isPending,
+      startedAt: first.askedAt,
+      updatedAt: isPending ? first.askedAt : (last.answeredAt ?? last.askedAt),
+      durationMs,
+      workspaceId,
+      summary: isPending
+        ? truncateText(last.context || primaryPrompt, 240)
+        : truncateText(`问：${primaryPrompt} / 答：${answerRaw}`, 240),
+      links: [],
+      timeline: qaTimeline,
+      eventCount: rounds.length,
+      qaStatus,
+      qaRounds,
+      qaQuestionPreview,
+      qaAnswerPreview,
+      layer,
+      x: 0,
+      y: 0,
+      width: L2_QA_NODE_WIDTH,
+      height: L2_QA_NODE_HEIGHT
+    }
+    if (isPending) {
+      node.milestoneKind = 'needs_you'
+    } else if (last.answeredAt !== undefined) {
+      node.endedAt = last.answeredAt
+    }
+    return node
+  }
+
   // Helper: attach a dispatch + its wake children (subagents, follow_up, retry, sub_worker) into a TaskGraph
   const attachDispatchSubtree = (
     tb: InternalTaskBuild,
@@ -504,12 +710,23 @@ export function buildGraphSnapshot(
     allGroupDispatches: RawDispatch[],
     visitedDispatches: Set<string>,
     botHomeWorkspaceId: string | undefined,
-    searchTokens: string[]
-  ): { node: GraphNode | null; subagentCount: number } => {
+    searchTokens: string[],
+    options?: {
+      onMainSpine?: boolean
+      edgeQaGroups?: Map<string, QaGroup[]>
+      emittedQaGroupIds?: Set<string>
+      triggerQaNode?: GraphNode
+    }
+  ): { node: GraphNode | null; spineTailId: string; subagentCount: number } => {
     if (visitedDispatches.has(dispatch.dispatchId)) {
-      return { node: null, subagentCount: 0 }
+      return { node: null, spineTailId: parentNodeId, subagentCount: 0 }
     }
     visitedDispatches.add(dispatch.dispatchId)
+
+    const onMainSpine = options?.onMainSpine ?? false
+    const edgeQaGroups = options?.edgeQaGroups
+    const emittedQaGroupIds = options?.emittedQaGroupIds
+    const triggerQaNode = options?.triggerQaNode
 
     const dStatus = inferDispatchStatus(dispatch)
     const startAt = dispatch.dispatchedAt ?? dispatch.createdAt
@@ -593,6 +810,15 @@ export function buildGraphSnapshot(
       height: L2_NODE_HEIGHT
     }
 
+    if (triggerQaNode) {
+      node.triggeredByQaNodeId = triggerQaNode.id
+      const lastRound = triggerQaNode.qaRounds?.[triggerQaNode.qaRounds.length - 1]
+      const replySource = lastRound?.answerText ?? triggerQaNode.qaAnswerPreview
+      if (replySource) {
+        node.triggeredByReplySummary = truncateText(replySource, 110)
+      }
+    }
+
     addTaskNode(tb, node)
     addTaskEdge(tb, {
       id: `edge:${parentNodeId}->${nodeId}`,
@@ -613,9 +839,9 @@ export function buildGraphSnapshot(
     }
 
     let subagentCount = 0
+    let spineTailId = nodeId
 
     // Collect wake children (subagents + follow_up / retry / sub_worker) sorted chronologically
-    // Attach Subagent children first or by start time
     type ChildAction =
       | { at: number; kind: 'subagent'; sub: RawSubagentRun }
       | { at: number; kind: 'follow_up' | 'retry' | 'sub_worker'; label: string; child: RawDispatch }
@@ -663,6 +889,7 @@ export function buildGraphSnapshot(
     }
 
     childActions.sort((a, b) => a.at - b.at)
+    const followUpCount = childActions.filter((a) => a.kind === 'follow_up').length
 
     for (const act of childActions) {
       if (act.kind === 'subagent') {
@@ -720,23 +947,65 @@ export function buildGraphSnapshot(
           at: sub.startedAt
         })
       } else {
+        // Splice any inter-stage Q&A groups occurring between parent dispatch and this child dispatch
+        const edgeKey = `${dispatch.dispatchId}->${act.child.dispatchId}`
+        const midGroups = edgeQaGroups?.get(edgeKey) ?? []
+        let childParentId = nodeId
+        let childTriggerQa: GraphNode | undefined
+        let nextLayer = layer + 1
+
+        for (const grp of midGroups) {
+          if (emittedQaGroupIds?.has(grp.id)) continue
+          emittedQaGroupIds?.add(grp.id)
+          const qaNode = makeQaNode({
+            id: grp.id,
+            tb,
+            rounds: grp.rounds,
+            qaStatus: 'answered',
+            layer: nextLayer,
+            workspaceId: botHomeWorkspaceId,
+            searchTokens
+          })
+          addTaskNode(tb, qaNode)
+          addTaskEdge(tb, {
+            id: `edge:${childParentId}->${qaNode.id}`,
+            from: childParentId,
+            to: qaNode.id,
+            kind: 'flow',
+            at: grp.firstAskedAt
+          })
+          childParentId = qaNode.id
+          childTriggerQa = qaNode
+          nextLayer += 1
+        }
+
+        const childOnMainSpine = onMainSpine && act.kind === 'follow_up' && followUpCount === 1
         const res = attachDispatchSubtree(
           tb,
           act.child,
-          nodeId,
+          childParentId,
           act.kind,
           act.label,
-          layer + 1,
+          nextLayer,
           allGroupDispatches,
           visitedDispatches,
           botHomeWorkspaceId,
-          searchTokens
+          searchTokens,
+          {
+            onMainSpine: childOnMainSpine,
+            edgeQaGroups,
+            emittedQaGroupIds,
+            triggerQaNode: childTriggerQa
+          }
         )
         subagentCount += res.subagentCount
+        if (childOnMainSpine && res.node) {
+          spineTailId = res.spineTailId
+        }
       }
     }
 
-    return { node, subagentCount }
+    return { node, spineTailId, subagentCount }
   }
 
   // ==================== Build L2 TaskGraphs for Visible Items ====================
@@ -869,7 +1138,13 @@ export function buildGraphSnapshot(
       lastAt: item.lastActivityAt
     })
 
-    // 2. Worker Execution Chain (real-work nodes ONLY — NO 'created', NO historical needs_you/waiting, NO 'done' shells!)
+    // 2. Worker Execution Chain + Causal Q&A Splicing (real-work nodes + decision Q&A nodes)
+    const itemQaPairs = qaPairsByItem.get(item.uid) ?? []
+    const answeredQas = itemQaPairs.filter((q) => q.status === 'answered')
+    const pendingQa = itemQaPairs.find((q) => q.status === 'pending')
+    const qaGroups = groupAnsweredQaPairs(answeredQas, itemDispatches)
+    brief.qaCount = itemQaPairs.length
+
     const visitedDispatches = new Set<string>()
     const itemDispatchIds = new Set(itemDispatches.map((d) => d.dispatchId))
     const itemTaskIds = new Set(itemDispatches.map((d) => d.taskId))
@@ -887,9 +1162,137 @@ export function buildGraphSnapshot(
         ? [rootDispatches[0], ...rootDispatches.slice(-4)]
         : rootDispatches
 
+    // Collect follow_up / retry parent-child dispatch edges for exact inter-stage Q&A splicing
+    interface DispatchSeqEdge {
+      parent: RawDispatch
+      child: RawDispatch
+      kind: 'follow_up' | 'retry'
+    }
+    const seqEdges: DispatchSeqEdge[] = []
+    for (const child of itemDispatches) {
+      if (child.followUpOfDispatchId && itemDispatchIds.has(child.followUpOfDispatchId)) {
+        const p = dispatchMap.get(child.followUpOfDispatchId)
+        if (p) seqEdges.push({ parent: p, child, kind: 'follow_up' })
+      } else if (child.retryOfDispatchId && itemDispatchIds.has(child.retryOfDispatchId)) {
+        const p = dispatchMap.get(child.retryOfDispatchId)
+        if (p) seqEdges.push({ parent: p, child, kind: 'retry' })
+      }
+    }
+
+    const preWorkQaGroups: QaGroup[] = []
+    const edgeQaGroups = new Map<string, QaGroup[]>()
+    const beforeRootQaGroups = new Map<string, QaGroup[]>()
+    const tailQaGroups: QaGroup[] = []
+    const emittedQaGroupIds = new Set<string>()
+
+    for (const grp of qaGroups) {
+      if (keptRoots.length === 0) {
+        tailQaGroups.push(grp)
+        continue
+      }
+      const firstRootStart = dispatchStartAt(keptRoots[0])
+      if (grp.firstAskedAt < firstRootStart) {
+        preWorkQaGroups.push(grp)
+        continue
+      }
+
+      // Check if this Q&A group sits causally between a parent dispatch and its follow_up/retry child
+      const matchedEdge = seqEdges
+        .filter((se) => {
+          const pStart = dispatchStartAt(se.parent)
+          const cStart = dispatchStartAt(se.child)
+          return pStart <= grp.firstAskedAt + 5_000 && cStart >= grp.firstAskedAt
+        })
+        .sort((a, b) => {
+          const aFu = a.kind === 'follow_up' ? 0 : 1
+          const bFu = b.kind === 'follow_up' ? 0 : 1
+          if (aFu !== bFu) return aFu - bFu
+          const aAfterAns = dispatchStartAt(a.child) >= grp.lastAnsweredAt - 5_000 ? 0 : 1
+          const bAfterAns = dispatchStartAt(b.child) >= grp.lastAnsweredAt - 5_000 ? 0 : 1
+          if (aAfterAns !== bAfterAns) return aAfterAns - bAfterAns
+          const aParentEnd = dispatchEndAt(a.parent)
+          const bParentEnd = dispatchEndAt(b.parent)
+          const aEndedBefore =
+            aParentEnd !== undefined && aParentEnd <= grp.firstAskedAt + 10_000 ? 0 : 1
+          const bEndedBefore =
+            bParentEnd !== undefined && bParentEnd <= grp.firstAskedAt + 10_000 ? 0 : 1
+          if (aEndedBefore !== bEndedBefore) return aEndedBefore - bEndedBefore
+          return (
+            Math.abs(dispatchStartAt(a.child) - grp.lastAnsweredAt) -
+            Math.abs(dispatchStartAt(b.child) - grp.lastAnsweredAt)
+          )
+        })[0]
+
+      if (matchedEdge) {
+        const key = `${matchedEdge.parent.dispatchId}->${matchedEdge.child.dispatchId}`
+        const arr = edgeQaGroups.get(key) ?? []
+        arr.push(grp)
+        edgeQaGroups.set(key, arr)
+        continue
+      }
+
+      // Check if it sits between two root dispatches
+      let placedBetweenRoots = false
+      for (let k = 1; k < keptRoots.length; k += 1) {
+        const rPrev = dispatchStartAt(keptRoots[k - 1])
+        const rNext = dispatchStartAt(keptRoots[k])
+        if (grp.firstAskedAt >= rPrev && grp.firstAskedAt < rNext) {
+          const arr = beforeRootQaGroups.get(keptRoots[k].dispatchId) ?? []
+          arr.push(grp)
+          beforeRootQaGroups.set(keptRoots[k].dispatchId, arr)
+          placedBetweenRoots = true
+          break
+        }
+      }
+      if (!placedBetweenRoots) {
+        tailQaGroups.push(grp)
+      }
+    }
+
     let spineLayer = 1
     let totalSubagents = 0
-    for (const rootDisp of keptRoots) {
+
+    const appendSpineQaGroup = (grp: QaGroup): GraphNode | undefined => {
+      if (emittedQaGroupIds.has(grp.id)) return undefined
+      emittedQaGroupIds.add(grp.id)
+      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      const qaNode = makeQaNode({
+        id: grp.id,
+        tb,
+        rounds: grp.rounds,
+        qaStatus: 'answered',
+        layer: spineLayer,
+        workspaceId: bot?.workspaceId,
+        searchTokens
+      })
+      addTaskNode(tb, qaNode)
+      addTaskEdge(tb, {
+        id: `edge:${prevId}->${qaNode.id}`,
+        from: prevId,
+        to: qaNode.id,
+        kind: 'flow',
+        at: grp.firstAskedAt
+      })
+      tb.spineIds.push(qaNode.id)
+      spineLayer += 1
+      return qaNode
+    }
+
+    // 2a. Pre-work Q&A (between Task Root and first Worker)
+    let firstRootTriggerQa: GraphNode | undefined
+    for (const grp of preWorkQaGroups) {
+      firstRootTriggerQa = appendSpineQaGroup(grp) ?? firstRootTriggerQa
+    }
+
+    // 2b. Root Workers + horizontal follow_up continuations + spliced inter-stage Q&As
+    for (let rIdx = 0; rIdx < keptRoots.length; rIdx += 1) {
+      const rootDisp = keptRoots[rIdx]
+      let triggerQa: GraphNode | undefined = rIdx === 0 ? firstRootTriggerQa : undefined
+      const preGroups = beforeRootQaGroups.get(rootDisp.dispatchId) ?? []
+      for (const grp of preGroups) {
+        triggerQa = appendSpineQaGroup(grp) ?? triggerQa
+      }
+
       const prevId = tb.spineIds[tb.spineIds.length - 1]
       const res = attachDispatchSubtree(
         tb,
@@ -901,13 +1304,24 @@ export function buildGraphSnapshot(
         itemDispatches,
         visitedDispatches,
         bot?.workspaceId,
-        searchTokens
+        searchTokens,
+        {
+          onMainSpine: true,
+          edgeQaGroups,
+          emittedQaGroupIds,
+          triggerQaNode: triggerQa
+        }
       )
       totalSubagents += res.subagentCount
       if (res.node) {
-        tb.spineIds.push(res.node.id)
+        tb.spineIds.push(res.spineTailId)
         spineLayer += 1
       }
+    }
+
+    // 2c. Tail Q&A (happened after latest Worker, or task has no Workers, plus any un-emitted safety net)
+    for (const grp of [...tailQaGroups, ...qaGroups]) {
+      appendSpineQaGroup(grp)
     }
 
     // Attach subagents spawned directly on the item's chat session directly under Task Root!
@@ -1016,49 +1430,69 @@ export function buildGraphSnapshot(
     // 4. Active Blocking Node — ONLY when task is CURRENTLY in `needs_you` or `waiting`!
     let activeBlockerLabel: string | undefined
     if (item.status === 'needs_you') {
-      const latestNy = needsYouEvents[needsYouEvents.length - 1]
-      const prevBotComment = [...events]
-        .reverse()
-        .find((ev) => (!latestNy || ev.id <= latestNy.id) && ev.kind === 'commented')
-      const note =
-        String(safeParseObj(latestNy?.data ?? '{}').note ?? '').trim() ||
-        truncateText(String(safeParseObj(prevBotComment?.data ?? '{}').text ?? ''), 120) ||
-        '等待主人决策拍板'
-      const at = latestNy?.createdAt ?? item.updatedAt
       const nyId = `ms:${item.uid}:needs_you`
       const prevId = tb.spineIds[tb.spineIds.length - 1]
-      addTaskNode(tb, {
-        id: nyId,
-        kind: 'milestone',
-        milestoneKind: 'needs_you',
-        botId: item.ownerBotId,
-        itemUid: item.uid,
-        itemNumber: item.number,
-        title: truncateText(note, 54),
-        badge: '当前卡点',
-        status: 'needs_you',
-        isCurrent: true,
-        startedAt: at,
-        updatedAt: at,
-        durationMs: Math.max(0, nowMs - at),
-        workspaceId: bot?.workspaceId,
-        summary: note,
-        links: [],
-        timeline: timeline.filter((t) => t.at >= at - 10 * 60_000).slice(-6),
-        eventCount: Math.max(1, needsYouEvents.length),
-        layer: spineLayer,
-        x: 0,
-        y: 0,
-        width: L2_NODE_WIDTH,
-        height: L2_NODE_HEIGHT
-      })
-      addTaskEdge(tb, {
-        id: `edge:${prevId}->${nyId}`,
-        from: prevId,
-        to: nyId,
-        kind: 'flow',
-        at
-      })
+      if (pendingQa) {
+        const pendingNode = makeQaNode({
+          id: nyId,
+          tb,
+          rounds: [pendingQa],
+          qaStatus: 'pending',
+          layer: spineLayer,
+          workspaceId: bot?.workspaceId,
+          searchTokens
+        })
+        addTaskNode(tb, pendingNode)
+        addTaskEdge(tb, {
+          id: `edge:${prevId}->${nyId}`,
+          from: prevId,
+          to: nyId,
+          kind: 'flow',
+          at: pendingQa.askedAt
+        })
+      } else {
+        const latestNy = needsYouEvents[needsYouEvents.length - 1]
+        const prevBotComment = [...events]
+          .reverse()
+          .find((ev) => (!latestNy || ev.id <= latestNy.id) && ev.kind === 'commented')
+        const note =
+          String(safeParseObj(latestNy?.data ?? '{}').note ?? '').trim() ||
+          truncateText(String(safeParseObj(prevBotComment?.data ?? '{}').text ?? ''), 120) ||
+          '等待主人决策拍板'
+        const at = latestNy?.createdAt ?? item.updatedAt
+        addTaskNode(tb, {
+          id: nyId,
+          kind: 'milestone',
+          milestoneKind: 'needs_you',
+          botId: item.ownerBotId,
+          itemUid: item.uid,
+          itemNumber: item.number,
+          title: truncateText(note, 54),
+          badge: '当前卡点',
+          status: 'needs_you',
+          isCurrent: true,
+          startedAt: at,
+          updatedAt: at,
+          durationMs: Math.max(0, nowMs - at),
+          workspaceId: bot?.workspaceId,
+          summary: note,
+          links: [],
+          timeline: timeline.filter((t) => t.at >= at - 10 * 60_000).slice(-6),
+          eventCount: Math.max(1, needsYouEvents.length),
+          layer: spineLayer,
+          x: 0,
+          y: 0,
+          width: L2_NODE_WIDTH,
+          height: L2_NODE_HEIGHT
+        })
+        addTaskEdge(tb, {
+          id: `edge:${prevId}->${nyId}`,
+          from: prevId,
+          to: nyId,
+          kind: 'flow',
+          at
+        })
+      }
       tb.spineIds.push(nyId)
       spineLayer += 1
       activeBlockerLabel = '待拍板'
@@ -1134,15 +1568,17 @@ export function buildGraphSnapshot(
         termKey: workerNodes.length > 0 ? 'Worker' : '执行'
       })
     }
-    const historicalNeedsYou =
+    const historicalNeedsYou = Math.max(
+      answeredQas.length,
       item.status === 'needs_you' ? Math.max(0, needsYouEvents.length - 1) : needsYouEvents.length
+    )
     if (historicalNeedsYou > 0) {
       lifecycle.push({
         id: 'lc:hist-ny',
         label: historicalNeedsYou > 1 ? `历史拍板 ×${historicalNeedsYou}` : '历史拍板',
         state: 'done',
         count: historicalNeedsYou,
-        termKey: '待拍板'
+        termKey: answeredQas.length > 0 ? '问答拍板' : '待拍板'
       })
     }
     const historicalWaiting =
@@ -1369,11 +1805,12 @@ export function buildGraphSnapshot(
         sorted,
         visited,
         bot?.workspaceId,
-        searchTokens
+        searchTokens,
+        { onMainSpine: true }
       )
       totalSubs += res.subagentCount
       if (res.node) {
-        tb.spineIds.push(res.node.id)
+        tb.spineIds.push(res.spineTailId)
         lyr += 1
       }
     }
@@ -1850,20 +2287,25 @@ export function buildGraphSnapshot(
       tb.spineIds.push(sumNodeId)
     }
 
-    // Compute wakeChildCount per node (number of direct wake branch children below each node)
+    // Run deterministic L2 Single-Task DAG layout (horizontal spine + downward branches, zero overlap!)
+    const bounds = layoutTaskGraph(tb.nodes, tb.edges)
+
+    // Compute wakeChildCount per node strictly for downward wake branches (not horizontal spine continuations)
     const wakeCountByNode = new Map<string, number>()
     for (const e of tb.edges) {
-      if (e.kind !== 'flow' && e.kind !== 'owns') {
+      if (e.kind === 'flow' || e.kind === 'owns' || e.wrapCorridorY !== undefined) continue
+      const fromNode = tb.nodeMap.get(e.from)
+      const toNode = tb.nodeMap.get(e.to)
+      if (!fromNode || !toNode) continue
+      if (toNode.y >= fromNode.y + fromNode.height - 2) {
         wakeCountByNode.set(e.from, (wakeCountByNode.get(e.from) ?? 0) + 1)
       }
     }
     for (const n of tb.nodes) {
       const cnt = wakeCountByNode.get(n.id) ?? 0
       if (cnt > 0) n.wakeChildCount = cnt
+      else delete n.wakeChildCount
     }
-
-    // Run deterministic L2 Single-Task DAG layout (zero overlap, zero trunk crossing!)
-    const bounds = layoutTaskGraph(tb.nodes, tb.edges)
 
     // Keep stepCount accurate on L1 brief
     tb.brief.stepCount = Math.max(1, tb.nodes.length - 1)

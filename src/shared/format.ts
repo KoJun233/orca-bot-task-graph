@@ -46,6 +46,7 @@ export function nodeKindLabel(
   if (kind === 'bot') return 'Bot'
   if (kind === 'item') return '任务'
   if (kind === 'worker') return 'Worker'
+  if (kind === 'qa') return '问答拍板'
   if (kind === 'subagent') return 'Subagent'
   if (kind === 'cross_bot') {
     return crossRelationLabel(crossKind ?? 'question')

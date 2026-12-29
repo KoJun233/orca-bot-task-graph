@@ -69,6 +69,21 @@ export interface RawWaitingAsk {
   at: number
 }
 
+export interface RawItemQaPair {
+  itemUid: string
+  askEventId: string
+  askEventNum: number
+  prompts: string[]
+  context: string
+  askedAt: number
+  status: 'answered' | 'pending'
+  answerEventId?: string
+  answerEventNum?: number
+  answerText?: string
+  answeredAt?: number
+  responseDurationMs?: number
+}
+
 export interface RawDispatch {
   dispatchId: string
   runId: string
@@ -162,6 +177,7 @@ export interface CollectedData {
   bots: RawBot[]
   items: RawItem[]
   itemEvents: RawItemEvent[]
+  itemQaPairs: RawItemQaPair[]
   itemLinks: RawItemLink[]
   waitingAsks: RawWaitingAsk[]
   dispatches: RawDispatch[]
@@ -262,6 +278,370 @@ function safeJsonParse(raw: unknown): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
+
+function parseEventIdRef(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw)
+  if (typeof raw === 'string') {
+    const m = raw.trim().match(/^e?(\d+)$/i)
+    if (m) return Number(m[1])
+  }
+  return undefined
+}
+
+function extractFirstSentence(raw: string, maxLen = 140): string {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^\s*#{1,6}\s+/, '')
+        .replace(/^\s*(?:[-*•]|\d+[.)、])\s+/, '')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/__(.+?)__/g, '$1')
+        .trim()
+    )
+    .filter((line) => line.length > 0 && !/^[-*_]{3,}$/.test(line))
+
+  const firstLine = lines[0] ?? raw.replace(/\s+/g, ' ').trim()
+  if (!firstLine) return ''
+  const sentenceMatch = firstLine.match(/^(.+?[？?。!！])(?:\s|$)/)
+  const sentence = (sentenceMatch ? sentenceMatch[1] : firstLine).trim()
+  if (sentence.length <= maxLen) return sentence
+  return `${sentence.slice(0, maxLen - 1)}…`
+}
+
+function extractPromptsFromAskData(data: Record<string, unknown>): {
+  isStructured: boolean
+  prompts: string[]
+  context: string
+} | null {
+  const askObj = isRecord(data.ask) ? data.ask : undefined
+  const asksArr = Array.isArray(data.asks) ? data.asks : undefined
+  const asksObj = !asksArr && isRecord(data.asks) ? data.asks : undefined
+  if (!askObj && !asksArr && !asksObj) return null
+
+  const prompts: string[] = []
+  const pushPrompt = (v: unknown): void => {
+    const s = asString(v)
+    if (s) prompts.push(s)
+  }
+
+  if (askObj) {
+    if (Array.isArray(askObj.questions)) {
+      for (const q of askObj.questions) {
+        if (typeof q === 'string') {
+          pushPrompt(q)
+        } else if (isRecord(q)) {
+          pushPrompt(q.prompt ?? q.question ?? q.title ?? q.text)
+        }
+      }
+    } else {
+      pushPrompt(askObj.prompt ?? askObj.question ?? askObj.title)
+    }
+  } else if (asksArr) {
+    for (const q of asksArr) {
+      if (typeof q === 'string') {
+        pushPrompt(q)
+      } else if (isRecord(q)) {
+        pushPrompt(q.prompt ?? q.question ?? q.title ?? q.text)
+      }
+    }
+  } else if (asksObj) {
+    if (Array.isArray(asksObj.questions)) {
+      for (const q of asksObj.questions) {
+        if (typeof q === 'string') {
+          pushPrompt(q)
+        } else if (isRecord(q)) {
+          pushPrompt(q.prompt ?? q.question ?? q.title ?? q.text)
+        }
+      }
+    } else {
+      pushPrompt(asksObj.prompt ?? asksObj.question ?? asksObj.title)
+    }
+  }
+
+  const rawText = asString(data.text) ?? ''
+  const context =
+    asString(askObj?.context) ??
+    asString(asksObj?.context) ??
+    asString(data.context) ??
+    rawText
+
+  if (prompts.length === 0) {
+    const fallbackPrompt = extractFirstSentence(rawText || context)
+    if (fallbackPrompt) prompts.push(fallbackPrompt)
+  }
+
+  return {
+    isStructured: true,
+    prompts,
+    context
+  }
+}
+
+export function extractItemQaPairs(
+  items: readonly Pick<RawItem, 'uid' | 'status' | 'questionEvent'>[],
+  itemEvents: readonly RawItemEvent[]
+): RawItemQaPair[] {
+  const itemMetaMap = new Map(items.map((it) => [it.uid, it]))
+  const eventsByItem = new Map<string, RawItemEvent[]>()
+  for (const ev of itemEvents) {
+    const arr = eventsByItem.get(ev.itemUid) ?? []
+    arr.push(ev)
+    eventsByItem.set(ev.itemUid, arr)
+  }
+
+  interface AskCandidate {
+    ev: RawItemEvent
+    prompts: string[]
+    context: string
+    structured: boolean
+    needsYouEventId?: number
+    answerEventId?: string
+    answerEventNum?: number
+    answerTexts: string[]
+    answeredAt?: number
+  }
+
+  interface ParsedEv {
+    ev: RawItemEvent
+    actorKind: string
+    data: Record<string, unknown>
+  }
+
+  const results: RawItemQaPair[] = []
+
+  for (const [itemUid, rawEvents] of eventsByItem.entries()) {
+    const sorted = [...rawEvents].sort((a, b) => a.id - b.id)
+    const itemMeta = itemMetaMap.get(itemUid)
+    const parsed: ParsedEv[] = sorted.map((ev) => {
+      const actor = safeJsonParse(ev.actor) ?? {}
+      const data = safeJsonParse(ev.data) ?? {}
+      return {
+        ev,
+        actorKind: typeof actor.kind === 'string' ? actor.kind : '',
+        data
+      }
+    })
+
+    const candidates: AskCandidate[] = []
+    const candidateById = new Map<number, AskCandidate>()
+    const ownerComments: { ev: RawItemEvent; data: Record<string, unknown>; text: string }[] = []
+    const resumeTransitions: { ev: RawItemEvent; isAnswerCause: boolean }[] = []
+    const needsYouStatusIds: number[] = []
+
+    // 1. Collect structured Asks, owner comments, and needs_you status transitions
+    for (let i = 0; i < parsed.length; i += 1) {
+      const p = parsed[i]
+      if (p.ev.kind === 'commented') {
+        if (p.actorKind === 'owner') {
+          const text = asString(p.data.text)
+          if (text) {
+            ownerComments.push({ ev: p.ev, data: p.data, text })
+          }
+          continue
+        }
+        const askInfo = extractPromptsFromAskData(p.data)
+        if (askInfo && (askInfo.prompts.length > 0 || askInfo.context.length > 0)) {
+          const cand: AskCandidate = {
+            ev: p.ev,
+            prompts: askInfo.prompts.length > 0 ? askInfo.prompts : ['等待确认决策'],
+            context: askInfo.context,
+            structured: true,
+            answerTexts: []
+          }
+          candidates.push(cand)
+          candidateById.set(p.ev.id, cand)
+        }
+      } else if (p.ev.kind === 'status') {
+        const to = asString(p.data.to)
+        const from = asString(p.data.from)
+        if (to === 'needs_you') {
+          needsYouStatusIds.push(p.ev.id)
+          // Check if a structured Ask already covers this needs_you episode
+          let hasRecentStructured = false
+          for (let j = i - 1; j >= 0; j -= 1) {
+            const prev = parsed[j]
+            if (prev.ev.kind === 'status') break
+            if (prev.ev.kind === 'commented' && prev.actorKind === 'owner') break
+            const existing = candidateById.get(prev.ev.id)
+            if (existing) {
+              existing.needsYouEventId = existing.needsYouEventId ?? p.ev.id
+              hasRecentStructured = true
+              break
+            }
+          }
+          if (!hasRecentStructured) {
+            // Pure text fallback: find nearest preceding non-owner comment in this episode
+            for (let j = i - 1; j >= 0; j -= 1) {
+              const prev = parsed[j]
+              if (prev.ev.kind === 'status') break
+              if (prev.ev.kind === 'commented' && prev.actorKind === 'owner') break
+              if (prev.ev.kind === 'commented' && !candidateById.has(prev.ev.id)) {
+                const txt = asString(prev.data.text)
+                if (txt) {
+                  const first = extractFirstSentence(txt)
+                  const cand: AskCandidate = {
+                    ev: prev.ev,
+                    prompts: [first || txt],
+                    context: txt,
+                    structured: false,
+                    needsYouEventId: p.ev.id,
+                    answerTexts: []
+                  }
+                  candidates.push(cand)
+                  candidateById.set(prev.ev.id, cand)
+                  break
+                }
+              }
+            }
+          }
+        } else if (from === 'needs_you' && to === 'working') {
+          const cause = asString(p.data.cause)
+          resumeTransitions.push({
+            ev: p.ev,
+            isAnswerCause: cause === 'answer' || p.actorKind === 'owner'
+          })
+        }
+      }
+    }
+
+    // Also ensure item.questionEvent (if currently needs_you and pointing to a plain text comment) is captured
+    if (
+      itemMeta?.status === 'needs_you' &&
+      itemMeta.questionEvent !== undefined &&
+      !candidateById.has(itemMeta.questionEvent)
+    ) {
+      const qEv = parsed.find((p) => p.ev.id === itemMeta.questionEvent && p.ev.kind === 'commented')
+      if (qEv) {
+        const txt = asString(qEv.data.text)
+        if (txt) {
+          const cand: AskCandidate = {
+            ev: qEv.ev,
+            prompts: [extractFirstSentence(txt) || txt],
+            context: txt,
+            structured: false,
+            answerTexts: []
+          }
+          candidates.push(cand)
+          candidateById.set(qEv.ev.id, cand)
+        }
+      }
+    }
+
+    if (candidates.length === 0) continue
+    candidates.sort((a, b) => a.ev.id - b.ev.id)
+
+    const consumedOwnerIds = new Set<number>()
+
+    // 2. Pass 1: Exact match via actor.kind === 'owner' && data.answers === 'e<id>' | '<id>'
+    for (const oc of ownerComments) {
+      const refId = parseEventIdRef(oc.data.answers)
+      if (refId === undefined) continue
+      const target = candidateById.get(refId)
+      if (!target) continue
+      consumedOwnerIds.add(oc.ev.id)
+      target.answerTexts.push(oc.text)
+      target.answerEventId = `e${oc.ev.id}`
+      target.answerEventNum = oc.ev.id
+      target.answeredAt =
+        target.answeredAt !== undefined ? Math.max(target.answeredAt, oc.ev.createdAt) : oc.ev.createdAt
+    }
+
+    // 3. Pass 2: Fallback pairing via needs_you -> working transition window (or structured ask followed by owner reply)
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const cand = candidates[idx]
+      if (cand.answerTexts.length > 0) continue
+
+      const isExplicitPending =
+        itemMeta?.status === 'needs_you' &&
+        (itemMeta.questionEvent !== undefined
+          ? cand.ev.id === itemMeta.questionEvent
+          : idx === candidates.length - 1)
+
+      const nextAskId = idx + 1 < candidates.length ? candidates[idx + 1].ev.id : Infinity
+      const nyId =
+        cand.needsYouEventId ??
+        needsYouStatusIds.find((id) => id >= cand.ev.id && id < nextAskId)
+
+      const resume = resumeTransitions.find(
+        (rt) => rt.ev.id > (nyId ?? cand.ev.id) && rt.ev.id < nextAskId
+      )
+
+      const availableOwnerInWindow = ownerComments.filter(
+        (oc) => !consumedOwnerIds.has(oc.ev.id) && oc.ev.id > cand.ev.id && oc.ev.id < nextAskId
+      )
+
+      let matchedOwner: (typeof ownerComments)[number] | undefined
+      if (resume && availableOwnerInWindow.length > 0) {
+        // Prefer owner comment immediately preceding or at the needs_you -> working transition
+        const preferred = availableOwnerInWindow
+          .filter(
+            (oc) =>
+              (nyId === undefined || oc.ev.id > nyId || oc.ev.createdAt >= cand.ev.createdAt) &&
+              (oc.ev.id <= resume.ev.id || Math.abs(oc.ev.createdAt - resume.ev.createdAt) <= 15_000)
+          )
+          .sort((a, b) => {
+            const aBefore = a.ev.id <= resume.ev.id ? 0 : 1
+            const bBefore = b.ev.id <= resume.ev.id ? 0 : 1
+            if (aBefore !== bBefore) return aBefore - bBefore
+            return Math.abs(a.ev.id - resume.ev.id) - Math.abs(b.ev.id - resume.ev.id)
+          })[0]
+        matchedOwner = preferred
+      } else if (cand.structured && !isExplicitPending && availableOwnerInWindow.length > 0) {
+        matchedOwner = availableOwnerInWindow[0]
+      }
+
+      if (matchedOwner) {
+        consumedOwnerIds.add(matchedOwner.ev.id)
+        cand.answerTexts.push(matchedOwner.text)
+        cand.answerEventId = `e${matchedOwner.ev.id}`
+        cand.answerEventNum = matchedOwner.ev.id
+        cand.answeredAt = matchedOwner.ev.createdAt
+      }
+    }
+
+    // 4. Emit answered pairs + active pending pair (only while item.status === 'needs_you')
+    const activePendingId =
+      itemMeta?.status === 'needs_you'
+        ? (itemMeta.questionEvent ?? candidates[candidates.length - 1]?.ev.id)
+        : undefined
+
+    for (const cand of candidates) {
+      if (cand.answerTexts.length > 0 && cand.answeredAt !== undefined) {
+        results.push({
+          itemUid,
+          askEventId: `e${cand.ev.id}`,
+          askEventNum: cand.ev.id,
+          prompts: cand.prompts,
+          context: cand.context,
+          askedAt: cand.ev.createdAt,
+          status: 'answered',
+          answerEventId: cand.answerEventId,
+          answerEventNum: cand.answerEventNum,
+          answerText: cand.answerTexts.join('\n'),
+          answeredAt: cand.answeredAt,
+          responseDurationMs: Math.max(0, cand.answeredAt - cand.ev.createdAt)
+        })
+      } else if (itemMeta?.status === 'needs_you' && cand.ev.id === activePendingId) {
+        results.push({
+          itemUid,
+          askEventId: `e${cand.ev.id}`,
+          askEventNum: cand.ev.id,
+          prompts: cand.prompts,
+          context: cand.context,
+          askedAt: cand.ev.createdAt,
+          status: 'pending'
+        })
+      }
+    }
+  }
+
+  return results
 }
 
 function normalizePath(p: string): string {
@@ -595,6 +975,8 @@ export async function collectLocalBotData(options?: {
     })
     .filter((x): x is RawItemEvent => x !== null)
 
+  const itemQaPairs = extractItemQaPairs(items, itemEvents)
+
   const itemLinks: RawItemLink[] = linksRes.rows
     .map((r) => {
       const itemUid = asString(r.item_uid)
@@ -868,6 +1250,7 @@ export async function collectLocalBotData(options?: {
     bots,
     items,
     itemEvents,
+    itemQaPairs,
     itemLinks,
     waitingAsks,
     dispatches,

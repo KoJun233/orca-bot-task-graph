@@ -246,11 +246,11 @@ function fitActiveView(
 
   const res = computeFitViewport(boxes, rect.width, rect.height, {
     mode: fitMode,
-    padX: activeMode === 'topology' ? 40 : 52,
-    padTop: 48,
-    padBottom: 64,
+    padX: activeMode === 'topology' ? 36 : rect.width < 960 ? 28 : 44,
+    padTop: 44,
+    padBottom: 62,
     maxScale: 1.12,
-    minScale: fitMode === 'fit' ? 0.42 : activeMode === 'topology' ? 0.62 : 0.76
+    minScale: fitMode === 'fit' ? 0.38 : activeMode === 'topology' ? 0.52 : 0.48
   })
 
   scale = res.scale
@@ -459,6 +459,7 @@ function renderLegendBar(): void {
 
   legendBarEl.innerHTML = `
     <span class="legend-item"><span class="status-dot" data-status="working"></span>运行中</span>
+    <span class="legend-item"><span class="legend-qa-swatch"></span>问答拍板${renderHelpDot('问答拍板')}</span>
     <span class="legend-item"><span class="status-dot" data-status="needs_you"></span>当前卡点${renderHelpDot('当前卡点')}</span>
     <span class="legend-item"><span class="status-dot" data-status="done"></span>MR 产出${renderHelpDot('MR 产出')}</span>
     <span class="legend-sep"></span>
@@ -676,6 +677,28 @@ function buildTaskEdgePath(
   from: GraphNode,
   to: GraphNode
 ): { d: string; labelX: number; labelY: number } {
+  // 1. Multi-row spine wrap-around corridor (strictly clears all nodes & branches)
+  if (edge.wrapCorridorY !== undefined && edge.wrapTurnX !== undefined) {
+    const x1 = from.x + from.width
+    const y1 = from.y + from.height / 2
+    const x2 = to.x - 1
+    const y2 = to.y + to.height / 2
+    const turnX = edge.wrapTurnX
+    const corrY = edge.wrapCorridorY
+    const entryX = Math.max(14, to.x - 24)
+    const r = 10
+    const d = [
+      `M ${x1} ${y1}`,
+      `L ${turnX - r} ${y1} Q ${turnX} ${y1}, ${turnX} ${y1 + r}`,
+      `L ${turnX} ${corrY - r} Q ${turnX} ${corrY}, ${turnX - r} ${corrY}`,
+      `L ${entryX + r} ${corrY} Q ${entryX} ${corrY}, ${entryX} ${corrY + r}`,
+      `L ${entryX} ${y2 - r} Q ${entryX} ${y2}, ${entryX + r} ${y2}`,
+      `L ${x2} ${y2}`
+    ].join(' ')
+    return { d, labelX: (entryX + turnX) / 2, labelY: corrY }
+  }
+
+  // 2. Downward wake branch (clean L-shaped trunk below parent)
   if (edge.kind !== 'flow' && to.y >= from.y + from.height - 2) {
     const trunkX = from.x + L2_TRUNK_OFFSET_X
     const y1 = from.y + from.height
@@ -688,13 +711,18 @@ function buildTaskEdgePath(
     return { d, labelX: (armStart + armEnd) / 2, labelY: y2 }
   }
 
+  // 3. Horizontal spine progression (flow or promoted sequential follow_up)
   const x1 = from.x + from.width
   const y1 = from.y + from.height / 2
   const x2 = to.x - 1
   const y2 = to.y + to.height / 2
+  if (Math.abs(y2 - y1) <= 2) {
+    const d = `M ${x1} ${y1} L ${x2} ${y2}`
+    return { d, labelX: (x1 + x2 - 6) / 2, labelY: (y1 + y2) / 2 }
+  }
   const dx = Math.max(24, Math.abs(x2 - x1) * 0.45)
   const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
-  return { d, labelX: (x1 + x2) / 2, labelY: (y1 + y2) / 2 - 12 }
+  return { d, labelX: (x1 + x2 - 6) / 2, labelY: (y1 + y2) / 2 }
 }
 
 function nodeIconSvg(node: GraphNode): string {
@@ -703,6 +731,9 @@ function nodeIconSvg(node: GraphNode): string {
   }
   if (node.kind === 'worker') {
     return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg>`
+  }
+  if (node.kind === 'qa') {
+    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`
   }
   if (node.kind === 'subagent') {
     return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5 15.4 17.5M15.4 6.5 8.6 10.5"/></svg>`
@@ -865,6 +896,53 @@ function renderTaskCanvas(): void {
   // Render Clean Large-Type 2D Node Cards with subtle `?` Term Dots
   nodesLayer.innerHTML = tg.nodes
     .map((node) => {
+      if (node.kind === 'qa') {
+        const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
+        const isPending = qaStatus === 'pending'
+        const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
+        const durText = node.durationMs !== undefined ? formatDuration(node.durationMs) : ''
+        const qPreview = node.qaQuestionPreview ?? node.title
+        const aPreview =
+          node.qaAnswerPreview ?? (isPending ? '等待你的决策回复...' : '已完成拍板')
+
+        const classes = [
+          'g-node',
+          'kind-qa',
+          isPending ? 'is-current' : '',
+          node.id === selectedNodeId ? 'selected' : ''
+        ]
+          .filter(Boolean)
+          .join(' ')
+
+        return `
+          <div class="${classes}"
+               data-node-id="${escapeHtml(node.id)}"
+               data-status="${escapeHtml(node.status)}"
+               data-qa-status="${escapeHtml(qaStatus)}"
+               ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
+               style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
+            <div class="node-head qa-head">
+              <span class="node-kind-row qa-kind-row">${nodeIconSvg(node)}<span>问答拍板</span>${renderHelpDot('问答拍板')}</span>
+              <span class="qa-head-right">
+                ${roundCount > 1 ? `<span class="qa-round-pill">×${roundCount} 轮</span>` : ''}
+                <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${isPending ? '待拍板' : '已拍板'}</span>
+                ${durText ? `<span class="qa-dur">${escapeHtml(durText)}</span>` : ''}
+              </span>
+            </div>
+            <div class="qa-preview-rows">
+              <div class="qa-row qa-row-q">
+                <span class="qa-tag qa-tag-q">问</span>
+                <span class="qa-text">${escapeHtml(qPreview)}</span>
+              </div>
+              <div class="qa-row qa-row-a ${isPending ? 'is-pending' : ''}">
+                <span class="qa-tag qa-tag-a">答</span>
+                <span class="qa-text">${escapeHtml(aPreview)}</span>
+              </div>
+            </div>
+          </div>
+        `
+      }
+
       const showCurrentTag =
         node.isCurrent &&
         (node.status === 'working' || node.status === 'needs_you' || node.status === 'waiting')
@@ -1411,8 +1489,14 @@ function renderInspector(nodeId: string): void {
   const kindLabel = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind)
   const kindTerm = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
   inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(kindLabel)}</span>${renderHelpDot(kindTerm)}`
-  inspStatusEl.textContent = statusLabel(node.status)
-  inspStatusEl.dataset.status = node.status
+  if (node.kind === 'qa') {
+    const isPendingQa = (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
+    inspStatusEl.textContent = isPendingQa ? '待拍板' : '已拍板'
+    inspStatusEl.dataset.status = isPendingQa ? 'needs_you' : 'done'
+  } else {
+    inspStatusEl.textContent = statusLabel(node.status)
+    inspStatusEl.dataset.status = node.status
+  }
 
   const incoming = tg.edges
     .filter((e) => e.to === node.id)
@@ -1452,17 +1536,33 @@ function renderInspector(nodeId: string): void {
     )
   }
 
-  const metaItems: { label: string; val: string; term?: string }[] = [
-    { label: '当前状态', val: statusLabel(node.status) },
-    { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
-  ]
+  const isQaNode = node.kind === 'qa'
+  const qaRounds = node.qaRounds ?? []
+  const isPendingQa = (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
+
+  const metaItems: { label: string; val: string; term?: string }[] = isQaNode
+    ? [
+        { label: '拍板状态', val: isPendingQa ? '待拍板' : '已拍板' },
+        { label: '问答轮次', val: `${Math.max(1, qaRounds.length)} 轮问答` },
+        {
+          label: isPendingQa ? '提问时间' : '最近回复',
+          val: formatClockTime(node.updatedAt ?? node.startedAt)
+        }
+      ]
+    : [
+        { label: '当前状态', val: statusLabel(node.status) },
+        { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
+      ]
   if (node.durationMs !== undefined) {
-    metaItems.push({ label: '执行耗时', val: formatDuration(node.durationMs) })
+    metaItems.push({
+      label: isQaNode ? (isPendingQa ? '等待时长' : '响应耗时') : '执行耗时',
+      val: formatDuration(node.durationMs)
+    })
   }
   if (node.model || node.agent) {
     metaItems.push({ label: '模型 / Agent', val: node.model ?? node.agent ?? '—' })
   }
-  if (node.itemNumber) {
+  if (node.itemNumber && !isQaNode) {
     metaItems.push({ label: '任务单号', val: `#${node.itemNumber}` })
   }
   if (node.dispatchId) {
@@ -1515,7 +1615,100 @@ function renderInspector(nodeId: string): void {
       `
       : ''
 
-  const relSection = (heading: string, rows: { edge: GraphEdge; peer: GraphNode }[]) => {
+  const qaSectionHtml =
+    isQaNode && qaRounds.length > 0
+      ? `
+        <div class="insp-section qa-drawer-section">
+          <h4>决策问答记录（Q&amp;A）${
+            qaRounds.length > 1
+              ? `<span class="qa-heading-badge">${qaRounds.length} 轮问答</span>`
+              : ''
+          }</h4>
+          <div class="qa-rounds-list">
+            ${qaRounds
+              .map((round, idx) => {
+                const roundHeading = qaRounds.length > 1 ? `第 ${idx + 1} 轮` : '决策问答'
+                const timeMeta = [
+                  formatClockTime(round.askedAt),
+                  round.responseDurationMs !== undefined
+                    ? `响应 ${formatDuration(round.responseDurationMs)}`
+                    : ''
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+
+                const promptsHtml =
+                  round.prompts.length > 1
+                    ? `<ol class="qa-prompt-ol">${round.prompts
+                        .map((p) => `<li>${escapeHtml(p)}</li>`)
+                        .join('')}</ol>`
+                    : `<div class="qa-prompt-single">${escapeHtml(round.prompts[0] ?? '等待确认决策')}</div>`
+
+                const trimmedCtx = round.context?.trim() ?? ''
+                const showContext =
+                  trimmedCtx.length > 0 && trimmedCtx !== (round.prompts[0]?.trim() ?? '')
+                const openCtxByDefault = qaRounds.length === 1 || round.status === 'pending'
+                const contextHtml = showContext
+                  ? `
+                    <details class="qa-context-details" ${openCtxByDefault ? 'open' : ''}>
+                      <summary>背景上下文</summary>
+                      <div class="qa-context-body">${escapeHtml(trimmedCtx)}</div>
+                    </details>
+                  `
+                  : ''
+
+                const answerHtml =
+                  round.status === 'answered'
+                    ? `
+                      <div class="qa-bubble qa-bubble-answer">
+                        <div class="qa-bubble-role">
+                          <span class="qa-tag qa-tag-a">答</span>
+                          <span>你的回复</span>
+                          ${
+                            round.answeredAt
+                              ? `<span class="qa-ans-time">${escapeHtml(formatClockTime(round.answeredAt))}</span>`
+                              : ''
+                          }
+                        </div>
+                        <div class="qa-answer-text">${escapeHtml(round.answerText ?? '')}</div>
+                      </div>
+                    `
+                    : `
+                      <div class="qa-bubble qa-bubble-pending">
+                        <span class="status-dot" data-status="needs_you"></span>
+                        <span>等待你的决策回复…</span>
+                      </div>
+                    `
+
+                return `
+                  <div class="qa-round-card" data-qa-status="${escapeHtml(round.status)}">
+                    <div class="qa-round-meta">
+                      <span class="qa-round-idx">${escapeHtml(roundHeading)}</span>
+                      <span class="qa-round-times">${escapeHtml(timeMeta)}</span>
+                    </div>
+                    <div class="qa-bubble qa-bubble-ask">
+                      <div class="qa-bubble-role">
+                        <span class="qa-tag qa-tag-q">问</span>
+                        <span>Bot 提问</span>
+                      </div>
+                      ${promptsHtml}
+                      ${contextHtml}
+                    </div>
+                    ${answerHtml}
+                  </div>
+                `
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : ''
+
+  const relSection = (
+    heading: string,
+    rows: { edge: GraphEdge; peer: GraphNode }[],
+    direction: 'incoming' | 'outgoing'
+  ) => {
     if (rows.length === 0) return ''
     return `
       <div class="insp-section">
@@ -1525,13 +1718,35 @@ function renderInspector(nodeId: string): void {
             .map(({ edge, peer }) => {
               const relTerm = edgeKindToGlossaryTerm(edge.kind)
               const relText = edge.label ?? edgeKindLabel(edge.kind)
+              const peerTitle =
+                peer.kind === 'item' && peer.itemNumber
+                  ? `#${peer.itemNumber} ${peer.title}`
+                  : peer.kind === 'qa'
+                    ? `问答拍板 · ${peer.title}`
+                    : peer.title
+
+              const triggerReply =
+                direction === 'incoming' && peer.kind === 'qa'
+                  ? (node.triggeredByReplySummary ??
+                    (peer.qaStatus === 'answered' ? peer.qaAnswerPreview : undefined))
+                  : undefined
+
+              const peerDotStatus = peer.kind === 'qa' ? 'needs_you' : peer.status
+
               return `
-                <button class="rel-chip" type="button" data-jump-node="${escapeHtml(peer.id)}">
-                  <span class="rel-main">
-                    <span class="status-dot" data-status="${escapeHtml(peer.status)}"></span>
-                    <span class="rel-title">${escapeHtml(peer.kind === 'item' && peer.itemNumber ? `#${peer.itemNumber} ${peer.title}` : peer.title)}</span>
+                <button class="rel-chip ${triggerReply ? 'has-qa-reply' : ''}" type="button" data-jump-node="${escapeHtml(peer.id)}">
+                  <span class="rel-chip-row">
+                    <span class="rel-main">
+                      <span class="status-dot" data-status="${escapeHtml(peerDotStatus)}"></span>
+                      <span class="rel-title">${escapeHtml(peerTitle)}</span>
+                    </span>
+                    <span class="rel-edge-tag">${escapeHtml(relText)}${renderHelpDot(relTerm)}</span>
                   </span>
-                  <span class="rel-edge-tag">${escapeHtml(relText)}${renderHelpDot(relTerm)}</span>
+                  ${
+                    triggerReply
+                      ? `<span class="rel-qa-reply"><span class="rel-qa-reply-label">触发回复：</span>${escapeHtml(triggerReply)}</span>`
+                      : ''
+                  }
                 </button>
               `
             })
@@ -1601,15 +1816,17 @@ function renderInspector(nodeId: string): void {
         : ''
     }
 
+    ${qaSectionHtml}
+
     ${
-      node.summary
+      !isQaNode && node.summary
         ? `<div class="insp-section"><h4>进展摘要 / 上下文</h4><div class="insp-box">${escapeHtml(node.summary)}</div></div>`
         : ''
     }
 
     ${crossLinksHtml}
-    ${relSection('唤醒来源 / 上游节点', incoming)}
-    ${relSection('唤醒的子节点 / 下游流转', outgoing)}
+    ${relSection('唤醒来源 / 上游节点', incoming, 'incoming')}
+    ${relSection('唤醒的子节点 / 下游流转', outgoing, 'outgoing')}
     ${timelineHtml}
   `
 }

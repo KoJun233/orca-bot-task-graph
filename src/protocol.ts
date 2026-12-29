@@ -14,7 +14,7 @@ export type NodeStatus =
   | 'canceled'
   | 'idle'
 
-export type GraphNodeKind = 'bot' | 'item' | 'milestone' | 'worker' | 'subagent' | 'cross_bot'
+export type GraphNodeKind = 'bot' | 'item' | 'milestone' | 'worker' | 'subagent' | 'cross_bot' | 'qa'
 
 export type MilestoneKind =
   | 'created'
@@ -66,6 +66,18 @@ export interface CrossBotLinkRef {
   at: number
 }
 
+export interface QaRound {
+  askEventId: string
+  prompts: string[]
+  context?: string
+  askedAt: number
+  status: 'answered' | 'pending'
+  answerEventId?: string
+  answerText?: string
+  answeredAt?: number
+  responseDurationMs?: number
+}
+
 export interface GraphNode {
   id: string
   kind: GraphNodeKind
@@ -101,6 +113,12 @@ export interface GraphNode {
   targetTaskId?: string
   targetTaskNumber?: number
   crossLinks?: CrossBotLinkRef[]
+  qaStatus?: 'answered' | 'pending'
+  qaRounds?: QaRound[]
+  qaQuestionPreview?: string
+  qaAnswerPreview?: string
+  triggeredByQaNodeId?: string
+  triggeredByReplySummary?: string
   layer: number
   x: number
   y: number
@@ -117,6 +135,8 @@ export interface GraphEdge {
   subject?: string
   at?: number
   isCrossBot?: boolean
+  wrapTurnX?: number
+  wrapCorridorY?: number
 }
 
 export type LifecycleStageState = 'done' | 'current' | 'blocked' | 'pending'
@@ -188,6 +208,7 @@ export interface BotTaskBrief {
   stepCount: number
   dispatchCount: number
   subagentCount: number
+  qaCount?: number
   crossBotCount: number
   crossBotKinds: CrossBotRelationKind[]
   hasMrLink: boolean

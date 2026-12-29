@@ -14,6 +14,7 @@ export interface GlossaryEntry {
 
 export const REQUIRED_GLOSSARY_TERMS = [
   'Worker',
+  '问答拍板',
   '派发',
   '回传同步',
   '追派',
@@ -32,6 +33,12 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     tone: 'subworker',
     description: '由 Bot 派发出去、在独立工作区实际执行调研、编码或审查任务的后台执行体。'
   },
+  问答拍板: {
+    term: '问答拍板',
+    category: 'node',
+    tone: 'needs_you',
+    description: 'Bot 提出需要你拍板决策的问题（Needs you）以及你的回复结论；回复后 Bot 常会据此向原 Worker 发起「追派」继续下一阶段。'
+  },
   派发: {
     term: '派发',
     category: 'edge',
@@ -48,7 +55,7 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     term: '追派',
     category: 'edge',
     tone: 'followup',
-    description: '在同一个已完成 Worker 上继续追加新一轮指令或评审反馈，复用原上下文而非重开全新 Worker。'
+    description: '复用同一个已完成 Worker 继续下一轮执行（常在你拍板回复后启动下一阶段，或 Bot 审完 diff 打回/推进下一步）。'
   },
   返工: {
     term: '返工',
@@ -153,6 +160,7 @@ const ALIAS_MAP: Record<string, string> = {
   '跨 Bot 回传同步': '回传同步',
   '跨 Bot 问询': '问询',
   关联产出: 'MR 产出',
+  已拍板: '问答拍板',
   历史拍板: '待拍板',
   历史等待: '等待中',
   推进中: '执行',
@@ -219,6 +227,7 @@ export function nodeToGlossaryTerm(
   if (kind === 'bot') return 'Bot'
   if (kind === 'item') return '任务'
   if (kind === 'worker') return 'Worker'
+  if (kind === 'qa') return '问答拍板'
   if (kind === 'subagent') return 'Subagent'
   if (kind === 'cross_bot') {
     return crossRelationToGlossaryTerm(crossKind ?? 'question')

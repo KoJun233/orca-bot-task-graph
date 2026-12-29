@@ -1,5 +1,6 @@
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, test } from 'orca/testing'
-import { collectLocalBotData, parseTimestampMs } from '../collector.ts'
+import { collectLocalBotData, extractItemQaPairs, parseTimestampMs } from '../collector.ts'
 import { createRichFixtureEnv, type TestFixtureEnv } from './fixtures.ts'
 
 let env: TestFixtureEnv | undefined
@@ -78,4 +79,209 @@ test('parseTimestampMs normalizes epoch seconds, epoch ms, SQLite UTC datetime a
   assert.equal(parseTimestampMs('2026-12-25T07:25:28.000Z'), expected)
   assert.equal(parseTimestampMs(''), undefined)
   assert.equal(parseTimestampMs(null), undefined)
+})
+
+test('extractItemQaPairs pairs structured data.ask + exact data.answers, fallback window, and pending needs_you cleanly', async () => {
+  env = createRichFixtureEnv()
+  const base = env.nowMs - 60 * 60_000
+
+  {
+    const db = new DatabaseSync(env.paths.botItemsDb)
+    const insEv = db.prepare(
+      `INSERT INTO item_events (id, item_uid, kind, actor, data, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+    )
+
+    // 1. Exact pairing: data.ask (multiple questions + context) matched by actor=owner & data.answers='e501'
+    insEv.run(
+      501,
+      'item-101',
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '请拍板缓存淘汰策略与重试退避上限',
+        ask: {
+          context: '阶段一调研已完成，发现两处需要决策的配置策略。',
+          questions: [
+            { prompt: '缓存淘汰优先采用 LRU 还是 LFU？', options: ['LRU（推荐）', 'LFU'] },
+            { prompt: '上游超时重试上限设为 2 次还是 3 次？', options: ['2 次', '3 次'] }
+          ]
+        }
+      }),
+      base
+    )
+    insEv.run(
+      502,
+      'item-101',
+      'status',
+      '{"kind":"bot","botId":"bot-api"}',
+      '{"from":"working","to":"needs_you"}',
+      base
+    )
+    insEv.run(
+      503,
+      'item-101',
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '采用 LRU + 重试上限 2 次，直接推进阶段二实现。', answers: 'e501' }),
+      base + 185_000
+    )
+    insEv.run(
+      504,
+      'item-101',
+      'status',
+      '{"kind":"owner"}',
+      '{"from":"needs_you","to":"working","cause":"answer"}',
+      base + 185_000
+    )
+
+    // 2. Fallback pairing: no data.answers field (plain owner comment right before needs_you -> working cause: answer)
+    insEv.run(
+      510,
+      'item-101',
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '是否需要同步补充压测基准脚本？',
+        asks: [{ prompt: '是否同步补充压测基准脚本？' }]
+      }),
+      base + 600_000
+    )
+    insEv.run(
+      511,
+      'item-101',
+      'status',
+      '{"kind":"bot","botId":"bot-api"}',
+      '{"from":"working","to":"needs_you"}',
+      base + 600_000
+    )
+    insEv.run(
+      512,
+      'item-101',
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '先只补核心单测，压测另起任务单。', plain: true }),
+      base + 720_000
+    )
+    insEv.run(
+      513,
+      'item-101',
+      'status',
+      '{"kind":"owner"}',
+      '{"from":"needs_you","to":"working","cause":"answer"}',
+      base + 720_000
+    )
+
+    // 3. Exact numeric string answers ('520') + missing prompts falling back to text first sentence
+    insEv.run(
+      520,
+      'item-104',
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '确认清理策略仅清理超过 24 小时的临时目录？\n补充说明：避免误删正在运行的并行测试目录。',
+        ask: { context: '临时目录清理范围确认' }
+      }),
+      base - 400_000
+    )
+    insEv.run(
+      521,
+      'item-104',
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '确认，保留 24h 保护窗口。', answers: '520' }),
+      base - 340_000
+    )
+
+    // 4. Stale unanswered ask on a done item (item-104) MUST NOT produce a false pending pair
+    insEv.run(
+      525,
+      'item-104',
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '历史未在评论区回复的问题',
+        ask: { questions: [{ prompt: '是否顺带清理旧日志？' }] }
+      }),
+      base - 200_000
+    )
+
+    db.close()
+  }
+
+  const viaNative = await collectLocalBotData({
+    paths: env.paths,
+    sqliteOptions: { forceCliFallback: false }
+  })
+  const viaCli = await collectLocalBotData({
+    paths: env.paths,
+    sqliteOptions: { forceCliFallback: true }
+  })
+
+  for (const data of [viaNative, viaCli]) {
+    const qa101 = data.itemQaPairs.filter((q) => q.itemUid === 'item-101')
+    assert.equal(qa101.length, 2)
+
+    assert.equal(qa101[0].askEventId, 'e501')
+    assert.equal(qa101[0].status, 'answered')
+    assert.deepEqual(qa101[0].prompts, [
+      '缓存淘汰优先采用 LRU 还是 LFU？',
+      '上游超时重试上限设为 2 次还是 3 次？'
+    ])
+    assert.equal(qa101[0].context, '阶段一调研已完成，发现两处需要决策的配置策略。')
+    assert.equal(qa101[0].answerEventId, 'e503')
+    assert.equal(qa101[0].answerText, '采用 LRU + 重试上限 2 次，直接推进阶段二实现。')
+    assert.equal(qa101[0].responseDurationMs, 185_000)
+
+    assert.equal(qa101[1].askEventId, 'e510')
+    assert.equal(qa101[1].status, 'answered')
+    assert.deepEqual(qa101[1].prompts, ['是否同步补充压测基准脚本？'])
+    assert.equal(qa101[1].answerEventId, 'e512')
+    assert.equal(qa101[1].answerText, '先只补核心单测，压测另起任务单。')
+    assert.equal(qa101[1].responseDurationMs, 120_000)
+
+    // Item 104: numeric-only answers='520' matched, text first sentence extracted, stale unanswered ask ignored
+    const qa104 = data.itemQaPairs.filter((q) => q.itemUid === 'item-104')
+    assert.equal(qa104.length, 1)
+    assert.equal(qa104[0].askEventId, 'e520')
+    assert.equal(qa104[0].prompts[0], '确认清理策略仅清理超过 24 小时的临时目录？')
+    assert.equal(qa104[0].answerText, '确认，保留 24h 保护窗口。')
+    assert.equal(qa104[0].responseDurationMs, 60_000)
+
+    // Item 102 (currently needs_you with plain text bot comment): extracted as pending Q&A
+    const qa102 = data.itemQaPairs.filter((q) => q.itemUid === 'item-102')
+    assert.equal(qa102.length, 1)
+    assert.equal(qa102[0].status, 'pending')
+    assert.ok(qa102[0].prompts[0].includes('4 个新增配置字段'))
+    assert.equal(qa102[0].answerText, undefined)
+  }
+
+  // Direct unit check: explicit questionEvent prevents false fallback matching on active pending question
+  const direct = extractItemQaPairs(
+    [{ uid: 'item-p', status: 'needs_you', questionEvent: 20 }],
+    [
+      {
+        id: 20,
+        itemUid: 'item-p',
+        kind: 'commented',
+        actor: '{"kind":"bot"}',
+        data: JSON.stringify({
+          text: '请确认发布窗口',
+          ask: { context: '等待发布窗口确认', questions: [{ prompt: '今晚还是明早灰度发布？' }] }
+        }),
+        createdAt: 1000
+      },
+      {
+        id: 21,
+        itemUid: 'item-p',
+        kind: 'status',
+        actor: '{"kind":"bot"}',
+        data: '{"from":"working","to":"needs_you"}',
+        createdAt: 1000
+      }
+    ]
+  )
+  assert.equal(direct.length, 1)
+  assert.equal(direct[0].status, 'pending')
+  assert.equal(direct[0].askEventId, 'e20')
+  assert.equal(direct[0].prompts[0], '今晚还是明早灰度发布？')
 })

@@ -39,11 +39,16 @@ export function pickDefaultTaskId(
 
 export const L2_NODE_WIDTH = 248
 export const L2_NODE_HEIGHT = 100
+export const L2_QA_NODE_WIDTH = 264
+export const L2_QA_NODE_HEIGHT = 104
 export const L2_TRUNK_OFFSET_X = 24
 
 const PAD_X = 48
 const PAD_Y = 44
-const SPINE_COL_GAP = 58
+const SPINE_COL_GAP = 54
+const MAX_SPINE_COLS = 5
+const WRAP_CORRIDOR_ABOVE = 26
+const WRAP_CORRIDOR_BELOW = 28
 const BASE_BRANCH_INDENT = 126
 const BRANCH_GAP_Y = 22
 const FIRST_BRANCH_GAP_Y = 26
@@ -191,30 +196,94 @@ function branchIndentForEdge(edge: GraphEdge | undefined): number {
   return Math.max(BASE_BRANCH_INDENT, L2_TRUNK_OFFSET_X + pillW + 44)
 }
 
+function horizontalSpineGapForEdge(edge: GraphEdge | undefined): number {
+  if (!edge?.label) return SPINE_COL_GAP
+  const pillW = estimateEdgePillWidth(edge.label, true)
+  // Pill centered on horizontal line + clean breathing margins + arrowhead
+  return Math.max(SPINE_COL_GAP, pillW + 28)
+}
+
+/**
+ * Splits a long horizontal spine (> MAX_SPINE_COLS) into balanced rows,
+ * preferring to break on unlabeled `flow` edges so `问答拍板 —追派→ 下游 Worker` pairs
+ * stay unbroken on the same row whenever possible.
+ */
+function splitSpineIntoRows(
+  spine: readonly GraphNode[],
+  spineEdges: readonly GraphEdge[]
+): GraphNode[][] {
+  if (spine.length <= MAX_SPINE_COLS) {
+    return [spine.slice()]
+  }
+  const rowCount = Math.ceil(spine.length / MAX_SPINE_COLS)
+  const rows: GraphNode[][] = []
+  let start = 0
+
+  for (let r = 0; r < rowCount - 1; r += 1) {
+    const remainingNodes = spine.length - start
+    const remainingRows = rowCount - r
+    const maxNextRowsCapacity = (remainingRows - 1) * MAX_SPINE_COLS
+    let end = start + Math.ceil(remainingNodes / remainingRows)
+
+    // Avoid splitting right on a `follow_up` (追派) edge if an adjacent `flow` break is valid
+    const breakEdge = spineEdges[end - 1]
+    if (breakEdge?.kind === 'follow_up') {
+      const canExpandRight =
+        end + 1 - start <= MAX_SPINE_COLS &&
+        spine.length - (end + 1) >= remainingRows - 1 &&
+        spineEdges[end]?.kind === 'flow'
+      const canPullLeft =
+        end - 1 - start >= 2 &&
+        spine.length - (end - 1) <= maxNextRowsCapacity &&
+        spineEdges[end - 2]?.kind === 'flow'
+
+      if (canExpandRight) {
+        end += 1
+      } else if (canPullLeft) {
+        end -= 1
+      }
+    }
+
+    rows.push(spine.slice(start, end))
+    start = end
+  }
+
+  if (start < spine.length) {
+    rows.push(spine.slice(start))
+  }
+  return rows
+}
+
 /**
  * Deterministic Single-Task 2D DAG layout.
  *
  * Visual guarantees:
- * 1. Row 0 is the clean left-to-right real-work spine (Task Root -> Workers -> MR -> Active Blocker).
- * 2. Every wake child (follow_up / retry / sub_worker / subagent / cross_bot) branches strictly
- *    BELOW its parent node, indented to the right with a clean horizontal arm for its edge pill.
+ * 1. Main execution trunk flows cleanly left-to-right (Task Root -> Workers / QA -> single sequential
+ *    follow_up chains -> MR -> Active Blocker), wrapping into balanced rows when > 5 columns.
+ * 2. True parallel / secondary branches (Subagent, 子 Worker, 返工, 跨 Bot 协作, or multi-branch
+ *    follow_up forks) branch strictly BELOW their parent node, indented right for their edge pill.
  * 3. Zero AABB overlap across all nodes.
- * 4. Right-to-left spine branch placement guarantees zero vertical trunk crossing through any
- *    sibling or earlier spine node's wake subtree, and zero wrap-around edge lines.
+ * 4. Right-to-left branch placement inside each row band guarantees zero vertical trunk crossing
+ *    and zero wrap-corridor collisions.
  */
 export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLayoutBounds {
   if (nodes.length === 0) {
     return { width: 640, height: 360 }
   }
 
+  for (const edge of edges) {
+    delete edge.wrapTurnX
+    delete edge.wrapCorridorY
+  }
+
   const nodeMap = new Map<string, GraphNode>(nodes.map((n) => [n.id, n]))
-  const flowChildren = new Map<string, string[]>()
+  const flowChildren = new Map<string, { to: string; edge: GraphEdge }[]>()
   const wakeChildren = new Map<string, { to: string; edge: GraphEdge }[]>()
 
   for (const edge of edges) {
     if (edge.kind === 'flow') {
       const arr = flowChildren.get(edge.from) ?? []
-      arr.push(edge.to)
+      arr.push({ to: edge.to, edge })
       flowChildren.set(edge.from, arr)
     } else if (WAKE_EDGE_KINDS.has(edge.kind)) {
       const arr = wakeChildren.get(edge.from) ?? []
@@ -223,32 +292,51 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
     }
   }
 
-  // Trace horizontal spine starting from the task root ('item') or first node
+  // Trace horizontal main spine starting from the task root ('item') or first node.
+  // Promotes a single sequential `follow_up` continuation horizontally along the main trunk!
   const rootNode = nodes.find((n) => n.kind === 'item') ?? nodes[0]
   const placed = new Set<string>()
   const spine: GraphNode[] = []
+  const spineEdges: GraphEdge[] = []
 
   let curr: GraphNode | undefined = rootNode
   while (curr && !placed.has(curr.id)) {
     placed.add(curr.id)
     spine.push(curr)
-    const nextIds: string[] = (flowChildren.get(curr.id) ?? []).filter((id) => !placed.has(id))
-    curr = nextIds.length > 0 ? nodeMap.get(nextIds[0]) : undefined
+
+    const nextFlow = (flowChildren.get(curr.id) ?? []).filter((c) => !placed.has(c.to))
+    if (nextFlow.length > 0) {
+      const pick = nextFlow[0]
+      const nextNode = nodeMap.get(pick.to)
+      if (nextNode) {
+        spineEdges.push(pick.edge)
+        curr = nextNode
+        continue
+      }
+    }
+
+    // No outgoing `flow` edge: promote single sequential `follow_up` continuation along the spine
+    const unplacedFollowUps = (wakeChildren.get(curr.id) ?? []).filter(
+      (c) => c.edge.kind === 'follow_up' && !placed.has(c.to)
+    )
+    if (unplacedFollowUps.length === 1) {
+      const pick = unplacedFollowUps[0]
+      const nextNode = nodeMap.get(pick.to)
+      if (nextNode) {
+        spineEdges.push(pick.edge)
+        curr = nextNode
+        continue
+      }
+    }
+
+    curr = undefined
   }
 
-  // Place spine nodes horizontally along Row 0
-  const spineMaxHeight = Math.max(...spine.map((n) => n.height))
-  let spineX = PAD_X
-  let maxX = PAD_X + 300
-  for (const sNode of spine) {
-    sNode.x = spineX
-    sNode.y = PAD_Y + Math.round((spineMaxHeight - sNode.height) / 2)
-    spineX += sNode.width + SPINE_COL_GAP
-    maxX = Math.max(maxX, sNode.x + sNode.width)
+  const spineEdgeByPair = new Map<string, GraphEdge>()
+  for (let i = 0; i < spineEdges.length; i += 1) {
+    const e = spineEdges[i]
+    spineEdgeByPair.set(`${e.from}->${e.to}`, e)
   }
-
-  const spineBottom = PAD_Y + spineMaxHeight
-  let maxY = spineBottom
 
   // Recursive subtree layout strictly below parent (nested children drop below & indent right)
   const layoutWakeSubtree = (
@@ -268,7 +356,10 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
     let maxRight = node.x + node.width
     let maxBottom = node.y + node.height
 
-    const children = (wakeChildren.get(nodeId) ?? []).filter((c) => !placed.has(c.to))
+    const children = [
+      ...(flowChildren.get(nodeId) ?? []),
+      ...(wakeChildren.get(nodeId) ?? [])
+    ].filter((c) => !placed.has(c.to))
     let childY = node.y + node.height + BRANCH_GAP_Y
     for (const child of children) {
       const childX = node.x + branchIndentForEdge(child.edge)
@@ -282,66 +373,115 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
     return { ids, maxRight, maxBottom }
   }
 
-  // Place wake subtrees for spine nodes from RIGHT TO LEFT!
-  // Zero vertical trunk crossing and zero overlaps guaranteed.
-  interface PlacedSpineBranch {
-    trunkX: number
-    minX: number
-    maxRight: number
-    top: number
-    bottom: number
-  }
-  const placedBranches: PlacedSpineBranch[] = []
+  const spineRows = splitSpineIntoRows(spine, spineEdges)
+  let rowTopY = PAD_Y
+  let maxX = PAD_X + 300
+  let maxY = PAD_Y + L2_NODE_HEIGHT
 
-  for (let i = spine.length - 1; i >= 0; i -= 1) {
-    const sNode = spine[i]
-    const wakes = (wakeChildren.get(sNode.id) ?? []).filter((c) => !placed.has(c.to))
-    if (wakes.length === 0) continue
+  for (let rowIdx = 0; rowIdx < spineRows.length; rowIdx += 1) {
+    const rowNodes = spineRows[rowIdx]
+    const rowMaxHeight = Math.max(...rowNodes.map((n) => n.height))
+    let spineX = PAD_X
+    let rowMaxRight = PAD_X
 
-    const baseTop = spineBottom + FIRST_BRANCH_GAP_Y
-    const groupIds: string[] = []
-    let cursorY = baseTop
-    let groupMinX = Infinity
-    let groupMaxRight = sNode.x + L2_TRUNK_OFFSET_X
-    let groupBottom = baseTop
-
-    for (const wake of wakes) {
-      const childX = sNode.x + branchIndentForEdge(wake.edge)
-      const box = layoutWakeSubtree(wake.to, childX, cursorY)
-      groupIds.push(...box.ids)
-      groupMinX = Math.min(groupMinX, childX)
-      groupMaxRight = Math.max(groupMaxRight, box.maxRight)
-      groupBottom = Math.max(groupBottom, box.maxBottom)
-      cursorY = box.maxBottom + BRANCH_GAP_Y
-    }
-
-    let requiredTop = baseTop
-    for (const rightBranch of placedBranches) {
-      const rightLeftBound = Math.min(rightBranch.trunkX, rightBranch.minX)
-      if (groupMaxRight + SUBTREE_CLEARANCE_X > rightLeftBound) {
-        requiredTop = Math.max(requiredTop, rightBranch.bottom + BRANCH_GAP_Y)
+    for (let colIdx = 0; colIdx < rowNodes.length; colIdx += 1) {
+      const sNode = rowNodes[colIdx]
+      if (colIdx > 0) {
+        const prevNode = rowNodes[colIdx - 1]
+        const edge = spineEdgeByPair.get(`${prevNode.id}->${sNode.id}`)
+        spineX += horizontalSpineGapForEdge(edge)
       }
+      sNode.x = spineX
+      sNode.y = rowTopY + Math.round((rowMaxHeight - sNode.height) / 2)
+      spineX += sNode.width
+      rowMaxRight = Math.max(rowMaxRight, sNode.x + sNode.width)
     }
 
-    const deltaY = requiredTop - baseTop
-    if (deltaY > 0) {
-      for (const id of groupIds) {
-        const n = nodeMap.get(id)
-        if (n) n.y += deltaY
+    const rowSpineBottom = rowTopY + rowMaxHeight
+    let rowBandBottom = rowSpineBottom
+
+    // Place downward wake subtrees for this spine row from RIGHT TO LEFT!
+    interface PlacedSpineBranch {
+      trunkX: number
+      minX: number
+      maxRight: number
+      top: number
+      bottom: number
+    }
+    const placedBranches: PlacedSpineBranch[] = []
+
+    for (let i = rowNodes.length - 1; i >= 0; i -= 1) {
+      const sNode = rowNodes[i]
+      const wakes = [
+        ...(flowChildren.get(sNode.id) ?? []),
+        ...(wakeChildren.get(sNode.id) ?? [])
+      ].filter((c) => !placed.has(c.to))
+      if (wakes.length === 0) continue
+
+      const baseTop = rowSpineBottom + FIRST_BRANCH_GAP_Y
+      const groupIds: string[] = []
+      let cursorY = baseTop
+      let groupMinX = Infinity
+      let groupMaxRight = sNode.x + L2_TRUNK_OFFSET_X
+      let groupBottom = baseTop
+
+      for (const wake of wakes) {
+        const childX = sNode.x + branchIndentForEdge(wake.edge)
+        const box = layoutWakeSubtree(wake.to, childX, cursorY)
+        groupIds.push(...box.ids)
+        groupMinX = Math.min(groupMinX, childX)
+        groupMaxRight = Math.max(groupMaxRight, box.maxRight)
+        groupBottom = Math.max(groupBottom, box.maxBottom)
+        cursorY = box.maxBottom + BRANCH_GAP_Y
       }
-      groupBottom += deltaY
+
+      let requiredTop = baseTop
+      for (const rightBranch of placedBranches) {
+        const rightLeftBound = Math.min(rightBranch.trunkX, rightBranch.minX)
+        if (groupMaxRight + SUBTREE_CLEARANCE_X > rightLeftBound) {
+          requiredTop = Math.max(requiredTop, rightBranch.bottom + BRANCH_GAP_Y)
+        }
+      }
+
+      const deltaY = requiredTop - baseTop
+      if (deltaY > 0) {
+        for (const id of groupIds) {
+          const n = nodeMap.get(id)
+          if (n) n.y += deltaY
+        }
+        groupBottom += deltaY
+      }
+
+      placedBranches.push({
+        trunkX: sNode.x + L2_TRUNK_OFFSET_X,
+        minX: groupMinX,
+        maxRight: groupMaxRight,
+        top: requiredTop,
+        bottom: groupBottom
+      })
+
+      rowMaxRight = Math.max(rowMaxRight, groupMaxRight)
+      rowBandBottom = Math.max(rowBandBottom, groupBottom)
     }
 
-    placedBranches.push({
-      trunkX: sNode.x + L2_TRUNK_OFFSET_X,
-      minX: groupMinX,
-      maxRight: groupMaxRight,
-      top: requiredTop,
-      bottom: groupBottom
-    })
+    maxX = Math.max(maxX, rowMaxRight)
+    maxY = Math.max(maxY, rowBandBottom)
 
-    maxX = Math.max(maxX, groupMaxRight)
-    maxY = Math.max(maxY, groupBottom)
+    // Reserve clean return corridor between wrapped spine rows (zero node/branch crossing)
+    if (rowIdx + 1 < spineRows.length) {
+      const lastInRow = rowNodes[rowNodes.length - 1]
+      const firstInNextRow = spineRows[rowIdx + 1][0]
+      const wrapEdge = spineEdgeByPair.get(`${lastInRow.id}->${firstInNextRow.id}`)
+      const corridorY = rowBandBottom + WRAP_CORRIDOR_ABOVE
+      const turnX = Math.max(lastInRow.x + lastInRow.width + 22, rowMaxRight + 18)
+      if (wrapEdge) {
+        wrapEdge.wrapTurnX = turnX
+        wrapEdge.wrapCorridorY = corridorY
+      }
+      maxX = Math.max(maxX, turnX + 12)
+      rowTopY = corridorY + WRAP_CORRIDOR_BELOW
+      maxY = Math.max(maxY, rowTopY)
+    }
   }
 
   // Safety net: place any disconnected nodes cleanly below everything else

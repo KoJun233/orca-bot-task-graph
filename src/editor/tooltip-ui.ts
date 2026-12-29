@@ -116,7 +116,7 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     const vw = win.innerWidth || 1280
     const vh = win.innerHeight || 800
     const margin = 12
-    const gap = 10
+    const gap = 14
 
     let left = rect.left + rect.width / 2 - tipW / 2
     left = Math.max(margin, Math.min(vw - tipW - margin, left))

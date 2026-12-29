@@ -631,12 +631,15 @@ test('Global 2D topology edge pills 「派发 ?」「回传同步 ?」「问询 
 test('All `?` dots on node cards, lifecycle strip, legend bar, and inspector chips trigger tooltips without activating parent cards/buttons', () => {
   const sb = setupTooltipSandbox()
   try {
-    // 1. Node card with Worker ? / MR 产出 ? / Subagent ? / 当前卡点 ?
+    // 1. Node card with Worker ? / 问答拍板 ? / MR 产出 ? / Subagent ? / 当前卡点 ?
     parseHtmlInto(
       sb.nodesLayer,
       `
       <div class="g-node" data-node-id="worker:w1">
         <span class="node-kind-row"><span>Worker</span>${renderHelpDot('Worker')}</span>
+      </div>
+      <div class="g-node kind-qa" data-node-id="qa:item-101:e501" data-qa-status="answered">
+        <span class="node-kind-row qa-kind-row"><span>问答拍板</span>${renderHelpDot('问答拍板')}</span>
       </div>
       <div class="g-node" data-node-id="ms:link">
         <span class="node-kind-row"><span>MR 产出</span>${renderHelpDot('MR 产出')}</span>
@@ -654,8 +657,11 @@ test('All `?` dots on node cards, lifecycle strip, legend bar, and inspector chi
       sb.lifecycleStrip,
       `<span class="lc-pill" data-state="blocked" data-term="待拍板">● 待拍板${renderHelpDot('待拍板')}</span>`
     )
-    // 3. Legend bar item
-    parseHtmlInto(sb.legendBar, `<span class="legend-item">追派${renderHelpDot('追派')}</span>`)
+    // 3. Legend bar items (including 问答拍板 ? and 追派 ?)
+    parseHtmlInto(
+      sb.legendBar,
+      `<span class="legend-item">问答拍板${renderHelpDot('问答拍板')}</span><span class="legend-item">追派${renderHelpDot('追派')}</span>`
+    )
     // 4. Inspector nested `.rel-chip` button containing a `?`
     parseHtmlInto(
       sb.inspector,
@@ -679,8 +685,8 @@ test('All `?` dots on node cards, lifecycle strip, legend bar, and inspector chi
       inspectorChipClicks += 1
     })
 
-    // Test every node card `?` dot
-    for (const term of ['Worker', 'MR 产出', 'Subagent', '当前卡点'] as const) {
+    // Test every node card `?` dot (including 问答拍板 ?)
+    for (const term of ['Worker', '问答拍板', 'MR 产出', 'Subagent', '当前卡点'] as const) {
       const dot = sb.nodesLayer.querySelector(`.help-dot[data-term="${term}"]`)
       assert.ok(dot, `Missing node card ? for ${term}`)
       dot.dispatchEvent(new MiniEvent('mouseover'))
@@ -701,7 +707,17 @@ test('All `?` dots on node cards, lifecycle strip, legend bar, and inspector chi
     assert.equal(sb.tooltipTitleEl.textContent, '待拍板')
     assert.equal(sb.tooltipBodyEl.textContent, GLOSSARY['待拍板'].description)
 
-    // Test legend bar `?`
+    // Test legend bar `?` (both 问答拍板 ? and 追派 ?)
+    const legQaDot = sb.legendBar.querySelector('.help-dot[data-term="问答拍板"]')
+    assert.ok(legQaDot, 'Missing legend bar ? for 问答拍板')
+    legQaDot.dispatchEvent(new MiniEvent('pointerover'))
+    assert.equal(sb.tooltipEl.classList.contains('visible'), true)
+    assert.equal(sb.tooltipTitleEl.textContent, '问答拍板')
+    assert.equal(sb.tooltipBodyEl.textContent, GLOSSARY['问答拍板'].description)
+    legQaDot.dispatchEvent(new MiniEvent('click'))
+    assert.equal(sb.controller.isPinned(), true)
+    legQaDot.dispatchEvent(new MiniEvent('click'))
+
     const legDot = sb.legendBar.querySelector('.help-dot[data-term="追派"]')
     assert.ok(legDot)
     legDot.dispatchEvent(new MiniEvent('mouseover'))
