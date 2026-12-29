@@ -30,14 +30,26 @@ test('decodeBotGraphDoc handles live marker, task/topology views, legacy overvie
   assert.equal(legacyOverview.view, 'topology')
 
   const noneWrap = decodeBotGraphDoc(
-    '{"kind":"bot-task-graph","version":1,"wrapMode":"none","expandedTaskIds":["item:1","item:2"],"collapsedBotIds":["bot-idle"],"showCrossBotLines":false,"searchQuery":"网关","fitMode":"all"}'
+    '{"kind":"bot-task-graph","version":1,"range":"30d","wrapMode":"none","expandedTaskIds":["item:1","item:2"],"collapsedBotIds":["bot-idle"],"showCrossBotLines":false,"showFilterPopover":true,"filterStatuses":["working","done","invalid"],"filterBotIds":["bot-api"],"filterFeatures":["has_mr","has_qa","bogus"],"hideIdleBots":true,"searchQuery":"网关","fitMode":"all"}'
   )
+  assert.equal(noneWrap.range, '30d')
   assert.equal(noneWrap.wrapMode, 'none')
   assert.deepEqual(noneWrap.expandedTaskIds, ['item:1', 'item:2'])
   assert.deepEqual(noneWrap.collapsedBotIds, ['bot-idle'])
   assert.equal(noneWrap.showCrossBotLines, false)
+  assert.equal(noneWrap.showFilterPopover, true)
+  assert.deepEqual(noneWrap.filterStatuses, ['working', 'done'])
+  assert.deepEqual(noneWrap.filterBotIds, ['bot-api'])
+  assert.deepEqual(noneWrap.filterFeatures, ['has_mr', 'has_qa'])
+  assert.equal(noneWrap.hideIdleBots, true)
   assert.equal(noneWrap.searchQuery, '网关')
   assert.equal(noneWrap.fitMode, 'all')
+
+  const todayRange = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"range":"today"}')
+  assert.equal(todayRange.range, 'today')
+
+  const badRange = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"range":"999d"}')
+  assert.equal(badRange.range, undefined)
 
   const invalid = decodeBotGraphDoc('{not-json')
   assert.equal(invalid.mode, 'live')

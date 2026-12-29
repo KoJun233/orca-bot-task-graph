@@ -1,22 +1,23 @@
 import type {
   BotGraphDocument,
+  FilterFeatureKey,
+  FilterStatusKey,
   FocusIntent,
   GraphEdge,
+  GraphFilterState,
   GraphNode,
   GraphSnapshot,
-  QaDisplayMode,
-  SpineWrapMode,
   TaskGraph,
   TimeRange,
-  WorkerContainerItem,
-  WorkerGroupingMode
+  WorkerContainerItem
 } from '../protocol.ts'
 import {
-  computeCanvasMaxRowWidth,
+  computeFilterOptionCounts,
   computeUnifiedFocusViewport,
   L2_TRUNK_OFFSET_X,
   layoutUnifiedCanvas,
   pickDefaultTaskId,
+  pickPriorityTaskFromList,
   shouldShowEdgeLabel,
   type FitBox,
   type UnifiedBotNode,
@@ -49,6 +50,17 @@ import {
   saveDisplayPrefs,
   type DisplayPrefs
 } from './display-prefs.ts'
+import {
+  countActiveFilters,
+  createDefaultFilterState,
+  FILTER_FEATURE_KEYS,
+  FILTER_STATUS_KEYS,
+  hasAnyActiveCriteria,
+  loadFilterState,
+  normalizeFilterState,
+  pruneFilterBotIds,
+  saveFilterState
+} from './filter-state.ts'
 import { createQaPopoverController, formatQaCompactLabel } from './qa-popover.ts'
 import {
   createTooltipController,
@@ -63,30 +75,36 @@ const rangeSegmentEl = document.getElementById('range-segment') as HTMLElement
 const searchInput = document.getElementById('search-input') as HTMLInputElement
 const btnClearSearch = document.getElementById('btn-clear-search') as HTMLButtonElement
 
+// Topbar Multi-Facet Filter Popover DOM
+const filterAnchorEl = document.getElementById('filter-anchor') as HTMLElement
+const btnFilter = document.getElementById('btn-filter') as HTMLButtonElement
+const filterCountBadgeEl = document.getElementById('filter-count-badge') as HTMLElement
+const btnQuickResetFilters = document.getElementById('btn-quick-reset-filters') as HTMLButtonElement
+const filterPopoverEl = document.getElementById('filter-popover') as HTMLElement
+const filterStatusChipsEl = document.getElementById('filter-status-chips') as HTMLElement
+const filterBotChipsEl = document.getElementById('filter-bot-chips') as HTMLElement
+const filterFeatureChipsEl = document.getElementById('filter-feature-chips') as HTMLElement
+const btnToggleHideIdle = document.getElementById('btn-toggle-hide-idle') as HTMLButtonElement
+const filterHitSummaryEl = document.getElementById('filter-hit-summary') as HTMLElement
+const btnResetAllFilters = document.getElementById('btn-reset-all-filters') as HTMLButtonElement
+
 const btnZoomOut = document.getElementById('btn-zoom-out') as HTMLButtonElement
 const btnZoomReset = document.getElementById('btn-zoom-reset') as HTMLButtonElement
 const btnZoomIn = document.getElementById('btn-zoom-in') as HTMLButtonElement
 const btnFitView = document.getElementById('btn-fit-view') as HTMLButtonElement
 const btnRefresh = document.getElementById('btn-refresh') as HTMLButtonElement
 
-// Topbar Display Settings DOM
+// Topbar Display Settings DOM (simplified: cross-Bot toggle + 2 expand quick actions)
 const displaySettingsAnchorEl = document.getElementById('display-settings-anchor') as HTMLElement
 const btnDisplaySettings = document.getElementById('btn-display-settings') as HTMLButtonElement
 const displaySettingsPopoverEl = document.getElementById('display-settings-popover') as HTMLElement
 const btnResetDisplayPrefs = document.getElementById('btn-reset-display-prefs') as HTMLButtonElement
-const workerGroupingSegmentEl = document.getElementById('worker-grouping-segment') as HTMLElement
-const workerGroupingHintEl = document.getElementById('worker-grouping-hint') as HTMLElement
-const qaDisplaySegmentEl = document.getElementById('qa-display-segment') as HTMLElement
-const qaDisplayHintEl = document.getElementById('qa-display-hint') as HTMLElement
-const wrapModeSegmentEl = document.getElementById('wrap-mode-segment') as HTMLElement
-const wrapModeHintEl = document.getElementById('wrap-mode-hint') as HTMLElement
 const btnToggleCrossBot = document.getElementById('btn-toggle-cross-bot') as HTMLButtonElement
 const crossBotHintEl = document.getElementById('cross-bot-hint') as HTMLElement
 const btnKeepSingleExpanded = document.getElementById('btn-keep-single-expanded') as HTMLButtonElement
 const btnCollapseAllChains = document.getElementById('btn-collapse-all-chains') as HTMLButtonElement
 
 // Full-Width 2D Canvas DOM
-const workspaceBodyEl = document.querySelector('.workspace-body') as HTMLElement
 const viewportEl = document.getElementById('viewport') as HTMLElement
 const stageEl = document.getElementById('stage') as HTMLElement
 const lanesLayer = document.getElementById('lanes-layer') as HTMLElement
@@ -119,8 +137,10 @@ const INSPECTOR_WIDTH = 356
 let snapshot: GraphSnapshot | null = null
 let activeRange: TimeRange = 'active_24h'
 let searchQuery = ''
+let filterState: GraphFilterState = loadFilterState()
 let expandedTaskIds = new Set<string>()
-let searchAutoExpandedTaskId: string | null = null
+let autoExpandedTaskId: string | null = null
+let userCollapsedAll = false
 let lastInteractedTaskId: string | null = null
 let collapsedBotIds = new Set<string>()
 let selectedNodeId: string | null = null
@@ -129,7 +149,7 @@ let isSnapshotMode = false
 let currentUnifiedGraph: UnifiedCanvasGraph | null = null
 let displayPrefs: DisplayPrefs = loadDisplayPrefs()
 let displayPopoverOpen = false
-let resizeReflowTimer: ReturnType<typeof setTimeout> | undefined
+let filterPopoverOpen = false
 
 // Camera Pan & Zoom State
 let tx = 48
@@ -170,58 +190,46 @@ const qaPopover = createQaPopoverController({
   }
 })
 
-// ==================== Helpers, Display Settings & Camera ====================
+// ==================== Helpers, Filter Popover, Display Settings & Camera ====================
 
-const WORKER_GROUPING_HINTS: Record<WorkerGroupingMode, string> = {
-  grouped: '同 Worker 多轮续派合入 1 个大框从上往下排',
-  flat: '将每轮执行步骤展开为独立节点卡片'
+const FILTER_STATUS_META: Record<FilterStatusKey, { label: string }> = {
+  working: { label: '运行中' },
+  needs_you: { label: '待拍板' },
+  waiting: { label: '等待中' },
+  done: { label: '已完成' }
 }
 
-const WRAP_MODE_HINTS: Record<SpineWrapMode, string> = {
-  none: '外部主干单行横向展开，不产生多余折行',
-  decision: '遇外部拍板节点另起新行，超宽按屏宽兜底',
-  viewport: '按画布可视宽度自动排满每行，减少换行次数'
-}
-
-const QA_DISPLAY_HINTS: Record<QaDisplayMode, string> = {
-  compact: '胶囊按钮，悬浮显示概览，点击展开完整详情',
-  expanded: '画布直接展开问 / 答两行预览卡片'
+const FILTER_FEATURE_META: Record<FilterFeatureKey, { label: string; iconSvg: string }> = {
+  has_mr: {
+    label: '含 MR/PR 产出',
+    iconSvg:
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
+  },
+  has_cross_bot: {
+    label: '含跨 Bot 协作',
+    iconSvg:
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8L22 12L18 16"/><path d="M2 12H22"/><circle cx="6" cy="12" r="2.5"/></svg>'
+  },
+  has_qa: {
+    label: '含问答拍板',
+    iconSvg:
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>'
+  }
 }
 
 function getEffectiveExpandedSet(): Set<string> {
   const out = new Set<string>(expandedTaskIds)
-  if (searchQuery.trim() && searchAutoExpandedTaskId) {
-    out.add(searchAutoExpandedTaskId)
+  if (autoExpandedTaskId) {
+    out.add(autoExpandedTaskId)
   }
   return out
 }
 
 function syncDisplaySettingsUi(): void {
-  for (const btn of workerGroupingSegmentEl.querySelectorAll<HTMLButtonElement>('[data-worker-grouping]')) {
-    const isAct = btn.dataset.workerGrouping === displayPrefs.workerGrouping
-    btn.classList.toggle('active', isAct)
-    btn.setAttribute('aria-checked', String(isAct))
-  }
-  workerGroupingHintEl.textContent = WORKER_GROUPING_HINTS[displayPrefs.workerGrouping]
-
-  for (const btn of qaDisplaySegmentEl.querySelectorAll<HTMLButtonElement>('[data-qa-display]')) {
-    const isAct = btn.dataset.qaDisplay === displayPrefs.qaDisplay
-    btn.classList.toggle('active', isAct)
-    btn.setAttribute('aria-checked', String(isAct))
-  }
-  qaDisplayHintEl.textContent = QA_DISPLAY_HINTS[displayPrefs.qaDisplay]
-
-  for (const btn of wrapModeSegmentEl.querySelectorAll<HTMLButtonElement>('[data-wrap-mode]')) {
-    const isAct = btn.dataset.wrapMode === displayPrefs.wrapMode
-    btn.classList.toggle('active', isAct)
-    btn.setAttribute('aria-checked', String(isAct))
-  }
-  wrapModeHintEl.textContent = WRAP_MODE_HINTS[displayPrefs.wrapMode]
-
   btnToggleCrossBot.classList.toggle('active', displayPrefs.showCrossBotLines)
   btnToggleCrossBot.setAttribute('aria-checked', String(displayPrefs.showCrossBotLines))
   crossBotHintEl.textContent = displayPrefs.showCrossBotLines
-    ? '在最左列外廊绘制 Bot 间派发、回传同步与问询连线'
+    ? '在最左列外廊绘制 Bot 间派发、回传与问询连线'
     : '已隐藏最左列外廊的跨 Bot 协作连线'
 
   const expandedCnt = currentUnifiedGraph?.expandedTaskIds.length ?? expandedTaskIds.size
@@ -232,42 +240,126 @@ function syncDisplaySettingsUi(): void {
   btnDisplaySettings.classList.toggle('has-custom', !isDefaultDisplayPrefs(displayPrefs))
 }
 
+function syncFilterUi(): void {
+  const activeCount = countActiveFilters(filterState)
+  btnFilter.classList.toggle('has-filters', activeCount > 0)
+  filterCountBadgeEl.hidden = activeCount === 0
+  filterCountBadgeEl.textContent = String(activeCount)
+  btnQuickResetFilters.hidden = activeCount === 0
+
+  btnToggleHideIdle.classList.toggle('active', filterState.hideIdleBots)
+  btnToggleHideIdle.setAttribute('aria-checked', String(filterState.hideIdleBots))
+
+  const counts = snapshot ? computeFilterOptionCounts(snapshot) : null
+
+  filterStatusChipsEl.innerHTML = FILTER_STATUS_KEYS.map((statusKey) => {
+    const isAct = filterState.statuses.includes(statusKey)
+    const count = counts?.statuses[statusKey] ?? 0
+    const cls = ['filter-chip', isAct ? 'active' : '', count === 0 ? 'is-zero' : '']
+      .filter(Boolean)
+      .join(' ')
+    return `
+      <button type="button"
+              class="${cls}"
+              data-filter-status="${escapeHtml(statusKey)}"
+              aria-pressed="${String(isAct)}">
+        <span class="status-dot" data-status="${escapeHtml(statusKey)}"></span>
+        <span class="filter-chip-label">${escapeHtml(FILTER_STATUS_META[statusKey].label)}</span>
+        <span class="filter-chip-count">${count}</span>
+      </button>
+    `
+  }).join('')
+
+  if (snapshot && snapshot.bots.length > 0) {
+    filterBotChipsEl.innerHTML = snapshot.bots
+      .map((bot) => {
+        const isAct = filterState.botIds.includes(bot.id)
+        const count = counts?.bots[bot.id] ?? bot.items.length
+        const cls = ['filter-chip', isAct ? 'active' : '', count === 0 ? 'is-zero' : '']
+          .filter(Boolean)
+          .join(' ')
+        return `
+          <button type="button"
+                  class="${cls}"
+                  data-filter-bot="${escapeHtml(bot.id)}"
+                  aria-pressed="${String(isAct)}"
+                  title="${escapeHtml(bot.name)}">
+            <span class="status-dot" data-status="${escapeHtml(bot.status)}"></span>
+            <span class="filter-chip-label">${escapeHtml(bot.name)}</span>
+            <span class="filter-chip-count">${count}</span>
+          </button>
+        `
+      })
+      .join('')
+  } else {
+    filterBotChipsEl.innerHTML = '<span class="filter-group-note">暂无本地 Bot</span>'
+  }
+
+  filterFeatureChipsEl.innerHTML = FILTER_FEATURE_KEYS.map((featKey) => {
+    const isAct = filterState.features.includes(featKey)
+    const count = counts?.features[featKey] ?? 0
+    const meta = FILTER_FEATURE_META[featKey]
+    const cls = ['filter-chip', isAct ? 'active' : '', count === 0 ? 'is-zero' : '']
+      .filter(Boolean)
+      .join(' ')
+    return `
+      <button type="button"
+              class="${cls}"
+              data-filter-feature="${escapeHtml(featKey)}"
+              aria-pressed="${String(isAct)}">
+        <span class="filter-chip-icon" aria-hidden="true">${meta.iconSvg}</span>
+        <span class="filter-chip-label">${escapeHtml(meta.label)}</span>
+        <span class="filter-chip-count">${count}</span>
+      </button>
+    `
+  }).join('')
+
+  if (currentUnifiedGraph) {
+    if (currentUnifiedGraph.visibleTaskCount > 0) {
+      filterHitSummaryEl.textContent = `命中 ${currentUnifiedGraph.visibleTaskCount} 条任务 · ${currentUnifiedGraph.taskedBotCount} 个 Bot`
+    } else if (currentUnifiedGraph.bots.length > 0) {
+      filterHitSummaryEl.textContent = `命中 0 条任务 · ${currentUnifiedGraph.bots.length} 个空闲 Bot`
+    } else {
+      filterHitSummaryEl.textContent = '命中 0 条任务 · 0 个 Bot'
+    }
+  } else {
+    filterHitSummaryEl.textContent = '加载中…'
+  }
+
+  btnResetAllFilters.disabled = !hasAnyActiveCriteria(filterState, searchQuery, activeRange)
+}
+
+function setFilterPopoverOpen(open: boolean): void {
+  filterPopoverOpen = open
+  filterPopoverEl.hidden = !open
+  btnFilter.classList.toggle('active', open)
+  btnFilter.setAttribute('aria-expanded', String(open))
+  if (open) {
+    if (displayPopoverOpen) setDisplayPopoverOpen(false)
+    qaPopover.hide()
+    tooltip.hide(false)
+    syncFilterUi()
+  }
+}
+
 function setDisplayPopoverOpen(open: boolean): void {
   displayPopoverOpen = open
   displaySettingsPopoverEl.hidden = !open
   btnDisplaySettings.classList.toggle('active', open)
   btnDisplaySettings.setAttribute('aria-expanded', String(open))
   if (open) {
+    if (filterPopoverOpen) setFilterPopoverOpen(false)
     qaPopover.hide()
     tooltip.hide(false)
     syncDisplaySettingsUi()
   }
 }
 
-function getStableStageWidth(): number {
-  const bodyW = workspaceBodyEl?.getBoundingClientRect().width || window.innerWidth || 0
-  return Math.max(480, Math.round(bodyW))
-}
-
-function computeChainMaxRowWidth(): number {
-  const stageW = getStableStageWidth()
-  // Reserve Col 1 (Bot) + gap + Col 2 (Task) budget when wrapping Col 3+ chains to viewport width
-  return computeCanvasMaxRowWidth(Math.max(620, stageW - 360))
-}
-
 function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
   const next: DisplayPrefs = {
-    workerGrouping: patch.workerGrouping ?? displayPrefs.workerGrouping,
-    wrapMode: patch.wrapMode ?? displayPrefs.wrapMode,
-    qaDisplay: patch.qaDisplay ?? displayPrefs.qaDisplay,
     showCrossBotLines: patch.showCrossBotLines ?? displayPrefs.showCrossBotLines
   }
-  if (
-    next.workerGrouping === displayPrefs.workerGrouping &&
-    next.wrapMode === displayPrefs.wrapMode &&
-    next.qaDisplay === displayPrefs.qaDisplay &&
-    next.showCrossBotLines === displayPrefs.showCrossBotLines
-  ) {
+  if (next.showCrossBotLines === displayPrefs.showCrossBotLines) {
     return
   }
   displayPrefs = next
@@ -282,6 +374,82 @@ function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
   }
 }
 
+function reconcileExpansionForCurrentFilters(): void {
+  if (!snapshot) {
+    autoExpandedTaskId = null
+    return
+  }
+  const q = searchQuery.trim()
+  const probe = layoutUnifiedCanvas(snapshot, {
+    expandedTaskIds,
+    collapsedBotIds,
+    searchQuery: q,
+    filter: filterState,
+    workerGrouping: 'grouped',
+    qaDisplay: 'compact',
+    wrapMode: 'none',
+    showCrossBotLines: displayPrefs.showCrossBotLines
+  })
+  const hasVisibleExpanded = probe.tasks.some((t) => expandedTaskIds.has(t.taskId))
+  if (hasVisibleExpanded) {
+    autoExpandedTaskId = null
+    return
+  }
+  if (probe.tasks.length > 0 && !userCollapsedAll) {
+    const bestId = pickPriorityTaskFromList(probe.tasks)
+    autoExpandedTaskId = bestId
+    if (bestId) {
+      const botId = findBotIdForTask(snapshot, bestId)
+      if (botId) collapsedBotIds.delete(botId)
+    }
+  } else {
+    autoExpandedTaskId = null
+  }
+}
+
+function applyFilterStateChange(next: GraphFilterState, options?: { autoFit?: boolean }): void {
+  filterState = normalizeFilterState(next)
+  if (!isSnapshotMode) {
+    saveFilterState(filterState)
+  }
+  qaPopover.hide()
+  reconcileExpansionForCurrentFilters()
+  renderUnifiedCanvas()
+  if (options?.autoFit !== false) {
+    hasManualTransform = false
+    requestAnimationFrame(() => fitView('focus', { animate: true }))
+  }
+}
+
+function resetAllFilters(options?: { keepRange?: boolean }): void {
+  const rangeChanged = !options?.keepRange && activeRange !== 'active_24h'
+  filterState = createDefaultFilterState()
+  if (!isSnapshotMode) {
+    saveFilterState(filterState)
+  }
+  searchQuery = ''
+  searchInput.value = ''
+  btnClearSearch.hidden = true
+  autoExpandedTaskId = null
+  userCollapsedAll = false
+  qaPopover.hide()
+
+  if (rangeChanged) {
+    activeRange = 'active_24h'
+    syncRangeButtons()
+    hasManualTransform = false
+    if (!isSnapshotMode) {
+      void fetchSnapshot(false, { resetExpansion: true, autoFit: true })
+      return
+    }
+  }
+
+  reconcileExpansionForCurrentFilters()
+  renderUnifiedCanvas()
+  hasManualTransform = false
+  requestAnimationFrame(() => fitView('focus', { animate: true }))
+}
+
 function syncRangeButtons(): void {
   for (const btn of rangeSegmentEl.querySelectorAll<HTMLButtonElement>('.range-btn')) {
     const isAct = btn.dataset.range === activeRange
@@ -291,6 +459,7 @@ function syncRangeButtons(): void {
 }
 
 syncDisplaySettingsUi()
+syncFilterUi()
 
 function findTaskIdForNode(snap: GraphSnapshot, nodeId: string): string | null {
   if (snap.taskGraphs[nodeId]) return nodeId
@@ -1069,29 +1238,6 @@ function renderWorkerContainerNode(node: GraphNode): string {
     const roundCount = q.qaRounds?.length ?? q.eventCount ?? 1
     const isQaSel = q.id === selectedNodeId
 
-    if (displayPrefs.qaDisplay === 'expanded') {
-      const qPreview = q.qaQuestionPreview ?? q.title
-      const aPreview = q.qaAnswerPreview ?? (isPending ? '等待主人拍板...' : '已完成拍板')
-      return `
-        <button type="button"
-                class="wc-qa-card ${isQaSel ? 'selected' : ''}"
-                data-inner-node-id="${escapeHtml(q.id)}"
-                data-qa-status="${escapeHtml(qaStatus)}">
-          <div class="wc-qa-card-head">
-            <span class="wc-qa-card-kind">${nodeIconSvg(q)}<span>问答拍板</span></span>
-            <span class="wc-qa-card-meta">
-              ${roundCount > 1 ? `<span class="qa-round-pill">×${roundCount} 轮</span>` : ''}
-              <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${isPending ? '待拍板' : '已拍板'}</span>
-            </span>
-          </div>
-          <div class="wc-qa-card-rows">
-            <div class="qa-row"><span class="qa-tag qa-tag-q">问</span><span class="qa-text">${escapeHtml(qPreview)}</span></div>
-            <div class="qa-row ${isPending ? 'is-pending' : ''}"><span class="qa-tag qa-tag-a">答</span><span class="qa-text">${escapeHtml(aPreview)}</span></div>
-          </div>
-        </button>
-      `
-    }
-
     const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
     const leadingMarker = isPending
       ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
@@ -1193,93 +1339,47 @@ function renderChainNode(node: GraphNode): string {
     const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
     const isPending = qaStatus === 'pending'
     const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
-
-    if (displayPrefs.qaDisplay === 'compact') {
-      const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
-      const classes = [
-        'g-node',
-        'kind-qa',
-        'qa-pill-btn',
-        'qa-pill-trigger',
-        isPending ? 'is-current' : '',
-        node.id === selectedNodeId ? 'selected' : ''
-      ]
-        .filter(Boolean)
-        .join(' ')
-
-      const leadingMarker = isPending
-        ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
-        : ''
-      const countHtml = compactLabel.countText
-        ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
-        : ''
-      const checkHtml = !isPending
-        ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
-        : ''
-      const ariaLabel = isPending
-        ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
-        : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
-
-      return `
-        <button type="button"
-                class="${classes}"
-                data-node-id="${escapeHtml(node.id)}"
-                data-qa-node-id="${escapeHtml(node.id)}"
-                data-status="${escapeHtml(node.status)}"
-                data-qa-status="${escapeHtml(qaStatus)}"
-                ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
-                aria-label="${escapeHtml(ariaLabel)}"
-                style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
-          ${leadingMarker}
-          <span class="qa-pill-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
-          <span class="qa-pill-label">${escapeHtml(compactLabel.text)}</span>
-          ${countHtml}
-          ${checkHtml}
-        </button>
-      `
-    }
-
-    const durText = node.durationMs !== undefined ? formatDuration(node.durationMs) : ''
-    const qPreview = node.qaQuestionPreview ?? node.title
-    const aPreview =
-      node.qaAnswerPreview ?? (isPending ? '等待你的决策回复...' : '已完成拍板')
-
+    const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
     const classes = [
       'g-node',
       'kind-qa',
-      'kind-qa-expanded',
+      'qa-pill-btn',
+      'qa-pill-trigger',
       isPending ? 'is-current' : '',
       node.id === selectedNodeId ? 'selected' : ''
     ]
       .filter(Boolean)
       .join(' ')
 
+    const leadingMarker = isPending
+      ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
+      : ''
+    const countHtml = compactLabel.countText
+      ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
+      : ''
+    const checkHtml = !isPending
+      ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
+      : ''
+    const ariaLabel = isPending
+      ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
+      : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
+
     return `
-      <div class="${classes}"
-           data-node-id="${escapeHtml(node.id)}"
-           data-status="${escapeHtml(node.status)}"
-           data-qa-status="${escapeHtml(qaStatus)}"
-           ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
-           style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
-        <div class="node-head qa-head">
-          <span class="node-kind-row qa-kind-row">${nodeIconSvg(node)}<span>问答拍板</span>${renderHelpDot('问答拍板')}</span>
-          <span class="qa-head-right">
-            ${roundCount > 1 ? `<span class="qa-round-pill">×${roundCount} 轮</span>` : ''}
-            <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${isPending ? '待拍板' : '已拍板'}</span>
-            ${durText ? `<span class="qa-dur">${escapeHtml(durText)}</span>` : ''}
-          </span>
-        </div>
-        <div class="qa-preview-rows">
-          <div class="qa-row qa-row-q">
-            <span class="qa-tag qa-tag-q">问</span>
-            <span class="qa-text">${escapeHtml(qPreview)}</span>
-          </div>
-          <div class="qa-row qa-row-a ${isPending ? 'is-pending' : ''}">
-            <span class="qa-tag qa-tag-a">答</span>
-            <span class="qa-text">${escapeHtml(aPreview)}</span>
-          </div>
-        </div>
-      </div>
+      <button type="button"
+              class="${classes}"
+              data-node-id="${escapeHtml(node.id)}"
+              data-qa-node-id="${escapeHtml(node.id)}"
+              data-status="${escapeHtml(node.status)}"
+              data-qa-status="${escapeHtml(qaStatus)}"
+              ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
+              aria-label="${escapeHtml(ariaLabel)}"
+              style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
+        ${leadingMarker}
+        <span class="qa-pill-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
+        <span class="qa-pill-label">${escapeHtml(compactLabel.text)}</span>
+        ${countHtml}
+        ${checkHtml}
+      </button>
     `
   }
 
@@ -1350,12 +1450,33 @@ function renderChainNode(node: GraphNode): string {
 function showCanvasEmpty(): void {
   canvasEmptyEl.hidden = false
   const q = searchQuery.trim()
-  canvasEmptyTitleEl.textContent = q ? `未找到匹配「${q}」的 Bot 或任务` : '本机暂无可展示的 Bot 数据'
-  canvasEmptyDescEl.textContent = q
-    ? '可清除搜索关键字，或切换时间范围查看历史任务图谱。'
-    : '可切换至「近7天」或「全部历史」，或点击右上角刷新重试。'
-  btnEmptyAction.hidden = activeRange === 'all' && !q
-  btnEmptyAction.textContent = q ? '清除搜索' : '切换至全部历史'
+  const activeFilterCnt = countActiveFilters(filterState)
+  const hasFiltersOrSearch = activeFilterCnt > 0 || q.length > 0
+
+  if (q && activeFilterCnt > 0) {
+    canvasEmptyTitleEl.textContent = `未找到同时匹配「${q}」与当前筛选的任务`
+    canvasEmptyDescEl.textContent =
+      '可一键清除筛选条件与搜索关键字，或放宽时间范围查看完整任务图谱。'
+    btnEmptyAction.hidden = false
+    btnEmptyAction.textContent = '清除筛选条件'
+  } else if (q) {
+    canvasEmptyTitleEl.textContent = `未找到匹配「${q}」的任务或 Bot`
+    canvasEmptyDescEl.textContent =
+      '支持搜索 Bot 名称、#任务号、标题、Worker、问答内容及 MR/PR 链接，可清除搜索或切换更大时间范围。'
+    btnEmptyAction.hidden = false
+    btnEmptyAction.textContent = '清除筛选条件'
+  } else if (activeFilterCnt > 0) {
+    canvasEmptyTitleEl.textContent = '当前筛选条件下暂无匹配任务'
+    canvasEmptyDescEl.textContent =
+      '可调整状态、Bot、特征快筛或「隐藏空闲 Bot」开关，或一键清除筛选条件恢复视图。'
+    btnEmptyAction.hidden = false
+    btnEmptyAction.textContent = '清除筛选条件'
+  } else {
+    canvasEmptyTitleEl.textContent = '本机暂无可展示的 Bot 数据'
+    canvasEmptyDescEl.textContent = '可切换至「近7天」或「全部」，或点击右上角刷新重试。'
+    btnEmptyAction.hidden = activeRange === 'all' && !hasFiltersOrSearch
+    btnEmptyAction.textContent = '切换至全部'
+  }
 }
 
 function renderUnifiedCanvas(): void {
@@ -1367,18 +1488,21 @@ function renderUnifiedCanvas(): void {
     expandedTaskIds: getEffectiveExpandedSet(),
     collapsedBotIds,
     searchQuery: q,
-    workerGrouping: displayPrefs.workerGrouping,
-    qaDisplay: displayPrefs.qaDisplay,
-    wrapMode: displayPrefs.wrapMode,
-    showCrossBotLines: displayPrefs.showCrossBotLines,
-    maxChainRowWidth: computeChainMaxRowWidth()
+    filter: filterState,
+    workerGrouping: 'grouped',
+    qaDisplay: 'compact',
+    wrapMode: 'none',
+    showCrossBotLines: displayPrefs.showCrossBotLines
   })
   currentUnifiedGraph = g
   syncDisplaySettingsUi()
+  syncFilterUi()
 
   // Update Topbar Live Stats Pill
-  if (q) {
-    topbarStatsTextEl.textContent = `匹配 ${g.visibleTaskCount} 任务 · ${g.bots.length} Bot`
+  const hasFacetOrSearch = q.length > 0 || countActiveFilters(filterState) > 0
+  if (hasFacetOrSearch) {
+    const botHitCnt = g.visibleTaskCount > 0 ? g.taskedBotCount : g.bots.length
+    topbarStatsTextEl.textContent = `命中 ${g.visibleTaskCount} 任务 · ${botHitCnt} Bot`
   } else {
     const activeCount = g.activeBotCount
     const botLabel = activeCount > 0 ? `${activeCount} 活跃 Bot` : `${g.bots.length} Bot`
@@ -1419,10 +1543,14 @@ function renderUnifiedCanvas(): void {
     `
   )
   if (g.idleDividerY !== undefined && g.idleDividerX !== undefined && g.idleBotCount > 0) {
+    const idleLabel =
+      countActiveFilters(filterState) > 0
+        ? `当前筛选下空闲 Bot (${g.idleBotCount})`
+        : `当前范围内空闲 Bot (${g.idleBotCount})`
     bandParts.push(`
       <div class="idle-section-divider"
            style="left: ${g.idleDividerX}px; top: ${g.idleDividerY}px;">
-        <span>当前范围内空闲 Bot (${g.idleBotCount})</span>
+        <span>${idleLabel}</span>
       </div>
     `)
   }
@@ -1550,6 +1678,8 @@ function expandTaskInPlace(
     collapsedBotIds.delete(botId)
   }
   expandedTaskIds.add(taskId)
+  autoExpandedTaskId = null
+  userCollapsedAll = false
   lastInteractedTaskId = taskId
   qaPopover.hide()
   renderUnifiedCanvas()
@@ -1569,8 +1699,11 @@ function toggleTaskExpand(taskId: string): void {
   const effectiveExpanded = getEffectiveExpandedSet()
   if (effectiveExpanded.has(taskId)) {
     expandedTaskIds.delete(taskId)
-    if (searchAutoExpandedTaskId === taskId) {
-      searchAutoExpandedTaskId = null
+    if (autoExpandedTaskId === taskId) {
+      autoExpandedTaskId = null
+    }
+    if (expandedTaskIds.size === 0 && !autoExpandedTaskId) {
+      userCollapsedAll = true
     }
     // If selected node belonged exclusively to this collapsed task's Col 3+ chain, close inspector
     if (selectedNodeId && selectedNodeId !== taskId) {
@@ -1609,7 +1742,8 @@ function keepOnlySingleExpanded(): void {
     pickDefaultTaskId(snapshot)
 
   expandedTaskIds = new Set(preferred ? [preferred] : [])
-  searchAutoExpandedTaskId = null
+  autoExpandedTaskId = null
+  userCollapsedAll = expandedTaskIds.size === 0
   renderUnifiedCanvas()
   requestAnimationFrame(() => fitView('focus', { animate: true }))
 }
@@ -1617,7 +1751,8 @@ function keepOnlySingleExpanded(): void {
 function collapseAllChains(): void {
   qaPopover.hide()
   expandedTaskIds.clear()
-  searchAutoExpandedTaskId = null
+  autoExpandedTaskId = null
+  userCollapsedAll = true
   if (selectedNodeId && !selectedNodeId.startsWith('bot:') && !snapshot?.taskGraphs[selectedNodeId]) {
     closeInspector()
   }
@@ -1630,31 +1765,15 @@ function handleSearchChange(rawVal: string): void {
   btnClearSearch.hidden = searchQuery.length === 0
   qaPopover.hide()
 
-  const q = searchQuery.trim()
-  if (!q || !snapshot) {
-    searchAutoExpandedTaskId = null
-    renderUnifiedCanvas()
-    requestAnimationFrame(() => fitView('focus', { animate: true }))
+  if (!snapshot) {
+    autoExpandedTaskId = null
+    syncFilterUi()
     return
   }
 
-  // Check if search narrows to 1~2 tasks with none currently expanded -> auto-expand top match ephemerally!
-  const probe = layoutUnifiedCanvas(snapshot, {
-    expandedTaskIds,
-    collapsedBotIds,
-    searchQuery: q,
-    workerGrouping: displayPrefs.workerGrouping,
-    qaDisplay: displayPrefs.qaDisplay,
-    wrapMode: displayPrefs.wrapMode,
-    showCrossBotLines: displayPrefs.showCrossBotLines
-  })
-  const hasAnyExpanded = probe.tasks.some((t) => t.isExpanded)
-  if (!hasAnyExpanded && probe.tasks.length > 0 && probe.tasks.length <= 2) {
-    searchAutoExpandedTaskId = probe.tasks[0].taskId
-  } else {
-    searchAutoExpandedTaskId = null
-  }
+  reconcileExpansionForCurrentFilters()
   renderUnifiedCanvas()
+  hasManualTransform = false
   requestAnimationFrame(() => fitView('focus', { animate: true }))
 }
 
@@ -2275,7 +2394,8 @@ function renderNodeInspector(nodeId: string): void {
 
 function initDefaultExpansion(snap: GraphSnapshot, preferredTaskId?: string | null): void {
   collapsedBotIds.clear()
-  searchAutoExpandedTaskId = null
+  autoExpandedTaskId = null
+  userCollapsedAll = false
   const pick =
     (preferredTaskId && snap.taskGraphs[preferredTaskId] ? preferredTaskId : null) ??
     pickDefaultTaskId(snap)
@@ -2325,6 +2445,7 @@ async function fetchSnapshot(
     isSnapshotMode = false
     const hadSnapshot = Boolean(snapshot)
     snapshot = next
+    filterState = pruneFilterBotIds(filterState, new Set(next.bots.map((b) => b.id)))
 
     if (!hadSnapshot || options?.resetExpansion) {
       initDefaultExpansion(next)
@@ -2341,6 +2462,7 @@ async function fetchSnapshot(
       }
     }
 
+    reconcileExpansionForCurrentFilters()
     renderUnifiedCanvas()
     if (options?.autoFit || !hadSnapshot || !hasManualTransform) {
       requestAnimationFrame(() => {
@@ -2378,17 +2500,22 @@ function applyDocument(doc: BotGraphDocument): void {
     searchQuery = doc.searchQuery ?? ''
     searchInput.value = searchQuery
     btnClearSearch.hidden = searchQuery.length === 0
-    searchAutoExpandedTaskId = null
+    autoExpandedTaskId = null
+    userCollapsedAll = false
 
     displayPrefs = {
-      workerGrouping: doc.workerGrouping ?? DEFAULT_DISPLAY_PREFS.workerGrouping,
-      wrapMode: doc.wrapMode ?? DEFAULT_DISPLAY_PREFS.wrapMode,
-      qaDisplay: doc.qaDisplay ?? DEFAULT_DISPLAY_PREFS.qaDisplay,
       showCrossBotLines: doc.showCrossBotLines ?? DEFAULT_DISPLAY_PREFS.showCrossBotLines
     }
+    filterState = normalizeFilterState({
+      statuses: doc.filterStatuses,
+      botIds: doc.filterBotIds,
+      features: doc.filterFeatures,
+      hideIdleBots: doc.hideIdleBots
+    })
     syncDisplaySettingsUi()
     syncRangeButtons()
     setDisplayPopoverOpen(false)
+    setFilterPopoverOpen(false)
     qaPopover.hide()
     tooltip.hide(true)
 
@@ -2405,6 +2532,7 @@ function applyDocument(doc: BotGraphDocument): void {
         pickDefaultTaskId(snapshot)
       expandedTaskIds = new Set(wanted && snapshot.taskGraphs[wanted] ? [wanted] : [])
       lastInteractedTaskId = [...expandedTaskIds][0] ?? null
+      reconcileExpansionForCurrentFilters()
     }
 
     hoveredNodeId = null
@@ -2423,7 +2551,9 @@ function applyDocument(doc: BotGraphDocument): void {
       fitView(fitKind, { animate: false })
       requestAnimationFrame(() => {
         fitView(fitKind, { animate: false })
-        if (doc.showDisplaySettings) {
+        if (doc.showFilterPopover) {
+          setFilterPopoverOpen(true)
+        } else if (doc.showDisplaySettings) {
           setDisplayPopoverOpen(true)
         }
         if (doc.previewQaNodeId) {
@@ -2473,18 +2603,6 @@ if (typeof ResizeObserver !== 'undefined') {
     const h = Math.round(entry.contentRect.height)
     if (w < 120 || h < 120) return
     const changed = Math.abs(w - lastViewportW) > 6 || Math.abs(h - lastViewportH) > 6
-    if (changed && displayPrefs.wrapMode !== 'none') {
-      if (resizeReflowTimer) clearTimeout(resizeReflowTimer)
-      resizeReflowTimer = setTimeout(() => {
-        resizeReflowTimer = undefined
-        qaPopover.hide()
-        renderUnifiedCanvas()
-        if (!hasManualTransform || pendingAutoFit) {
-          fitView('focus', { animate: hasRenderedInitialFit && !pendingAutoFit })
-        }
-      }, 90)
-      return
-    }
     if (pendingAutoFit || (!hasManualTransform && changed)) {
       fitView('focus', { animate: hasRenderedInitialFit && !pendingAutoFit })
     } else if (tooltip.isPinned()) {
@@ -2531,7 +2649,65 @@ btnClearSearch.addEventListener('click', () => {
   searchInput.focus()
 })
 
-// Topbar Display Settings Popover
+// Topbar Multi-Facet Filter Popover
+btnFilter.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  setFilterPopoverOpen(!filterPopoverOpen)
+})
+
+btnQuickResetFilters.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  applyFilterStateChange(createDefaultFilterState())
+})
+
+filterPopoverEl.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  const target = ev.target as HTMLElement
+
+  const statusBtn = target.closest<HTMLButtonElement>('[data-filter-status]')
+  if (statusBtn?.dataset.filterStatus) {
+    const key = statusBtn.dataset.filterStatus as FilterStatusKey
+    const exists = filterState.statuses.includes(key)
+    const nextStatuses = exists
+      ? filterState.statuses.filter((s) => s !== key)
+      : [...filterState.statuses, key]
+    applyFilterStateChange({ ...filterState, statuses: nextStatuses })
+    return
+  }
+
+  const botBtn = target.closest<HTMLButtonElement>('[data-filter-bot]')
+  if (botBtn?.dataset.filterBot) {
+    const botId = botBtn.dataset.filterBot
+    const exists = filterState.botIds.includes(botId)
+    const nextBotIds = exists
+      ? filterState.botIds.filter((id) => id !== botId)
+      : [...filterState.botIds, botId]
+    applyFilterStateChange({ ...filterState, botIds: nextBotIds })
+    return
+  }
+
+  const featBtn = target.closest<HTMLButtonElement>('[data-filter-feature]')
+  if (featBtn?.dataset.filterFeature) {
+    const key = featBtn.dataset.filterFeature as FilterFeatureKey
+    const exists = filterState.features.includes(key)
+    const nextFeatures = exists
+      ? filterState.features.filter((f) => f !== key)
+      : [...filterState.features, key]
+    applyFilterStateChange({ ...filterState, features: nextFeatures })
+    return
+  }
+
+  if (target.closest('#btn-toggle-hide-idle')) {
+    applyFilterStateChange({ ...filterState, hideIdleBots: !filterState.hideIdleBots })
+    return
+  }
+
+  if (target.closest('#btn-reset-all-filters')) {
+    resetAllFilters()
+  }
+})
+
+// Topbar Display Settings Popover (simplified: cross-Bot switch + 2 quick expand buttons)
 btnDisplaySettings.addEventListener('click', (ev) => {
   ev.stopPropagation()
   setDisplayPopoverOpen(!displayPopoverOpen)
@@ -2540,28 +2716,6 @@ btnDisplaySettings.addEventListener('click', (ev) => {
 displaySettingsPopoverEl.addEventListener('click', (ev) => {
   ev.stopPropagation()
   const target = ev.target as HTMLElement
-
-  const groupBtn = target.closest<HTMLButtonElement>('[data-worker-grouping]')
-  if (groupBtn?.dataset.workerGrouping === 'grouped' || groupBtn?.dataset.workerGrouping === 'flat') {
-    updateDisplayPrefs({ workerGrouping: groupBtn.dataset.workerGrouping })
-    return
-  }
-
-  const qaBtn = target.closest<HTMLButtonElement>('[data-qa-display]')
-  if (qaBtn?.dataset.qaDisplay === 'compact' || qaBtn?.dataset.qaDisplay === 'expanded') {
-    updateDisplayPrefs({ qaDisplay: qaBtn.dataset.qaDisplay })
-    return
-  }
-
-  const wrapBtn = target.closest<HTMLButtonElement>('[data-wrap-mode]')
-  if (
-    wrapBtn?.dataset.wrapMode === 'none' ||
-    wrapBtn?.dataset.wrapMode === 'decision' ||
-    wrapBtn?.dataset.wrapMode === 'viewport'
-  ) {
-    updateDisplayPrefs({ wrapMode: wrapBtn.dataset.wrapMode })
-    return
-  }
 
   if (target.closest('#btn-toggle-cross-bot')) {
     updateDisplayPrefs({ showCrossBotLines: !displayPrefs.showCrossBotLines })
@@ -2584,10 +2738,13 @@ btnResetDisplayPrefs.addEventListener('click', (ev) => {
 })
 
 document.addEventListener('click', (ev) => {
-  if (!displayPopoverOpen) return
   const target = ev.target as Node | null
-  if (target && displaySettingsAnchorEl.contains(target)) return
-  setDisplayPopoverOpen(false)
+  if (displayPopoverOpen && !(target && displaySettingsAnchorEl.contains(target))) {
+    setDisplayPopoverOpen(false)
+  }
+  if (filterPopoverOpen && !(target && filterAnchorEl.contains(target))) {
+    setFilterPopoverOpen(false)
+  }
 })
 
 // Zoom & Refresh Controls
@@ -2614,9 +2771,8 @@ btnRefresh.addEventListener('click', () => {
 })
 
 btnEmptyAction.addEventListener('click', () => {
-  if (searchQuery.trim()) {
-    searchInput.value = ''
-    handleSearchChange('')
+  if (countActiveFilters(filterState) > 0 || searchQuery.trim().length > 0) {
+    resetAllFilters({ keepRange: true })
     return
   }
   activeRange = 'all'
@@ -2724,6 +2880,9 @@ nodesLayer.addEventListener('click', (ev) => {
   if (displayPopoverOpen) {
     setDisplayPopoverOpen(false)
   }
+  if (filterPopoverOpen) {
+    setFilterPopoverOpen(false)
+  }
 
   // 1. Explicit Bot Column 2 Collapse/Expand Toggle Button
   const botToggleBtn = target?.closest?.('[data-toggle-bot-collapse]') as HTMLElement | null
@@ -2812,6 +2971,7 @@ viewportEl.addEventListener('pointerdown', (ev) => {
   panMoved = false
   qaPopover.hide()
   if (displayPopoverOpen) setDisplayPopoverOpen(false)
+  if (filterPopoverOpen) setFilterPopoverOpen(false)
   panStartX = ev.clientX
   panStartY = ev.clientY
   panOriginTx = tx
@@ -2876,7 +3036,9 @@ btnCloseInspector.addEventListener('click', closeInspector)
 
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
-    if (displayPopoverOpen) {
+    if (filterPopoverOpen) {
+      setFilterPopoverOpen(false)
+    } else if (displayPopoverOpen) {
       setDisplayPopoverOpen(false)
     } else if (qaPopover.getActiveNodeId()) {
       qaPopover.hide()
@@ -2915,6 +3077,8 @@ inspectorBodyEl.addEventListener('click', async (ev) => {
   const histBtn = target.closest<HTMLButtonElement>('[data-show-bot-history]')
   if (histBtn?.dataset.showBotHistory) {
     const botName = histBtn.dataset.showBotHistory
+    filterState = createDefaultFilterState()
+    if (!isSnapshotMode) saveFilterState(filterState)
     searchInput.value = botName
     searchQuery = botName
     btnClearSearch.hidden = false

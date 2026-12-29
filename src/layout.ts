@@ -3,7 +3,10 @@ import type {
   BotSummary,
   BotTaskBrief,
   CrossBotRelationKind,
+  FilterFeatureKey,
+  FilterStatusKey,
   GraphEdge,
+  GraphFilterState,
   GraphNode,
   GraphSnapshot,
   NodeStatus,
@@ -1176,11 +1179,19 @@ export interface UnifiedCanvasOptions {
   expandedTaskIds?: ReadonlySet<string> | readonly string[]
   collapsedBotIds?: ReadonlySet<string> | readonly string[]
   searchQuery?: string
+  filter?: Partial<GraphFilterState>
   workerGrouping?: WorkerGroupingMode
   qaDisplay?: QaDisplayMode
   wrapMode?: SpineWrapMode
   showCrossBotLines?: boolean
   maxChainRowWidth?: number
+}
+
+export interface FilterOptionCounts {
+  statuses: Record<FilterStatusKey, number>
+  features: Record<FilterFeatureKey, number>
+  bots: Record<string, number>
+  totalTasks: number
 }
 
 export interface UnifiedBotNode {
@@ -1301,19 +1312,130 @@ export interface UnifiedCanvasGraph {
   allBoxes: FitBox[]
 }
 
-export function filterBriefsForQuery(bot: BotSummary, query: string): BotTaskBrief[] {
-  if (!query) return bot.items
-  if (bot.name.toLowerCase().includes(query)) return bot.items
+export function taskHasCrossBot(task: BotTaskBrief): boolean {
+  return task.crossBotCount > 0 || task.crossBotKinds.length > 0
+}
+
+export function taskHasQa(task: BotTaskBrief, tg?: TaskGraph): boolean {
+  if ((task.qaCount ?? 0) > 0 || task.status === 'needs_you') return true
+  if (tg?.nodes.some((n) => n.kind === 'qa')) return true
+  return false
+}
+
+export function taskMatchesFilter(
+  task: BotTaskBrief,
+  tg: TaskGraph | undefined,
+  filter?: Partial<GraphFilterState>
+): boolean {
+  if (!filter) return true
+  const statuses = filter.statuses ?? []
+  if (statuses.length > 0 && !statuses.includes(task.status as FilterStatusKey)) {
+    return false
+  }
+  const features = filter.features ?? []
+  for (const feat of features) {
+    if (feat === 'has_mr' && !task.hasMrLink) return false
+    if (feat === 'has_cross_bot' && !taskHasCrossBot(task)) return false
+    if (feat === 'has_qa' && !taskHasQa(task, tg)) return false
+  }
+  return true
+}
+
+export function computeFilterOptionCounts(snapshot: GraphSnapshot): FilterOptionCounts {
+  const statuses: Record<FilterStatusKey, number> = {
+    working: 0,
+    needs_you: 0,
+    waiting: 0,
+    done: 0
+  }
+  const features: Record<FilterFeatureKey, number> = {
+    has_mr: 0,
+    has_cross_bot: 0,
+    has_qa: 0
+  }
+  const bots: Record<string, number> = {}
+  let totalTasks = 0
+
+  for (const bot of snapshot.bots) {
+    bots[bot.id] = bot.items.length
+    for (const task of bot.items) {
+      totalTasks += 1
+      if (
+        task.status === 'working' ||
+        task.status === 'needs_you' ||
+        task.status === 'waiting' ||
+        task.status === 'done'
+      ) {
+        statuses[task.status] += 1
+      }
+      const tg = snapshot.taskGraphs[task.taskId]
+      if (task.hasMrLink) features.has_mr += 1
+      if (taskHasCrossBot(task)) features.has_cross_bot += 1
+      if (taskHasQa(task, tg)) features.has_qa += 1
+    }
+  }
+
+  return { statuses, features, bots, totalTasks }
+}
+
+export function pickPriorityTaskFromList(
+  tasks: readonly Pick<BotTaskBrief, 'taskId' | 'status' | 'updatedAt'>[]
+): string | null {
+  if (tasks.length === 0) return null
+  const sorted = [...tasks].sort((a, b) => {
+    const rDiff = statusPriorityRank(a.status) - statusPriorityRank(b.status)
+    if (rDiff !== 0) return rDiff
+    return b.updatedAt - a.updatedAt
+  })
+  return sorted[0]?.taskId ?? null
+}
+
+function buildTaskSearchHaystack(botName: string, task: BotTaskBrief, tg?: TaskGraph): string {
+  const parts: string[] = [
+    botName,
+    task.title,
+    task.number ? `#${task.number}` : '',
+    task.currentStepLabel ?? '',
+    task.searchText ?? ''
+  ]
+  if (tg) {
+    for (const n of tg.nodes) {
+      if (n.title) parts.push(n.title)
+      if (n.workerGroupLabel) parts.push(n.workerGroupLabel)
+      if (n.workspaceId) parts.push(n.workspaceId)
+      if (n.links && n.links.length > 0) {
+        for (const l of n.links) {
+          parts.push(l.label, l.ref)
+        }
+      }
+      if (n.qaRounds && n.qaRounds.length > 0) {
+        for (const r of n.qaRounds) {
+          for (const p of r.prompts) parts.push(p)
+          if (r.context) parts.push(r.context)
+          if (r.answerText) parts.push(r.answerText)
+        }
+      } else if (n.kind === 'qa') {
+        if (n.qaQuestionPreview) parts.push(n.qaQuestionPreview)
+        if (n.qaAnswerPreview) parts.push(n.qaAnswerPreview)
+      }
+    }
+  }
+  return parts.join(' ').toLowerCase()
+}
+
+export function filterBriefsForQuery(
+  bot: BotSummary,
+  query: string,
+  taskGraphs?: Record<string, TaskGraph>
+): BotTaskBrief[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return bot.items
+  const tokens = q.split(/\s+/).filter(Boolean)
+  const botLower = bot.name.toLowerCase()
+  if (tokens.every((tok) => botLower.includes(tok))) return bot.items
   return bot.items.filter((task) => {
-    const hay = [
-      task.title,
-      task.number ? `#${task.number}` : '',
-      task.currentStepLabel ?? '',
-      task.searchText ?? ''
-    ]
-      .join(' ')
-      .toLowerCase()
-    return hay.includes(query)
+    const hay = buildTaskSearchHaystack(bot.name, task, taskGraphs?.[task.taskId])
+    return tokens.every((tok) => hay.includes(tok))
   })
 }
 
@@ -1451,6 +1573,14 @@ export function layoutUnifiedCanvas(
   options: UnifiedCanvasOptions = {}
 ): UnifiedCanvasGraph {
   const q = (options.searchQuery ?? '').trim().toLowerCase()
+  const queryTokens = q ? q.split(/\s+/).filter(Boolean) : []
+  const filter = options.filter
+  const statusFilter = filter?.statuses ?? []
+  const botIdFilter = filter?.botIds ?? []
+  const featureFilter = filter?.features ?? []
+  const hideIdleBots = Boolean(filter?.hideIdleBots)
+  const botIdFilterSet = botIdFilter.length > 0 ? new Set(botIdFilter) : null
+  const hasTaskFacetFilter = statusFilter.length > 0 || featureFilter.length > 0
   const workerGrouping: WorkerGroupingMode = options.workerGrouping ?? 'grouped'
   const qaDisplay: QaDisplayMode = options.qaDisplay ?? 'compact'
   const wrapMode: SpineWrapMode = options.wrapMode ?? 'none'
@@ -1462,7 +1592,25 @@ export function layoutUnifiedCanvas(
   const expandedSet = toStringSet(options.expandedTaskIds)
   const collapsedBotSet = toStringSet(options.collapsedBotIds)
 
-  // 1. Filter visible Bots & matched tasks
+  const emptyGraph = (): UnifiedCanvasGraph => ({
+    bots: [],
+    tasks: [],
+    chainNodes: [],
+    edges: [],
+    bands: [],
+    idleBotCount: 0,
+    taskedBotCount: 0,
+    activeBotCount: 0,
+    visibleTaskCount: 0,
+    expandedTaskIds: [],
+    crossEdgeCount: 0,
+    bounds: { width: 640, height: 360 },
+    focusBoxes: [],
+    primaryExpandedBoxes: [],
+    allBoxes: []
+  })
+
+  // 1. Filter visible Bots & matched tasks (AND composition across Bot, status, features, search & hideIdleBots)
   interface CandidateBot {
     bot: BotSummary
     matchedTasks: BotTaskBrief[]
@@ -1473,18 +1621,39 @@ export function layoutUnifiedCanvas(
   }
 
   const candidates: CandidateBot[] = []
+  let totalMatchedTasks = 0
   for (let idx = 0; idx < snapshot.bots.length; idx += 1) {
     const bot = snapshot.bots[idx]
-    const botNameMatches = q.length > 0 && bot.name.toLowerCase().includes(q)
-    const matchedTasks = filterBriefsForQuery(bot, q)
-    if (q.length > 0 && !botNameMatches && matchedTasks.length === 0) {
+    if (botIdFilterSet && !botIdFilterSet.has(bot.id)) {
       continue
     }
+    const botNameMatches =
+      queryTokens.length > 0 &&
+      queryTokens.every((tok) => bot.name.toLowerCase().includes(tok))
+    const queryMatchedTasks = filterBriefsForQuery(bot, q, snapshot.taskGraphs)
+    const matchedTasks = hasTaskFacetFilter
+      ? queryMatchedTasks.filter((t) =>
+          taskMatchesFilter(t, snapshot.taskGraphs[t.taskId], filter)
+        )
+      : queryMatchedTasks
+
+    if (hideIdleBots && matchedTasks.length === 0) {
+      continue
+    }
+    if (q.length > 0) {
+      if (hasTaskFacetFilter) {
+        if (matchedTasks.length === 0) continue
+      } else if (!botNameMatches && matchedTasks.length === 0) {
+        continue
+      }
+    }
+
+    totalMatchedTasks += matchedTasks.length
     const hasActive =
       matchedTasks.some(
         (t) => t.status === 'working' || t.status === 'needs_you' || t.status === 'waiting'
       ) ||
-      (!q && bot.workingCount + bot.needsYouCount + bot.waitingCount > 0)
+      (!q && !hasTaskFacetFilter && bot.workingCount + bot.needsYouCount + bot.waitingCount > 0)
     const latestTaskAt = matchedTasks.reduce((mx, t) => Math.max(mx, t.updatedAt), 0)
     candidates.push({
       bot,
@@ -1496,24 +1665,8 @@ export function layoutUnifiedCanvas(
     })
   }
 
-  if (candidates.length === 0) {
-    return {
-      bots: [],
-      tasks: [],
-      chainNodes: [],
-      edges: [],
-      bands: [],
-      idleBotCount: 0,
-      taskedBotCount: 0,
-      activeBotCount: 0,
-      visibleTaskCount: 0,
-      expandedTaskIds: [],
-      crossEdgeCount: 0,
-      bounds: { width: 640, height: 360 },
-      focusBoxes: [],
-      primaryExpandedBoxes: [],
-      allBoxes: []
-    }
+  if (candidates.length === 0 || (hasTaskFacetFilter && totalMatchedTasks === 0)) {
+    return emptyGraph()
   }
 
   const visibleBotIds = new Set(candidates.map((c) => c.bot.id))
@@ -1675,8 +1828,8 @@ export function layoutUnifiedCanvas(
     const botNodeId = `bot:${bot.id}`
     usedGlobalNodeIds.add(botNodeId)
 
-    // During search, automatically reveal matched tasks so matches are immediately visible
-    const isCollapsed = isIdle || (!q && collapsedBotSet.has(bot.id))
+    // During search or active facet filtering, automatically reveal matched tasks so matches are immediately visible
+    const isCollapsed = isIdle || (!q && !hasTaskFacetFilter && collapsedBotSet.has(bot.id))
     const summaryText = formatBotCardSummary(matchedTasks)
 
     if (isCollapsed) {

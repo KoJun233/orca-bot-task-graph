@@ -1,9 +1,19 @@
-export type TimeRange = 'active_24h' | 'active' | '7d' | 'all'
+export type TimeRange = 'active_24h' | 'active' | 'today' | '7d' | '30d' | 'all'
 export type ThemeOverride = 'auto' | 'dark' | 'light'
 export type CanvasViewMode = 'task' | 'topology'
 export type WorkerGroupingMode = 'grouped' | 'flat'
 export type SpineWrapMode = 'none' | 'decision' | 'viewport'
 export type QaDisplayMode = 'compact' | 'expanded'
+
+export type FilterStatusKey = 'working' | 'needs_you' | 'waiting' | 'done'
+export type FilterFeatureKey = 'has_mr' | 'has_cross_bot' | 'has_qa'
+
+export interface GraphFilterState {
+  statuses: FilterStatusKey[]
+  botIds: string[]
+  features: FilterFeatureKey[]
+  hideIdleBots: boolean
+}
 
 export type CrossBotRelationKind = 'handoff' | 'sync_back' | 'question'
 
@@ -365,6 +375,11 @@ export interface BotGraphDocument {
   qaDisplay?: QaDisplayMode
   showCrossBotLines?: boolean
   showDisplaySettings?: boolean
+  showFilterPopover?: boolean
+  filterStatuses?: FilterStatusKey[]
+  filterBotIds?: string[]
+  filterFeatures?: FilterFeatureKey[]
+  hideIdleBots?: boolean
   snapshot?: GraphSnapshot
 }
 

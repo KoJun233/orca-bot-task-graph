@@ -18,6 +18,8 @@
   --btg-accent: var(--orca-accent, rgba(59, 130, 246, 0.14));
   --btg-accent-fg: var(--orca-accent-foreground, #e8eef6);
   --btg-ring: var(--orca-ring, #60a5fa);
+  --btg-badge-bg: #2563eb;
+  --btg-badge-fg: #ffffff;
   --btg-radius: var(--orca-radius, 10px);
   --btg-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
@@ -81,6 +83,8 @@ html.light {
   --btg-border-subtle: color-mix(in srgb, var(--btg-border) 78%, transparent);
 
   --st-working: #0284c7;
+  --btg-badge-bg: #0284c7;
+  --btg-badge-fg: #ffffff;
   --st-working-ink: #0369a1;
   --st-working-soft: color-mix(in srgb, #0284c7 10%, var(--btg-surface));
   --st-working-border: color-mix(in srgb, #0284c7 48%, var(--btg-border));
@@ -144,6 +148,8 @@ html[data-theme-override="dark"] {
   --btg-accent: rgba(59, 130, 246, 0.15);
   --btg-accent-fg: #f8fafc;
   --btg-ring: #60a5fa;
+  --btg-badge-bg: #2563eb;
+  --btg-badge-fg: #ffffff;
 
   --st-working: #38bdf8;
   --st-working-ink: #7dd3fc;
@@ -206,8 +212,12 @@ html[data-theme-override="light"] {
   --btg-accent: rgba(15, 23, 42, 0.055);
   --btg-accent-fg: #0f172a;
   --btg-ring: #2563eb;
+  --btg-badge-bg: #0284c7;
+  --btg-badge-fg: #ffffff;
 
   --st-working: #0284c7;
+  --btg-badge-bg: #0284c7;
+  --btg-badge-fg: #ffffff;
   --st-working-ink: #0369a1;
   --st-working-soft: #eef7fd;
   --st-working-border: #b6def8;
@@ -281,6 +291,29 @@ input {
   font-family: inherit;
   font-synthesis-weight: none;
   color: inherit;
+}
+
+/* Eliminate native browser orange focus rings on mouse click; keep crisp accessible blue ring strictly for keyboard :focus-visible */
+button:focus,
+[role="tab"]:focus,
+[role="switch"]:focus,
+summary:focus {
+  outline: none;
+}
+
+button:focus:not(:focus-visible),
+[role="tab"]:focus:not(:focus-visible),
+[role="switch"]:focus:not(:focus-visible),
+summary:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+[role="tab"]:focus-visible,
+[role="switch"]:focus-visible,
+summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--btg-ring) 46%, transparent);
 }
 
 /* Custom subtle scrollbars */

@@ -1,28 +1,15 @@
-import type { QaDisplayMode, SpineWrapMode, WorkerGroupingMode } from '../protocol.ts'
-
 export interface DisplayPrefs {
-  workerGrouping: WorkerGroupingMode
-  qaDisplay: QaDisplayMode
-  wrapMode: SpineWrapMode
   showCrossBotLines: boolean
 }
 
 export const DISPLAY_PREFS_STORAGE_KEY = 'btg.displayPrefs.v2'
 
 export const DEFAULT_DISPLAY_PREFS: Readonly<DisplayPrefs> = Object.freeze({
-  workerGrouping: 'grouped',
-  qaDisplay: 'compact',
-  wrapMode: 'none',
   showCrossBotLines: true
 })
 
 export function isDefaultDisplayPrefs(prefs: DisplayPrefs): boolean {
-  return (
-    prefs.workerGrouping === DEFAULT_DISPLAY_PREFS.workerGrouping &&
-    prefs.qaDisplay === DEFAULT_DISPLAY_PREFS.qaDisplay &&
-    prefs.wrapMode === DEFAULT_DISPLAY_PREFS.wrapMode &&
-    prefs.showCrossBotLines === DEFAULT_DISPLAY_PREFS.showCrossBotLines
-  )
+  return prefs.showCrossBotLines === DEFAULT_DISPLAY_PREFS.showCrossBotLines
 }
 
 export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
@@ -30,23 +17,11 @@ export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
     return { ...DEFAULT_DISPLAY_PREFS }
   }
   const obj = raw as Record<string, unknown>
-  const workerGrouping: WorkerGroupingMode =
-    obj.workerGrouping === 'flat' || obj.workerGrouping === 'grouped'
-      ? obj.workerGrouping
-      : DEFAULT_DISPLAY_PREFS.workerGrouping
-  const qaDisplay: QaDisplayMode =
-    obj.qaDisplay === 'expanded' || obj.qaDisplay === 'compact'
-      ? obj.qaDisplay
-      : DEFAULT_DISPLAY_PREFS.qaDisplay
-  const wrapMode: SpineWrapMode =
-    obj.wrapMode === 'none' || obj.wrapMode === 'viewport' || obj.wrapMode === 'decision'
-      ? obj.wrapMode
-      : DEFAULT_DISPLAY_PREFS.wrapMode
   const showCrossBotLines: boolean =
     typeof obj.showCrossBotLines === 'boolean'
       ? obj.showCrossBotLines
       : DEFAULT_DISPLAY_PREFS.showCrossBotLines
-  return { workerGrouping, qaDisplay, wrapMode, showCrossBotLines }
+  return { showCrossBotLines }
 }
 
 export function loadDisplayPrefs(

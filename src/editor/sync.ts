@@ -1,9 +1,23 @@
-import type { BotGraphDocument, CanvasViewMode } from '../protocol.ts'
+import type {
+  BotGraphDocument,
+  CanvasViewMode,
+  FilterFeatureKey,
+  FilterStatusKey,
+  TimeRange
+} from '../protocol.ts'
 
 export const DEFAULT_BOTGRAPH_DOC: BotGraphDocument = {
   kind: 'bot-task-graph',
   version: 1,
   mode: 'live'
+}
+
+const VALID_TIME_RANGES = new Set<string>(['active_24h', 'active', 'today', '7d', '30d', 'all'])
+const VALID_FILTER_STATUSES = new Set<string>(['working', 'needs_you', 'waiting', 'done'])
+const VALID_FILTER_FEATURES = new Set<string>(['has_mr', 'has_cross_bot', 'has_qa'])
+
+function normalizeTimeRange(raw: unknown): TimeRange | undefined {
+  return typeof raw === 'string' && VALID_TIME_RANGES.has(raw) ? (raw as TimeRange) : undefined
 }
 
 function normalizeViewMode(raw: unknown): CanvasViewMode | undefined {
@@ -30,7 +44,7 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
         version: typeof parsed.version === 'number' ? parsed.version : 1,
         mode: parsed.mode === 'snapshot' ? 'snapshot' : 'live',
         view: normalizeViewMode(parsed.view),
-        range: parsed.range,
+        range: normalizeTimeRange(parsed.range),
         themeOverride:
           parsed.themeOverride === 'dark' || parsed.themeOverride === 'light'
             ? parsed.themeOverride
@@ -64,6 +78,23 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
           typeof parsed.showCrossBotLines === 'boolean' ? parsed.showCrossBotLines : undefined,
         showDisplaySettings:
           typeof parsed.showDisplaySettings === 'boolean' ? parsed.showDisplaySettings : undefined,
+        showFilterPopover:
+          typeof parsed.showFilterPopover === 'boolean' ? parsed.showFilterPopover : undefined,
+        filterStatuses: Array.isArray(parsed.filterStatuses)
+          ? parsed.filterStatuses.filter(
+              (v): v is FilterStatusKey =>
+                typeof v === 'string' && VALID_FILTER_STATUSES.has(v)
+            )
+          : undefined,
+        filterBotIds: normalizeStringArray(parsed.filterBotIds),
+        filterFeatures: Array.isArray(parsed.filterFeatures)
+          ? parsed.filterFeatures.filter(
+              (v): v is FilterFeatureKey =>
+                typeof v === 'string' && VALID_FILTER_FEATURES.has(v)
+            )
+          : undefined,
+        hideIdleBots:
+          typeof parsed.hideIdleBots === 'boolean' ? parsed.hideIdleBots : undefined,
         snapshot: parsed.snapshot
       }
     }

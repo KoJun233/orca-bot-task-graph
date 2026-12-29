@@ -1,10 +1,17 @@
 import { afterEach, assert, test } from 'orca/testing'
 import { DatabaseSync } from 'node:sqlite'
 import { collectLocalBotData } from '../collector.ts'
-import { buildGraphSnapshot, classifyCrossBotRelation, extractWorktreeLabel, pickDefaultTaskId } from '../graph-builder.ts'
+import {
+  buildGraphSnapshot,
+  classifyCrossBotRelation,
+  extractWorktreeLabel,
+  pickDefaultTaskId,
+  startOfLocalDayMs
+} from '../graph-builder.ts'
 import {
   buildDisplayTaskGraph,
   computeCanvasMaxRowWidth,
+  computeFilterOptionCounts,
   computeFitViewport,
   computeQaNodeWidth,
   computeUnifiedFocusViewport,
@@ -18,6 +25,7 @@ import {
   L2_WORKER_CONTAINER_WIDTH,
   layoutTaskGraph,
   layoutUnifiedCanvas,
+  pickPriorityTaskFromList,
   shouldShowEdgeLabel,
   UNIFIED_BOT_HEIGHT,
   UNIFIED_BOT_WIDTH,
@@ -1312,4 +1320,173 @@ test('Same-Worker multi-round follow_ups fold into 1 vertical Worker Container w
       }
     }
   }
+})
+
+test('6 time ranges (including today & 30d), composite AND filters, hideIdleBots, Q&A + MR/PR search, and empty states work accurately', async () => {
+  env = createRichFixtureEnv()
+  const now = env.nowMs
+  const todayStart = startOfLocalDayMs(now)
+  const DAY = 24 * 3_600_000
+
+  // Inject timezone-safe boundary tasks:
+  // - Item 107: done 30 minutes BEFORE local midnight (within 24h -> IN active_24h, NOT in today!)
+  // - Item 108: done 45 days ago (OUTSIDE 30d -> ONLY in all!)
+  // - Add structured answered Q&A onto item-101 so we can verify Q&A question & owner reply keyword search!
+  {
+    const db = new DatabaseSync(env.paths.botItemsDb)
+    const yesterdayLate = Math.min(todayStart - 30 * 60_000, now - 10 * 3_600_000)
+    // Ensure yesterdayLate is strictly within 24h of now AND strictly before local midnight
+    const safeYesterday =
+      now - yesterdayLate < DAY ? yesterdayLate : todayStart - 5 * 60_000
+    db.prepare(
+      `INSERT INTO items (uid, number, owner_bot_id, chat_id, source, title, status, last_activity_at, created_at, updated_at, closed_at)
+       VALUES ('item-107', 107, 'bot-docs', 'sess-docs-1', 'chat', '昨晚发布前文档校对', 'done', ?, ?, ?, ?)`
+    ).run(safeYesterday, safeYesterday - 600_000, safeYesterday, safeYesterday)
+
+    const old45d = now - 45 * DAY
+    db.prepare(
+      `INSERT INTO items (uid, number, owner_bot_id, chat_id, source, title, status, last_activity_at, created_at, updated_at, closed_at)
+       VALUES ('item-108', 108, 'bot-ops', 'sess-ops-1', 'chat', '季度历史告警规则归档', 'done', ?, ?, ?, ?)`
+    ).run(old45d, old45d - 600_000, old45d, old45d)
+
+    // Ensure item-104 is strictly after todayStart (today) regardless of CI timezone
+    const todayTs = Math.max(todayStart + 15 * 60_000, now - 30 * 60_000)
+    db.prepare(
+      `UPDATE items SET last_activity_at = ?, updated_at = ?, closed_at = ? WHERE uid = 'item-104'`
+    ).run(todayTs, todayTs, todayTs)
+
+    // Structured Q&A pair on item-101 with distinct searchable question & owner answer keywords
+    db.prepare(
+      `INSERT INTO item_events (id, item_uid, kind, actor, data, created_at) VALUES (?, 'item-101', 'commented', ?, ?, ?)`
+    ).run(
+      880,
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '请确认缓存分片策略',
+        ask: {
+          context: '一致性哈希环节点数量评估',
+          questions: [{ prompt: '缓存分片算法采用一致性哈希还是取模分片？' }]
+        }
+      }),
+      now - 70 * 60_000
+    )
+    db.prepare(
+      `INSERT INTO item_events (id, item_uid, kind, actor, data, created_at) VALUES (?, 'item-101', 'commented', '{"kind":"owner"}', ?, ?)`
+    ).run(
+      881,
+      JSON.stringify({ text: '拍板采用虚拟节点一致性哈希方案。', answers: 'e880' }),
+      now - 68 * 60_000
+    )
+    db.close()
+  }
+
+  const data = await collectLocalBotData({ paths: env.paths })
+  const itemNums = (snap: ReturnType<typeof buildGraphSnapshot>) =>
+    Object.values(snap.taskGraphs)
+      .map((tg) => tg.itemNumber)
+      .filter((n): n is number => n !== undefined)
+      .sort((a, b) => a - b)
+
+  const snapActive = buildGraphSnapshot(data, { range: 'active', nowMs: now })
+  const snapToday = buildGraphSnapshot(data, { range: 'today', nowMs: now })
+  const snap24h = buildGraphSnapshot(data, { range: 'active_24h', nowMs: now })
+  const snap7d = buildGraphSnapshot(data, { range: '7d', nowMs: now })
+  const snap30d = buildGraphSnapshot(data, { range: '30d', nowMs: now })
+  const snapAll = buildGraphSnapshot(data, { range: 'all', nowMs: now })
+
+  assert.deepEqual(itemNums(snapActive), [101, 102, 103])
+  assert.deepEqual(itemNums(snapToday), [101, 102, 103, 104])
+  assert.deepEqual(itemNums(snap24h), [101, 102, 103, 104, 107])
+  assert.deepEqual(itemNums(snap7d), [101, 102, 103, 104, 105, 107])
+  assert.deepEqual(itemNums(snap30d), [101, 102, 103, 104, 105, 106, 107])
+  assert.deepEqual(itemNums(snapAll), [101, 102, 103, 104, 105, 106, 107, 108])
+
+  // Verify option counts helper on snap24h
+  const counts = computeFilterOptionCounts(snap24h)
+  assert.equal(counts.totalTasks, 5)
+  assert.equal(counts.statuses.working, 1)
+  assert.equal(counts.statuses.needs_you, 1)
+  assert.equal(counts.statuses.waiting, 1)
+  assert.equal(counts.statuses.done, 2)
+  assert.equal(counts.features.has_mr, 2) // #101, #104
+  assert.equal(counts.features.has_qa, 2) // #101 (answered QA), #102 (pending needs_you)
+  assert.ok(counts.features.has_cross_bot >= 3) // #101, #102, #103, #104
+
+  // 1. Status multi-select (working + needs_you) with hideIdleBots=false vs hideIdleBots=true
+  const gStatusShowIdle = layoutUnifiedCanvas(snap24h, {
+    filter: { statuses: ['working', 'needs_you'], hideIdleBots: false }
+  })
+  assert.deepEqual(
+    gStatusShowIdle.tasks.map((t) => t.itemNumber).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    [101, 102]
+  )
+  assert.equal(gStatusShowIdle.taskedBotCount, 2)
+  assert.equal(gStatusShowIdle.idleBotCount, 2) // DocsBot & OpsBot have 0 matching tasks under this filter
+
+  const gStatusHideIdle = layoutUnifiedCanvas(snap24h, {
+    filter: { statuses: ['working', 'needs_you'], hideIdleBots: true }
+  })
+  assert.equal(gStatusHideIdle.bots.length, 2)
+  assert.equal(gStatusHideIdle.idleBotCount, 0)
+  assert.deepEqual(
+    gStatusHideIdle.bots.map((b) => b.botName).sort(),
+    ['ApiBot', 'PlannerBot']
+  )
+
+  // 2. Specified Bot multi-select + feature AND combo (ApiBot + has_mr + has_qa => strictly #101!)
+  const gCombo = layoutUnifiedCanvas(snap24h, {
+    expandedTaskIds: ['item:item-101'],
+    filter: {
+      botIds: ['bot-api', 'bot-planner'],
+      features: ['has_mr', 'has_qa'],
+      hideIdleBots: true
+    }
+  })
+  assert.equal(gCombo.bots.length, 1)
+  assert.equal(gCombo.bots[0].botName, 'ApiBot')
+  assert.deepEqual(gCombo.tasks.map((t) => t.itemNumber), [101])
+  assert.equal(gCombo.crossEdgeCount, 0, 'Hidden peer Bots must not emit dangling cross-Bot corridor arcs')
+
+  // 3. has_cross_bot feature filter
+  const gCross = layoutUnifiedCanvas(snap24h, {
+    filter: { features: ['has_cross_bot'], hideIdleBots: true }
+  })
+  assert.ok(gCross.tasks.some((t) => t.itemNumber === 101))
+  assert.ok(gCross.tasks.some((t) => t.itemNumber === 103))
+  assert.equal(gCross.tasks.some((t) => t.itemNumber === 107), false)
+
+  // 4. Priority auto-expansion picker on filtered subset (needs_you > waiting > done)
+  const gNoWorking = layoutUnifiedCanvas(snap24h, {
+    filter: { statuses: ['waiting', 'done'], hideIdleBots: true }
+  })
+  assert.equal(pickPriorityTaskFromList(gNoWorking.tasks), 'item:item-103')
+
+  // 5. Enhanced search: matches Q&A question prompt, Q&A owner reply, MR/PR link/label, and multi-token AND
+  const gSearchQaQuestion = layoutUnifiedCanvas(snap24h, { searchQuery: '取模分片' })
+  assert.deepEqual(gSearchQaQuestion.tasks.map((t) => t.itemNumber), [101])
+
+  const gSearchQaAnswer = layoutUnifiedCanvas(snap24h, { searchQuery: '虚拟节点一致性哈希' })
+  assert.deepEqual(gSearchQaAnswer.tasks.map((t) => t.itemNumber), [101])
+
+  const gSearchMrUrl = layoutUnifiedCanvas(snap24h, { searchQuery: 'merge_requests/19' })
+  assert.deepEqual(gSearchMrUrl.tasks.map((t) => t.itemNumber), [104])
+
+  const gSearchMrLabel = layoutUnifiedCanvas(snap24h, { searchQuery: 'MR !42' })
+  assert.deepEqual(gSearchMrLabel.tasks.map((t) => t.itemNumber), [101])
+
+  const gSearchMultiToken = layoutUnifiedCanvas(snap24h, { searchQuery: 'ApiBot demo-sdk' })
+  assert.deepEqual(gSearchMultiToken.tasks.map((t) => t.itemNumber), [104])
+
+  // 6. Zero-match empty state (both contradictory filter combo and non-existent search)
+  const gEmptyFilter = layoutUnifiedCanvas(snap24h, {
+    filter: { statuses: ['waiting'], features: ['has_mr'] }
+  })
+  assert.equal(gEmptyFilter.bots.length, 0)
+  assert.equal(gEmptyFilter.visibleTaskCount, 0)
+
+  const gEmptySearch = layoutUnifiedCanvas(snap24h, {
+    searchQuery: 'definitely-nonexistent-keyword-xyz'
+  })
+  assert.equal(gEmptySearch.bots.length, 0)
+  assert.equal(gEmptySearch.visibleTaskCount, 0)
 })

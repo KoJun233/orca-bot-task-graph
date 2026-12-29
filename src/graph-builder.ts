@@ -42,6 +42,12 @@ export { pickDefaultTaskId }
 const HOUR_MS = 3_600_000
 const DAY_MS = 24 * HOUR_MS
 const SEVEN_DAYS_MS = 7 * DAY_MS
+const THIRTY_DAYS_MS = 30 * DAY_MS
+
+export function startOfLocalDayMs(nowMs: number): number {
+  const d = new Date(nowMs)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+}
 
 const ACTIVE_ITEM_STATUSES = new Set<RawItem['status']>([
   'working',
@@ -417,7 +423,9 @@ function isInTimeRange(
     status === 'working' || status === 'needs_you' || status === 'waiting' || status === 'planned'
   if (range === 'active') return isActive
   if (range === 'active_24h') return isActive || nowMs - timestampMs <= DAY_MS
+  if (range === 'today') return isActive || timestampMs >= startOfLocalDayMs(nowMs)
   if (range === '7d') return isActive || nowMs - timestampMs <= SEVEN_DAYS_MS
+  if (range === '30d') return isActive || nowMs - timestampMs <= THIRTY_DAYS_MS
   return true
 }
 
@@ -631,7 +639,8 @@ export function buildGraphSnapshot(
   }
 
   // Select visible items for the chosen time range (generous limits for scrollable L1 card wall!)
-  const maxVisibleItems = range === 'all' ? 250 : range === '7d' ? 150 : 80
+  const maxVisibleItems =
+    range === 'all' ? 250 : range === '30d' ? 200 : range === '7d' ? 150 : 80
   const visibleItems = data.items
     .filter((item) => {
       const ts = Math.max(item.lastActivityAt, item.updatedAt, item.closedAt ?? 0)
@@ -744,8 +753,9 @@ export function buildGraphSnapshot(
     })
 
     for (const r of rounds) {
-      for (const p of r.prompts) searchTokens.push(truncateText(p, 80))
-      if (r.answerText) searchTokens.push(truncateText(r.answerText, 80))
+      for (const p of r.prompts) searchTokens.push(truncateText(p, 260))
+      if (r.context) searchTokens.push(truncateText(r.context, 240))
+      if (r.answerText) searchTokens.push(truncateText(r.answerText, 400))
     }
 
     const primaryPrompt = last.prompts[0] ?? truncateText(last.context, 80) ?? '等待确认决策'
@@ -869,6 +879,9 @@ export function buildGraphSnapshot(
     searchTokens.push(cleanedTitle)
     if (dispatch.model) searchTokens.push(dispatch.model)
     if (dispatch.agent) searchTokens.push(dispatch.agent)
+    const wtSearchLabel = workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId)
+    if (wtSearchLabel) searchTokens.push(wtSearchLabel)
+    if (dispatch.worktreeId) searchTokens.push(truncateText(dispatch.worktreeId, 160))
 
     const workerTimeline: TimelineEntry[] = [
       {
@@ -1160,8 +1173,19 @@ export function buildGraphSnapshot(
         label: extractLinkLabel(l)
       }))
 
+    const isMrPrLink = (l: ExternalLinkRef): boolean =>
+      l.kind === 'pr' ||
+      l.label.startsWith('MR ') ||
+      l.label.startsWith('PR ') ||
+      /merge_requests\/|\/pull\//i.test(l.ref)
+    const hasMrPrLink = externalLinks.some(isMrPrLink)
+
     const taskId = `item:${item.uid}`
     const searchTokens: string[] = [botName, `#${item.number}`, item.title]
+    for (const lnk of externalLinks) {
+      searchTokens.push(lnk.label)
+      searchTokens.push(truncateText(lnk.ref, 200))
+    }
 
     const latestComment = [...events].reverse().find((ev) => ev.kind === 'commented')
     const latestCommentText = latestComment
@@ -1229,7 +1253,7 @@ export function buildGraphSnapshot(
       subagentCount: 0,
       crossBotCount: 0,
       crossBotKinds: [],
-      hasMrLink: externalLinks.length > 0,
+      hasMrLink: hasMrPrLink,
       workspaceId: bot?.workspaceId
     }
 
@@ -1609,6 +1633,7 @@ export function buildGraphSnapshot(
           String(safeParseObj(latestNy?.data ?? '{}').note ?? '').trim() ||
           truncateText(String(safeParseObj(prevBotComment?.data ?? '{}').text ?? ''), 120) ||
           '等待主人决策拍板'
+        searchTokens.push(truncateText(note, 200))
         const at = latestNy?.createdAt ?? item.updatedAt
         addTaskNode(tb, {
           id: nyId,
@@ -2064,10 +2089,13 @@ export function buildGraphSnapshot(
   const crossEvents: CrossEvent[] = []
   const msgById = new Map(data.crossMessages.map((m) => [m.id, m]))
 
+  const todayStartMs = startOfLocalDayMs(nowMs)
   for (const msg of data.crossMessages) {
     const inWindow =
       range === 'all' ||
+      (range === '30d' && nowMs - msg.createdAt <= THIRTY_DAYS_MS) ||
       (range === '7d' && nowMs - msg.createdAt <= SEVEN_DAYS_MS) ||
+      (range === 'today' && msg.createdAt >= todayStartMs) ||
       (range === 'active_24h' && nowMs - msg.createdAt <= DAY_MS) ||
       (range === 'active' && nowMs - msg.createdAt <= 6 * HOUR_MS)
     if (!inWindow) continue
@@ -2101,7 +2129,9 @@ export function buildGraphSnapshot(
     if (msgById.has(del.messageId)) continue
     const inWindow =
       range === 'all' ||
+      (range === '30d' && nowMs - del.lastAt <= THIRTY_DAYS_MS) ||
       (range === '7d' && nowMs - del.lastAt <= SEVEN_DAYS_MS) ||
+      (range === 'today' && del.lastAt >= todayStartMs) ||
       (range === 'active_24h' && nowMs - del.lastAt <= DAY_MS)
     if (!inWindow) continue
     const fromEnd = resolveCrossEnd(del.source, undefined, del.lastAt)

@@ -11,6 +11,17 @@ import {
   saveDisplayPrefs
 } from '../editor/display-prefs.ts'
 import {
+  countActiveFilters,
+  createDefaultFilterState,
+  FILTER_STATE_STORAGE_KEY,
+  hasAnyActiveCriteria,
+  isDefaultFilterState,
+  loadFilterState,
+  normalizeFilterState,
+  pruneFilterBotIds,
+  saveFilterState
+} from '../editor/filter-state.ts'
+import {
   createQaPopoverController,
   formatQaCompactLabel,
   formatQaHoverAnswer,
@@ -493,24 +504,43 @@ test('HTML & CSS enforce CJK-first font stack, anti-aliasing, font-weight 500 ti
   assert.match(canvasCss, /\.tree-task-title\s*\{[^}]*font-weight:\s*500;/s)
   assert.match(canvasCss, /\.node-title\s*\{[^}]*font-weight:\s*500;/s)
 
-  // 5. v0.4.0 structural invariants: 100% full-canvas (no left sidebar, no dual-mode tabs),
-  // unified topbar range/search/display settings, cross-Bot toggle + quick expand actions,
-  // body-mounted QA popover, Worker Container styling, and overlay inspector drawer
-  assert.equal(html.includes('id="sidebar"'), false, 'Left sidebar must be completely removed in v0.4.0')
+  // 5. v0.4.1 structural invariants: 100% full-canvas (no left sidebar, no dual-mode tabs),
+  // 6 time ranges, composite filter popover, simplified 3-item display popover (old 3 radio groups removed),
+  // focus-visible discipline (no orange focus ring on mouse click), and search clear button
+  assert.equal(html.includes('id="sidebar"'), false, 'Left sidebar must be completely removed')
   assert.equal(html.includes('id="btn-toggle-sidebar"'), false, 'Sidebar toggle button must be removed')
   assert.equal(html.includes('id="mode-switch"'), false, 'Dual-view mode switcher must be removed')
   assert.ok(html.includes('id="range-segment"'))
+  for (const r of ['active_24h', 'active', 'today', '7d', '30d', 'all']) {
+    assert.ok(html.includes(`data-range="${r}"`), `Missing time range button: ${r}`)
+  }
+  assert.ok(html.includes('id="btn-filter"'))
+  assert.ok(html.includes('id="filter-count-badge"'))
+  assert.ok(html.includes('id="btn-quick-reset-filters"'))
+  assert.ok(html.includes('id="filter-popover"'))
+  assert.ok(html.includes('id="filter-status-chips"'))
+  assert.ok(html.includes('id="filter-bot-chips"'))
+  assert.ok(html.includes('id="filter-feature-chips"'))
+  assert.ok(html.includes('id="btn-toggle-hide-idle"'))
+  assert.ok(html.includes('id="filter-hit-summary"'))
+  assert.ok(html.includes('id="btn-reset-all-filters"'))
   assert.ok(html.includes('id="search-input"'))
+  assert.ok(html.includes('id="btn-clear-search"'))
   assert.ok(html.includes('id="btg-qa-popover"'))
   assert.ok(html.includes('id="display-settings-popover"'))
-  assert.ok(html.includes('data-worker-grouping="grouped"'))
-  assert.ok(html.includes('data-qa-display="compact"'))
-  assert.ok(html.includes('data-wrap-mode="none"'))
-  assert.ok(html.includes('data-wrap-mode="decision"'))
-  assert.ok(html.includes('data-wrap-mode="viewport"'))
+  // Old 3 display radio groups must be completely removed from display settings UI
+  assert.equal(html.includes('data-worker-grouping='), false, 'Old worker-grouping UI must be removed')
+  assert.equal(html.includes('data-qa-display='), false, 'Old qa-display UI must be removed')
+  assert.equal(html.includes('data-wrap-mode='), false, 'Old wrap-mode UI must be removed')
+  // Only the 3 core display controls remain
   assert.ok(html.includes('id="btn-toggle-cross-bot"'))
   assert.ok(html.includes('id="btn-keep-single-expanded"'))
   assert.ok(html.includes('id="btn-collapse-all-chains"'))
+  // Focus ring rules: suppress native click outline while preserving :focus-visible
+  assert.match(themeCss, /button:focus:not\(:focus-visible\)/)
+  assert.match(themeCss, /button:focus-visible/)
+  assert.match(canvasCss, /\.topbar button:focus:not\(:focus-visible\)/)
+  assert.match(canvasCss, /\.filter-popover\s*\{/)
   assert.match(canvasCss, /\.btg-qa-popover\s*\{[^}]*position:\s*fixed;[^}]*pointer-events:\s*none;/s)
   assert.match(canvasCss, /\.g-node\.kind-worker-container\s*\{/s)
   assert.match(canvasCss, /\.g-node\.kind-tree-bot\s*\{/s)
@@ -908,7 +938,7 @@ test('QA hover overview popover renders multi-round summary, clamps inside viewp
   assert.equal(popoverEl.classList.contains('visible'), true)
 })
 
-test('DisplayPrefs persists user customization to localStorage and normalizes invalid payloads cleanly', () => {
+test('Simplified DisplayPrefs persists showCrossBotLines cleanly and ignores removed legacy keys', () => {
   const mem = new Map<string, string>()
   const storage = {
     getItem: (k: string) => mem.get(k) ?? null,
@@ -917,39 +947,89 @@ test('DisplayPrefs persists user customization to localStorage and normalizes in
     }
   }
 
-  // Defaults (v2 storage key smoothly upgrades previous v1 defaults to wrapMode='none' & showCrossBotLines=true)
   assert.equal(DISPLAY_PREFS_STORAGE_KEY, 'btg.displayPrefs.v2')
-  assert.equal(DEFAULT_DISPLAY_PREFS.wrapMode, 'none')
-  assert.equal(DEFAULT_DISPLAY_PREFS.showCrossBotLines, true)
-  mem.set('btg.displayPrefs.v1', JSON.stringify({ workerGrouping: 'grouped', qaDisplay: 'compact', wrapMode: 'decision' }))
-  assert.deepEqual(loadDisplayPrefs(storage), DEFAULT_DISPLAY_PREFS)
+  assert.deepEqual(DEFAULT_DISPLAY_PREFS, { showCrossBotLines: true })
+  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true })
   assert.equal(isDefaultDisplayPrefs(DEFAULT_DISPLAY_PREFS), true)
 
-  // Save custom combination & reload (including cross-Bot toggle + all 3 wrapModes)
-  const custom = {
-    workerGrouping: 'flat' as const,
-    qaDisplay: 'expanded' as const,
-    wrapMode: 'decision' as const,
-    showCrossBotLines: false
-  }
+  // Save custom toggle & reload
+  const custom = { showCrossBotLines: false }
   saveDisplayPrefs(custom, storage)
   assert.ok(mem.has(DISPLAY_PREFS_STORAGE_KEY))
   assert.deepEqual(loadDisplayPrefs(storage), custom)
   assert.equal(isDefaultDisplayPrefs(custom), false)
 
-  // Malformed or partial payloads normalize cleanly without throwing
+  // Legacy payloads containing old keys normalize strictly to { showCrossBotLines }
+  assert.deepEqual(
+    normalizeDisplayPrefs({
+      workerGrouping: 'flat',
+      qaDisplay: 'expanded',
+      wrapMode: 'viewport',
+      showCrossBotLines: false
+    }),
+    { showCrossBotLines: false }
+  )
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision' }), { showCrossBotLines: true })
+
+  // Malformed JSON falls back safely
   mem.set(DISPLAY_PREFS_STORAGE_KEY, '{broken-json')
-  assert.deepEqual(loadDisplayPrefs(storage), DEFAULT_DISPLAY_PREFS)
-  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'viewport', qaDisplay: 'invalid' }), {
-    workerGrouping: 'grouped',
-    qaDisplay: 'compact',
-    wrapMode: 'viewport',
-    showCrossBotLines: true
-  })
-  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'none', showCrossBotLines: false }), {
-    workerGrouping: 'grouped',
-    qaDisplay: 'compact',
-    wrapMode: 'none',
-    showCrossBotLines: false
-  })
+  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true })
+})
+
+test('FilterState persists multi-facet selections, normalizes invalid tokens, counts active conditions, and prunes stale botIds', () => {
+  const mem = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v)
+    }
+  }
+
+  assert.equal(FILTER_STATE_STORAGE_KEY, 'btg.filterState.v1')
+  const def = createDefaultFilterState()
+  assert.deepEqual(loadFilterState(storage), def)
+  assert.equal(countActiveFilters(def), 0)
+  assert.equal(isDefaultFilterState(def), true)
+  assert.equal(hasAnyActiveCriteria(def, '', 'active_24h'), false)
+  assert.equal(hasAnyActiveCriteria(def, 'MR', 'active_24h'), true)
+  assert.equal(hasAnyActiveCriteria(def, '', '30d'), true)
+
+  // Save multi-facet combination (1 status + 1 bot + 1 feature + hideIdleBots => 4)
+  const custom = {
+    statuses: ['working' as const],
+    botIds: ['bot-api'],
+    features: ['has_mr' as const],
+    hideIdleBots: true
+  }
+  saveFilterState(custom, storage)
+  assert.deepEqual(loadFilterState(storage), custom)
+  assert.equal(countActiveFilters(custom), 4)
+  assert.equal(isDefaultFilterState(custom), false)
+
+  // Deduplicates and drops invalid status/feature tokens
+  assert.deepEqual(
+    normalizeFilterState({
+      statuses: ['working', 'working', 'bogus', 'done'],
+      botIds: ['bot-a', '', 'bot-a', 'bot-b'],
+      features: ['has_qa', 'unknown', 'has_mr', 'has_qa'],
+      hideIdleBots: true
+    }),
+    {
+      statuses: ['working', 'done'],
+      botIds: ['bot-a', 'bot-b'],
+      features: ['has_qa', 'has_mr'],
+      hideIdleBots: true
+    }
+  )
+
+  // Prunes vanished bot IDs without losing valid ones
+  const pruned = pruneFilterBotIds(
+    { statuses: [], botIds: ['bot-api', 'bot-deleted'], features: ['has_mr'], hideIdleBots: false },
+    new Set(['bot-api', 'bot-planner'])
+  )
+  assert.deepEqual(pruned.botIds, ['bot-api'])
+
+  // Broken storage JSON falls back safely
+  mem.set(FILTER_STATE_STORAGE_KEY, '{not-json')
+  assert.deepEqual(loadFilterState(storage), def)
 })
