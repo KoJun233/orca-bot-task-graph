@@ -35,6 +35,23 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
         selectedNodeId: parsed.selectedNodeId,
         sidebarCollapsed: typeof parsed.sidebarCollapsed === 'boolean' ? parsed.sidebarCollapsed : undefined,
         pinnedTooltipTerm: typeof parsed.pinnedTooltipTerm === 'string' ? parsed.pinnedTooltipTerm : undefined,
+        previewQaNodeId: typeof parsed.previewQaNodeId === 'string' ? parsed.previewQaNodeId : undefined,
+        workerGrouping:
+          parsed.workerGrouping === 'grouped' || parsed.workerGrouping === 'flat'
+            ? parsed.workerGrouping
+            : undefined,
+        wrapMode:
+          parsed.wrapMode === 'none' ||
+          parsed.wrapMode === 'decision' ||
+          parsed.wrapMode === 'viewport'
+            ? parsed.wrapMode
+            : undefined,
+        qaDisplay:
+          parsed.qaDisplay === 'compact' || parsed.qaDisplay === 'expanded'
+            ? parsed.qaDisplay
+            : undefined,
+        showDisplaySettings:
+          typeof parsed.showDisplaySettings === 'boolean' ? parsed.showDisplaySettings : undefined,
         snapshot: parsed.snapshot
       }
     }

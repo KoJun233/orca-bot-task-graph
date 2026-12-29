@@ -1,14 +1,23 @@
 import { afterEach, assert, test } from 'orca/testing'
 import { DatabaseSync } from 'node:sqlite'
 import { collectLocalBotData } from '../collector.ts'
-import { buildGraphSnapshot, classifyCrossBotRelation, pickDefaultTaskId } from '../graph-builder.ts'
+import { buildGraphSnapshot, classifyCrossBotRelation, extractWorktreeLabel, pickDefaultTaskId } from '../graph-builder.ts'
 import {
+  buildDisplayTaskGraph,
+  computeCanvasMaxRowWidth,
   computeFitViewport,
+  computeQaNodeWidth,
+  computeWorkerContainerHeight,
   L2_NODE_HEIGHT,
   L2_NODE_WIDTH,
+  L2_QA_EXPANDED_HEIGHT,
+  L2_QA_EXPANDED_WIDTH,
+  L2_QA_NODE_HEIGHT,
   L2_TRUNK_OFFSET_X,
+  L2_WORKER_CONTAINER_WIDTH,
   layoutGlobalTopology,
-  layoutTaskGraph
+  layoutTaskGraph,
+  shouldShowEdgeLabel
 } from '../layout.ts'
 import type { GraphEdge, GraphNode, TaskGraph } from '../protocol.ts'
 import {
@@ -657,6 +666,7 @@ test('Consecutive multi-round Q&A merges into 1 node (×5 轮), while inter-stag
 })
 
 test('Single sequential follow_up chain (<= 5 columns) flows on 1 horizontal row while parallel multi-follow-up forks drop downward', () => {
+  // 1. Verify compact QA pill sizing, vertical centering, and deduplicated follow_up edge labels
   const makeNode = (id: string, kind: GraphNode['kind']): GraphNode => ({
     id,
     kind,
@@ -669,11 +679,12 @@ test('Single sequential follow_up chain (<= 5 columns) flows on 1 horizontal row
     layer: 0,
     x: 0,
     y: 0,
-    width: kind === 'qa' ? 264 : L2_NODE_WIDTH,
-    height: kind === 'qa' ? 104 : L2_NODE_HEIGHT
+    width: kind === 'qa' ? computeQaNodeWidth('answered', 2) : L2_NODE_WIDTH,
+    height: kind === 'qa' ? L2_QA_NODE_HEIGHT : L2_NODE_HEIGHT
   })
 
-  // 1. 5-column horizontal spine: Item -> W1 -> QA1 —追派→ W2 -> MR (plus Subagent below W1)
+  // 1a. Under default wrapMode ('none'), 5-column horizontal spine flows cleanly on 1 horizontal row
+  // without U-turn wrap corridors and aligns compact QA pill strictly on row vertical centerline
   const nodesA: GraphNode[] = [
     makeNode('item:a', 'item'),
     makeNode('worker:w1', 'worker'),
@@ -691,20 +702,34 @@ test('Single sequential follow_up chain (<= 5 columns) flows on 1 horizontal row
   ]
 
   layoutTaskGraph(nodesA, edgesA)
-  assertNoBoxOverlaps(nodesA, '5-col-horizontal-qa-chain')
+  assertNoBoxOverlaps(nodesA, '5-col-horizontal-qa-chain-default-none')
+  assert.equal(edgesA.some((e) => e.wrapCorridorY !== undefined), false, 'Default wrapMode none must produce zero U-turn wrap corridors')
 
-  // All 5 spine nodes sit on the exact same horizontal centerline (no staircase!)
   const spineA = nodesA.slice(0, 5)
   const centerY0 = spineA[0].y + spineA[0].height / 2
   for (let i = 1; i < spineA.length; i += 1) {
     assert.ok(
-      Math.abs(spineA[i].y + spineA[i].height / 2 - centerY0) <= 2,
-      `Spine node ${spineA[i].id} should share horizontal centerline with root`
+      Math.abs(spineA[i].y + spineA[i].height / 2 - centerY0) <= 1,
+      `Spine node ${spineA[i].id} should share exact horizontal centerline with root`
     )
     assert.ok(spineA[i].x > spineA[i - 1].x + spineA[i - 1].width)
   }
+  // Compact QA pill must be centered strictly at rowTopY + (L2_NODE_HEIGHT - L2_QA_NODE_HEIGHT) / 2
+  assert.equal(nodesA[2].height, L2_QA_NODE_HEIGHT)
+  assert.equal(nodesA[2].y, nodesA[0].y + (L2_NODE_HEIGHT - L2_QA_NODE_HEIGHT) / 2)
   // Subagent branches strictly below W1
   assert.ok(nodesA[5].y >= nodesA[1].y + nodesA[1].height)
+
+  // 1b. Under explicit decision wrapMode, QA starts Row 2 at column 0 (aligned with root.x)
+  layoutTaskGraph(nodesA, edgesA, { wrapMode: 'decision', maxRowWidth: 1240 })
+  assertNoBoxOverlaps(nodesA, '5-col-decision-wrap')
+  assert.equal(nodesA[2].x, nodesA[0].x, 'Decision QA node should start new row at column 0')
+  assert.ok(nodesA[2].y > nodesA[5].y + nodesA[5].height, 'Decision row 2 must clear downward subagent branch')
+  assert.equal(
+    nodesA[2].y + nodesA[2].height / 2,
+    nodesA[3].y + nodesA[3].height / 2,
+    'QA pill at row start must center vertically with its triggered Worker'
+  )
 
   // 2. Parallel multi-follow-up fork: W1 spawns TWO follow_up children (fuA, fuB) => both branch downward
   const nodesB: GraphNode[] = [
@@ -722,4 +747,457 @@ test('Single sequential follow_up chain (<= 5 columns) flows on 1 horizontal row
   assertNoBoxOverlaps(nodesB, 'parallel-multi-followup-fork')
   assert.ok(nodesB[2].y >= nodesB[1].y + nodesB[1].height, 'Parallel follow-up A should branch below W1')
   assert.ok(nodesB[3].y >= nodesB[2].y + nodesB[2].height, 'Parallel follow-up B should branch below A')
+})
+
+test('Compact QA sizing, deduplicated follow_up labels, adaptive viewport wrapping, and anti-orphan QA rules work across widths', () => {
+  // Compact pill widths strictly within [96, 132]
+  assert.equal(computeQaNodeWidth('answered', 1), 96)
+  assert.equal(computeQaNodeWidth('answered', 2), 114)
+  assert.equal(computeQaNodeWidth('answered', 12), 124)
+  assert.equal(computeQaNodeWidth('pending', 1), 106)
+  assert.equal(computeQaNodeWidth('pending', 3), 124)
+  assert.equal(computeQaNodeWidth('pending', 10), 132)
+
+  // Deduplicate redundant `追派 ?` capsule strictly on `qa -> follow_up -> worker`, keeping pure `worker -> worker`
+  assert.equal(shouldShowEdgeLabel({ kind: 'follow_up', label: '追派' }, { kind: 'qa' }), false)
+  assert.equal(shouldShowEdgeLabel({ kind: 'follow_up', label: '追派' }, { kind: 'worker' }), true)
+  assert.equal(shouldShowEdgeLabel({ kind: 'retry', label: '返工' }, { kind: 'qa' }), true)
+  assert.equal(shouldShowEdgeLabel({ kind: 'flow' }, { kind: 'worker' }), false)
+
+  // Stage width -> maxRowWidth clamping
+  assert.equal(computeCanvasMaxRowWidth(500), 620)
+  assert.equal(computeCanvasMaxRowWidth(1188), 1124)
+  assert.equal(computeCanvasMaxRowWidth(2400), 1760)
+  assert.equal(extractWorktreeLabel('uuid::/some/workspace/feat-role-menu'), 'feat-role-menu')
+
+  // Build a 10-node spine alternating Workers and QA pills
+  const makeChain = () => {
+    const mk = (id: string, kind: GraphNode['kind']): GraphNode => ({
+      id,
+      kind,
+      botId: 'bot-api',
+      title: id,
+      status: 'done',
+      isCurrent: false,
+      links: [],
+      timeline: [],
+      layer: 0,
+      x: 0,
+      y: 0,
+      width: kind === 'qa' ? computeQaNodeWidth('answered', 2) : L2_NODE_WIDTH,
+      height: kind === 'qa' ? L2_QA_NODE_HEIGHT : L2_NODE_HEIGHT
+    })
+    const nodes: GraphNode[] = [
+      mk('item:long', 'item'),
+      mk('w1', 'worker'),
+      mk('qa1', 'qa'),
+      mk('w2', 'worker'),
+      mk('w3', 'worker'),
+      mk('qa2', 'qa'),
+      mk('w4', 'worker'),
+      mk('w5', 'worker'),
+      mk('qa3', 'qa'),
+      mk('w6', 'worker')
+    ]
+    const edges: GraphEdge[] = [
+      { id: 'e1', from: 'item:long', to: 'w1', kind: 'flow' },
+      { id: 'e2', from: 'w1', to: 'qa1', kind: 'flow' },
+      { id: 'e3', from: 'qa1', to: 'w2', kind: 'follow_up' },
+      { id: 'e4', from: 'w2', to: 'w3', kind: 'follow_up', label: '追派' },
+      { id: 'e5', from: 'w3', to: 'qa2', kind: 'flow' },
+      { id: 'e6', from: 'qa2', to: 'w4', kind: 'follow_up' },
+      { id: 'e7', from: 'w4', to: 'w5', kind: 'follow_up', label: '追派' },
+      { id: 'e8', from: 'w5', to: 'qa3', kind: 'flow' },
+      { id: 'e9', from: 'qa3', to: 'w6', kind: 'follow_up' }
+    ]
+    return { nodes, edges }
+  }
+
+  const groupRowsByCenterY = (nodes: readonly GraphNode[]): GraphNode[][] => {
+    const groups: GraphNode[][] = []
+    for (const n of nodes) {
+      const cy = n.y + n.height / 2
+      const hit = groups.find((g) => Math.abs(g[0].y + g[0].height / 2 - cy) <= 4)
+      if (hit) hit.push(n)
+      else groups.push([n])
+    }
+    return groups.map((g) => g.sort((a, b) => a.x - b.x)).sort((a, b) => a[0].y - b[0].y)
+  }
+
+  // 0. Default wrapMode ('none') keeps entire 10-node chain on 1 horizontal row with exact centerline alignment
+  const singleRow = makeChain()
+  layoutTaskGraph(singleRow.nodes, singleRow.edges, { wrapMode: 'none', maxRowWidth: 680 })
+  assertNoBoxOverlaps(singleRow.nodes, 'none-single-row-even-narrow-budget')
+  assert.equal(groupRowsByCenterY(singleRow.nodes).length, 1, 'wrapMode none must stay on 1 single horizontal row')
+  assert.equal(singleRow.edges.some((e) => e.wrapCorridorY !== undefined), false)
+  const cySingle = singleRow.nodes[0].y + singleRow.nodes[0].height / 2
+  for (let i = 1; i < singleRow.nodes.length; i += 1) {
+    assert.ok(
+      Math.abs(singleRow.nodes[i].y + singleRow.nodes[i].height / 2 - cySingle) <= 1,
+      `Node ${singleRow.nodes[i].id} must align on single-row horizontal centerline`
+    )
+    assert.ok(singleRow.nodes[i].x > singleRow.nodes[i - 1].x + singleRow.nodes[i - 1].width)
+  }
+
+  // 1. Wide vs narrow adaptive wrapping under `viewport` mode
+  const wide = makeChain()
+  layoutTaskGraph(wide.nodes, wide.edges, { wrapMode: 'viewport', maxRowWidth: 1400 })
+  assertNoBoxOverlaps(wide.nodes, 'viewport-wide-1400')
+  const wideRows = groupRowsByCenterY(wide.nodes)
+
+  const narrow = makeChain()
+  layoutTaskGraph(narrow.nodes, narrow.edges, { wrapMode: 'viewport', maxRowWidth: 700 })
+  assertNoBoxOverlaps(narrow.nodes, 'viewport-narrow-700')
+  const narrowRows = groupRowsByCenterY(narrow.nodes)
+
+  assert.ok(
+    narrowRows.length > wideRows.length,
+    `Narrow viewport (${narrowRows.length} rows) should wrap earlier than wide viewport (${wideRows.length} rows)`
+  )
+  // Anti-orphan QA guarantees in viewport mode: never QA-only row, never wrapped row starting with QA
+  for (let r = 0; r < narrowRows.length; r += 1) {
+    const row = narrowRows[r]
+    assert.ok(
+      row.some((n) => n.kind !== 'qa'),
+      `Row ${r} must contain at least one non-QA card`
+    )
+    if (r > 0) {
+      assert.notEqual(row[0].kind, 'qa', `Wrapped row ${r} must not start with a QA pill in viewport mode`)
+    }
+    const rowSpan = row[row.length - 1].x + row[row.length - 1].width - row[0].x
+    assert.ok(rowSpan <= 700, `Row ${r} width ${rowSpan}px exceeded maxRowWidth 700px`)
+  }
+
+  // 2. Decision-stage wrapping + intra-stage overflow fallback on a 6-Worker QA-free chain
+  const decision = makeChain()
+  layoutTaskGraph(decision.nodes, decision.edges, { wrapMode: 'decision', maxRowWidth: 1240 })
+  assertNoBoxOverlaps(decision.nodes, 'decision-1240')
+  const decRows = groupRowsByCenterY(decision.nodes)
+  assert.equal(decRows.length, 4, 'Expected 4 decision rows (initial + 3 QA-triggered stages)')
+  assert.equal(decRows[1][0].id, 'qa1')
+  assert.equal(decRows[2][0].id, 'qa2')
+  assert.equal(decRows[3][0].id, 'qa3')
+
+  // Intra-stage overflow fallback when a single stage exceeds narrow maxRowWidth
+  const decNarrow = makeChain()
+  layoutTaskGraph(decNarrow.nodes, decNarrow.edges, { wrapMode: 'decision', maxRowWidth: 680 })
+  assertNoBoxOverlaps(decNarrow.nodes, 'decision-narrow-680')
+  const decNarrowRows = groupRowsByCenterY(decNarrow.nodes)
+  assert.ok(decNarrowRows.length > 4, 'Over-wide decision stages must fall back to maxRowWidth wrapping')
+  for (const row of decNarrowRows) {
+    const span = row[row.length - 1].x + row[row.length - 1].width - row[0].x
+    assert.ok(span <= 680, `Decision fallback row width ${span}px exceeded 680px`)
+  }
+
+  // 3. All-QA edge case never crashes or drops nodes
+  const allQa: GraphNode[] = [
+    { id: 'q1', kind: 'qa', botId: 'b', title: 'q1', status: 'done', isCurrent: false, links: [], timeline: [], layer: 0, x: 0, y: 0, width: 96, height: 36 },
+    { id: 'q2', kind: 'qa', botId: 'b', title: 'q2', status: 'done', isCurrent: false, links: [], timeline: [], layer: 1, x: 0, y: 0, width: 96, height: 36 }
+  ]
+  const allQaEdges: GraphEdge[] = [{ id: 'qe1', from: 'q1', to: 'q2', kind: 'flow' }]
+  layoutTaskGraph(allQa, allQaEdges, { wrapMode: 'viewport', maxRowWidth: 640 })
+  assertNoBoxOverlaps(allQa, 'all-qa-spine')
+})
+
+test('Same-Worker multi-round follow_ups fold into 1 vertical Worker Container with interleaved Q&As while keeping distinct Workers separate across all display modes', async () => {
+  env = createRichFixtureEnv()
+  const now = env.nowMs
+  const toSqlUtc = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19)
+
+  // Item 301:
+  // - Physical Worker A (same session 'sess-shared-a', same terminal 'term-shared-a', worktree '.../feat-role-menu'):
+  //   Round 1 -> QA1 -> Round 2 -> Round 3 -> QA2 -> Round 4 (4 rounds + 2 interleaved QAs + 1 Subagent on Round 1 + 1 Sub-worker on Round 2)
+  // - Distinct Physical Worker B (different session 'sess-worker-b', different terminal 'term-worker-b', 1 round)
+  // - MR link + terminal pending QA
+  {
+    const db = new DatabaseSync(env.paths.botItemsDb)
+    db.prepare(
+      `INSERT INTO items (uid, number, owner_bot_id, chat_id, source, title, status, question_event, last_activity_at, created_at, updated_at)
+       VALUES ('item-301', 301, 'bot-api', 'sess-api-301', 'chat', '用户体系 V2 角色菜单权限闭环', 'needs_you', 930, ?, ?, ?)`
+    ).run(now - 60_000, now - 90 * 60_000, now - 60_000)
+
+    const insEv = db.prepare(
+      `INSERT INTO item_events (id, item_uid, kind, actor, data, created_at) VALUES (?, 'item-301', ?, ?, ?, ?)`
+    )
+    insEv.run(900, 'made', '{"kind":"bot","botId":"bot-api"}', '{"title":"用户体系 V2"}', now - 90 * 60_000)
+
+    // Inter-round QA1 (between Round 1 and Round 2 of Worker A)
+    insEv.run(
+      910,
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '请确认存储模型',
+        ask: { questions: [{ prompt: '采用 1 表还是若依标准 2 表?' }] }
+      }),
+      now - 74 * 60_000
+    )
+    insEv.run(
+      911,
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '采用 1 表还是若依标准 2 表? → 标准若依 2 表', answers: 'e910' }),
+      now - 70 * 60_000
+    )
+
+    // Inter-round QA2 (between Round 3 and Round 4 of Worker A)
+    insEv.run(
+      920,
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: '请确认接口拦截',
+        ask: { questions: [{ prompt: '是否补齐全站 @RequirePerm 拦截?' }] }
+      }),
+      now - 44 * 60_000
+    )
+    insEv.run(
+      921,
+      'commented',
+      '{"kind":"owner"}',
+      JSON.stringify({ text: '补齐 @RequirePerm 拦截', answers: 'e920' }),
+      now - 40 * 60_000
+    )
+
+    // Pending terminal QA after MR
+    insEv.run(
+      930,
+      'commented',
+      '{"kind":"bot","botId":"bot-api"}',
+      JSON.stringify({
+        text: 'MR 已刷新请确认合入',
+        ask: { questions: [{ prompt: 'MR !99 已刷新，请确认合入与结单?' }] }
+      }),
+      now - 2 * 60_000
+    )
+    insEv.run(931, 'status', '{"kind":"bot","botId":"bot-api"}', '{"from":"working","to":"needs_you"}', now - 2 * 60_000)
+
+    db.prepare(`INSERT INTO item_links VALUES ('item-301', 'dispatch', 'ctx-a1', 901)`).run()
+    db.prepare(`INSERT INTO item_links VALUES ('item-301', 'dispatch', 'ctx-b1', 925)`).run()
+    db.prepare(
+      `INSERT INTO item_links VALUES ('item-301', 'pr', 'https://git.example.com/acme/demo/-/merge_requests/99', 928)`
+    ).run()
+    db.close()
+  }
+
+  {
+    const db = new DatabaseSync(env.paths.orchestrationDb)
+    const addDisp = (
+      id: string,
+      taskId: string,
+      title: string,
+      sessId: string,
+      termId: string,
+      wtId: string,
+      startMinAgo: number,
+      endMinAgo: number | null,
+      opts: { followUp?: string; creator?: string; parentTask?: string } = {}
+    ) => {
+      db.prepare(`INSERT INTO tasks VALUES (?, 'run-301', ?, ?, ?, '', ?, ?)`).run(
+        taskId,
+        opts.parentTask ?? null,
+        title,
+        title,
+        endMinAgo === null ? 'dispatched' : 'completed',
+        toSqlUtc(now - startMinAgo * 60_000)
+      )
+      db.prepare(
+        `INSERT INTO dispatch_contexts (id, run_id, task_id, assignee_orca_session_id, creator_orca_session_id, creator_dispatch_id, follow_up_of_dispatch_id, origin_ref, status, dispatched_at, completed_at, created_at)
+         VALUES (?, 'run-301', ?, ?, 'sess-api-301', ?, ?, 'bot-item:item-301', ?, ?, ?, ?)`
+      ).run(
+        id,
+        taskId,
+        sessId,
+        opts.creator ?? null,
+        opts.followUp ?? null,
+        endMinAgo === null ? 'dispatched' : 'completed',
+        toSqlUtc(now - startMinAgo * 60_000),
+        endMinAgo === null ? null : toSqlUtc(now - endMinAgo * 60_000),
+        toSqlUtc(now - startMinAgo * 60_000)
+      )
+      db.prepare(`INSERT INTO worker_dispatches VALUES (?, ?, ?, ?, ?, NULL)`).run(
+        id,
+        endMinAgo === null ? 'ready' : 'succeeded',
+        wtId,
+        termId,
+        JSON.stringify({ agent: 'antigravity', launch: { effective: { agent: 'antigravity', model: 'gemini-4-neon' } } })
+      )
+    }
+
+    const wtA = 'uuid-a::/workspace/demo-service/feat-role-menu'
+    addDisp('ctx-a1', 't-a1', '只读架构调研', 'sess-shared-a', 'term-shared-a', wtA, 85, 76)
+    addDisp('ctx-a2', 't-a2', '阶段一：后端菜单权限与 SQL', 'sess-shared-a', 'term-shared-a', wtA, 68, 56, { followUp: 'ctx-a1' })
+    addDisp('ctx-a3', 't-a3', '阶段二：前端路由与权限抽屉', 'sess-shared-a', 'term-shared-a', wtA, 54, 46, { followUp: 'ctx-a2' })
+    addDisp('ctx-a4', 't-a4', '阶段三：补齐 @RequirePerm 拦截', 'sess-shared-a', 'term-shared-a', wtA, 38, 25, { followUp: 'ctx-a3' })
+
+    // External sub-worker spawned by ctx-a2 (different session & terminal)
+    addDisp('ctx-a2-sub', 't-a2-sub', 'SQL 静态语法校验子 Worker', 'sess-sub-1', 'term-sub-1', wtA, 62, 58, {
+      creator: 'ctx-a2',
+      parentTask: 't-a2'
+    })
+
+    // Separate distinct physical Worker B (1 round only => stays regular single card!)
+    addDisp('ctx-b1', 't-b1', '独立端到端验收 Worker', 'sess-worker-b', 'term-worker-b', 'uuid-b::/workspace/e2e-runner', 20, 10)
+    db.close()
+  }
+
+  {
+    const db = new DatabaseSync(env.paths.agentSessionsDb)
+    db.prepare(`INSERT INTO journal_item_subagent_names VALUES ('sess-shared-a', 'ep-1', 'sub-301', 'orca:subagent%3Asub-301', 1, 0, 1, 0)`).run()
+    db.prepare(`INSERT INTO journal_items VALUES ('sess-shared-a', 'ep-1', 'orca:subagent%3Asub-301', 0, 1, 'completed', ?)`).run(
+      JSON.stringify({
+        itemId: 'orca:subagent%3Asub-301',
+        body: {
+          blocks: [
+            {
+              type: 'subagent',
+              id: 'sub-301',
+              label: 'SQL Compatibility Auditor',
+              state: 'completed',
+              tokens: 42000,
+              startedAt: now - 82 * 60_000,
+              settledAt: now - 78 * 60_000,
+              lastMessage: 'MySQL 5.7 语法兼容核查通过'
+            }
+          ]
+        }
+      })
+    )
+    db.close()
+  }
+
+  const data = await collectLocalBotData({ paths: env.paths })
+  const snap = buildGraphSnapshot(data, { range: 'active_24h', nowMs: now })
+  const baseTg = snap.taskGraphs['item:item-301']
+  assert.ok(baseTg)
+
+  // Verify base graph stamped identical workerGroupKey on all 4 rounds of Worker A, distinct on Worker B and Sub-worker
+  const aNodes = ['worker:ctx-a1', 'worker:ctx-a2', 'worker:ctx-a3', 'worker:ctx-a4'].map((id) =>
+    baseTg.nodes.find((n) => n.id === id)
+  )
+  assert.ok(aNodes.every(Boolean))
+  const groupAKey = aNodes[0]!.workerGroupKey
+  assert.ok(groupAKey)
+  for (const n of aNodes) {
+    assert.equal(n!.workerGroupKey, groupAKey)
+    assert.equal(n!.workerGroupLabel, 'feat-role-menu')
+  }
+  const bNode = baseTg.nodes.find((n) => n.id === 'worker:ctx-b1')!
+  const subWorkerNode = baseTg.nodes.find((n) => n.id === 'worker:ctx-a2-sub')!
+  assert.notEqual(bNode.workerGroupKey, groupAKey, 'Distinct physical Worker B must not merge into Worker A')
+  assert.notEqual(subWorkerNode.workerGroupKey, groupAKey, 'Sub-worker must not merge into parent Worker A')
+
+  // Verify qa -> follow_up -> worker omitted redundant `追派` edge label while worker -> worker kept `追派`
+  const qaToA2Edge = baseTg.edges.find((e) => e.from === 'qa:item-301:e910' && e.to === 'worker:ctx-a2')
+  const a2ToA3Edge = baseTg.edges.find((e) => e.from === 'worker:ctx-a2' && e.to === 'worker:ctx-a3')
+  assert.equal(qaToA2Edge?.kind, 'follow_up')
+  assert.equal(qaToA2Edge?.label, undefined, 'qa -> follow_up -> worker must omit redundant 追派 pill')
+  assert.equal(a2ToA3Edge?.kind, 'follow_up')
+  assert.equal(a2ToA3Edge?.label, '追派', 'Pure worker -> worker follow_up must retain 追派 label')
+
+  // 1. Grouped default projection (default wrapMode='none'): Worker A folds into 1 vertical container
+  // and all external spine nodes (Item -> Worker Container A -> Worker B -> MR -> Pending QA) sit on 1 horizontal row!
+  const grouped = buildDisplayTaskGraph(baseTg, {
+    workerGrouping: 'grouped',
+    qaDisplay: 'compact',
+    maxRowWidth: 1124
+  })
+  assertNoBoxOverlaps(grouped.nodes, 'item-301-grouped-compact-none')
+  assertCleanDownwardBranches(grouped)
+  assert.equal(
+    grouped.edges.some((e) => e.wrapCorridorY !== undefined),
+    false,
+    'Default grouped single-row layout must produce zero wrap corridors'
+  )
+
+  const containers = grouped.nodes.filter((n) => n.isWorkerContainer)
+  assert.equal(containers.length, 1, 'Only multi-round Worker A becomes a container; single-round Worker B stays a card')
+  const wcA = containers[0]
+  assert.equal(wcA.width, L2_WORKER_CONTAINER_WIDTH)
+  assert.equal(wcA.workerStepsCount, 4)
+  assert.equal(wcA.workerGroupLabel, 'feat-role-menu')
+  assert.equal(wcA.title, 'Worker · feat-role-menu')
+  assert.deepEqual(
+    wcA.containerItems?.map((it) => (it.kind === 'step' ? `S${it.index}:${it.nodeId}` : `QA:${it.nodeId}`)),
+    [
+      'S1:worker:ctx-a1',
+      'QA:qa:item-301:e910',
+      'S2:worker:ctx-a2',
+      'S3:worker:ctx-a3',
+      'QA:qa:item-301:e920',
+      'S4:worker:ctx-a4'
+    ]
+  )
+  assert.equal(wcA.height, computeWorkerContainerHeight(wcA.containerItems!, 'compact'))
+
+  // Verify all external spine nodes (Item, Worker Container A, Worker B, MR, Pending QA) share horizontal centerline!
+  const groupedRoot = grouped.nodes.find((n) => n.id === 'item:item-301')!
+  const groupedExtB = grouped.nodes.find((n) => n.id === 'worker:ctx-b1')!
+  const groupedMr = grouped.nodes.find((n) => n.id === 'ms:item-301:links')!
+  const groupedPending = grouped.nodes.find((n) => n.id === 'ms:item-301:needs_you')!
+  const spineCenterY = wcA.y + wcA.height / 2
+  for (const sn of [groupedRoot, groupedExtB, groupedMr, groupedPending]) {
+    assert.ok(
+      Math.abs(sn.y + sn.height / 2 - spineCenterY) <= 1,
+      `External spine node ${sn.id} must vertically center-align with Worker Container A`
+    )
+  }
+
+  // Single-round Worker B, external Sub-worker, external Subagent, MR, and pending QA all stay external!
+  const extB = groupedExtB
+  assert.ok(extB && !extB.isWorkerContainer, 'Single-round Worker B stays regular single card')
+  assert.equal(extB.width, L2_NODE_WIDTH)
+  assert.equal(extB.height, L2_NODE_HEIGHT)
+  assert.ok(grouped.nodes.some((n) => n.id === 'worker:ctx-a2-sub'), 'Sub-worker stays external')
+  assert.ok(grouped.nodes.some((n) => n.kind === 'subagent'), 'Subagent stays external')
+  assert.ok(grouped.nodes.some((n) => n.id === 'ms:item-301:links'), 'MR stays external')
+  assert.ok(grouped.nodes.some((n) => n.id === 'ms:item-301:needs_you'), 'Pending terminal QA stays external')
+
+  // External Subagent & Sub-worker edges connect cleanly out of Worker Container A
+  assert.ok(
+    grouped.edges.some((e) => e.from === wcA.id && e.to === 'worker:ctx-a2-sub' && e.kind === 'sub_worker'),
+    'Sub-worker edge must originate from Worker Container A'
+  )
+  assert.ok(
+    grouped.edges.some((e) => e.from === wcA.id && e.kind === 'subagent'),
+    'Subagent edge must originate from Worker Container A'
+  )
+
+  // 2. Verify ALL 12 combinations of (workerGrouping × qaDisplay × wrapMode) produce 0 overlaps & valid edges!
+  for (const workerGrouping of ['grouped', 'flat'] as const) {
+    for (const qaDisplay of ['compact', 'expanded'] as const) {
+      for (const wrapMode of ['none', 'decision', 'viewport'] as const) {
+        const proj = buildDisplayTaskGraph(baseTg, {
+          workerGrouping,
+          qaDisplay,
+          wrapMode,
+          maxRowWidth: 1080
+        })
+        assertNoBoxOverlaps(proj.nodes, `item-301-${workerGrouping}-${qaDisplay}-${wrapMode}`)
+        const ids = new Set(proj.nodes.map((n) => n.id))
+        for (const e of proj.edges) {
+          assert.ok(ids.has(e.from) && ids.has(e.to), `Dangling edge in ${workerGrouping}/${qaDisplay}/${wrapMode}`)
+        }
+        if (wrapMode === 'none') {
+          assert.equal(proj.edges.some((e) => e.wrapCorridorY !== undefined), false)
+        }
+        if (workerGrouping === 'flat') {
+          assert.equal(proj.nodes.some((n) => n.isWorkerContainer), false)
+          const qaNodes = proj.nodes.filter((n) => n.kind === 'qa')
+          for (const qn of qaNodes) {
+            if (qaDisplay === 'expanded') {
+              assert.equal(qn.width, L2_QA_EXPANDED_WIDTH)
+              assert.equal(qn.height, L2_QA_EXPANDED_HEIGHT)
+            } else {
+              assert.equal(qn.height, L2_QA_NODE_HEIGHT)
+              assert.ok(qn.width >= 96 && qn.width <= 132)
+            }
+          }
+        } else {
+          const c = proj.nodes.find((n) => n.isWorkerContainer)!
+          assert.equal(c.height, computeWorkerContainerHeight(c.containerItems!, qaDisplay))
+        }
+      }
+    }
+  }
 })

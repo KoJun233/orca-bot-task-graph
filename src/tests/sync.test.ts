@@ -9,7 +9,7 @@ test('decodeBotGraphDoc handles live marker, task/topology views, legacy overvie
   })
 
   const live = decodeBotGraphDoc(
-    '{"kind":"bot-task-graph","version":1,"view":"task","range":"7d","activeTaskId":"item:item-101","sidebarCollapsed":true,"pinnedTooltipTerm":"追派"}'
+    '{"kind":"bot-task-graph","version":1,"view":"task","range":"7d","activeTaskId":"item:item-101","sidebarCollapsed":true,"pinnedTooltipTerm":"追派","previewQaNodeId":"qa:1:e10","workerGrouping":"flat","wrapMode":"viewport","qaDisplay":"expanded","showDisplaySettings":true}'
   )
   assert.equal(live.mode, 'live')
   assert.equal(live.view, 'task')
@@ -17,12 +17,20 @@ test('decodeBotGraphDoc handles live marker, task/topology views, legacy overvie
   assert.equal(live.activeTaskId, 'item:item-101')
   assert.equal(live.sidebarCollapsed, true)
   assert.equal(live.pinnedTooltipTerm, '追派')
+  assert.equal(live.previewQaNodeId, 'qa:1:e10')
+  assert.equal(live.workerGrouping, 'flat')
+  assert.equal(live.wrapMode, 'viewport')
+  assert.equal(live.qaDisplay, 'expanded')
+  assert.equal(live.showDisplaySettings, true)
 
   const topo = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"view":"topology"}')
   assert.equal(topo.view, 'topology')
 
   const legacyOverview = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"view":"overview"}')
   assert.equal(legacyOverview.view, 'topology')
+
+  const noneWrap = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"wrapMode":"none"}')
+  assert.equal(noneWrap.wrapMode, 'none')
 
   const invalid = decodeBotGraphDoc('{not-json')
   assert.equal(invalid.mode, 'live')

@@ -7,14 +7,21 @@ import type {
   GraphEdge,
   GraphNode,
   GraphSnapshot,
+  QaDisplayMode,
+  SpineWrapMode,
   TaskGraph,
-  TimeRange
+  TimeRange,
+  WorkerContainerItem,
+  WorkerGroupingMode
 } from '../protocol.ts'
 import {
+  buildDisplayTaskGraph,
+  computeCanvasMaxRowWidth,
   computeFitViewport,
   L2_TRUNK_OFFSET_X,
   layoutGlobalTopology,
   pickDefaultTaskId,
+  shouldShowEdgeLabel,
   type GlobalTopologyGraph,
   type TopologyEdge,
   type TopologyNode
@@ -37,6 +44,14 @@ import {
   nodeToGlossaryTerm
 } from '../shared/glossary.ts'
 import { startDocumentSession } from './sync.ts'
+import {
+  DEFAULT_DISPLAY_PREFS,
+  isDefaultDisplayPrefs,
+  loadDisplayPrefs,
+  saveDisplayPrefs,
+  type DisplayPrefs
+} from './display-prefs.ts'
+import { createQaPopoverController, formatQaCompactLabel } from './qa-popover.ts'
 import {
   createTooltipController,
   renderHelpDot,
@@ -64,6 +79,21 @@ const btnZoomReset = document.getElementById('btn-zoom-reset') as HTMLButtonElem
 const btnZoomIn = document.getElementById('btn-zoom-in') as HTMLButtonElement
 const btnFitView = document.getElementById('btn-fit-view') as HTMLButtonElement
 const btnRefresh = document.getElementById('btn-refresh') as HTMLButtonElement
+
+// Topbar Display Settings DOM
+const displaySettingsAnchorEl = document.getElementById('display-settings-anchor') as HTMLElement
+const btnDisplaySettings = document.getElementById('btn-display-settings') as HTMLButtonElement
+const displaySettingsPopoverEl = document.getElementById('display-settings-popover') as HTMLElement
+const btnResetDisplayPrefs = document.getElementById('btn-reset-display-prefs') as HTMLButtonElement
+const workerGroupingSegmentEl = document.getElementById('worker-grouping-segment') as HTMLElement
+const workerGroupingHintEl = document.getElementById('worker-grouping-hint') as HTMLElement
+const wrapModeSegmentEl = document.getElementById('wrap-mode-segment') as HTMLElement
+const wrapModeHintEl = document.getElementById('wrap-mode-hint') as HTMLElement
+const qaDisplaySegmentEl = document.getElementById('qa-display-segment') as HTMLElement
+const qaDisplayHintEl = document.getElementById('qa-display-hint') as HTMLElement
+
+// Workspace Container DOM
+const workspaceBodyEl = document.querySelector('.workspace-body') as HTMLElement
 
 // Left Narrow Sidebar DOM
 const sidebarEl = document.getElementById('sidebar') as HTMLElement
@@ -97,13 +127,17 @@ const inspStatusEl = document.getElementById('insp-status') as HTMLElement
 const btnCloseInspector = document.getElementById('btn-close-inspector') as HTMLButtonElement
 const inspectorBodyEl = document.getElementById('inspector-body') as HTMLElement
 
-// Global Fixed Tooltip DOM (body-mounted, zero clipping)
+// Global Fixed Tooltip & Q&A Overview Popover DOM (body-mounted, zero clipping)
 const tooltipEl = document.getElementById('btg-tooltip') as HTMLElement
 const tooltipDotEl = document.getElementById('btg-tooltip-dot') as HTMLElement
 const tooltipTitleEl = document.getElementById('btg-tooltip-title') as HTMLElement
 const tooltipBodyEl = document.getElementById('btg-tooltip-body') as HTMLElement
+const qaPopoverEl = document.getElementById('btg-qa-popover') as HTMLElement
 
 // ==================== Application State ====================
+const SIDEBAR_WIDTH = 252
+const INSPECTOR_WIDTH = 356
+
 let snapshot: GraphSnapshot | null = null
 let activeMode: CanvasViewMode = 'task'
 let activeRange: TimeRange = 'active_24h'
@@ -115,6 +149,12 @@ let selectedNodeId: string | null = null
 let hoveredNodeId: string | null = null
 let isSnapshotMode = false
 let currentTopology: GlobalTopologyGraph | null = null
+let currentDisplayTaskGraph: TaskGraph | null = null
+let displayPrefs: DisplayPrefs = loadDisplayPrefs()
+let displayPopoverOpen = false
+let lastLayoutKey = ''
+let resizeReflowTimer: ReturnType<typeof setTimeout> | undefined
+let sidebarFitTimer: ReturnType<typeof setTimeout> | undefined
 
 // Camera Pan & Zoom State
 let tx = 48
@@ -145,12 +185,181 @@ const tooltip = createTooltipController({
   stopPointerDownContainers: [edgeLabelsLayer, nodesLayer, legendBarEl, inspectorEl]
 })
 
-// ==================== Helpers & Camera ====================
+// Global Fixed Q&A Hover Overview Popover Controller (body-mounted, zero clipping)
+const qaPopover = createQaPopoverController({
+  win: window,
+  popoverEl: qaPopoverEl,
+  getCanvasLeftBound: () => viewportEl.getBoundingClientRect().left,
+  onBeforeShow: () => {
+    tooltip.hide(false)
+  }
+})
 
-function getActiveTaskGraph(): TaskGraph | null {
+// ==================== Helpers, Display Settings & Camera ====================
+
+const WORKER_GROUPING_HINTS: Record<WorkerGroupingMode, string> = {
+  grouped: '同 Worker 多轮续派合入 1 个大框从上往下排',
+  flat: '将每轮执行步骤展开为独立节点卡片'
+}
+
+const WRAP_MODE_HINTS: Record<SpineWrapMode, string> = {
+  none: '外部主干单行横向展开，不产生多余折行',
+  decision: '遇外部拍板节点另起新行，超宽按屏宽兜底',
+  viewport: '按画布可视宽度自动排满每行，减少换行次数'
+}
+
+const QA_DISPLAY_HINTS: Record<QaDisplayMode, string> = {
+  compact: '胶囊按钮，悬浮显示概览，点击展开完整详情',
+  expanded: '画布直接展开问 / 答两行预览卡片'
+}
+
+function syncDisplaySettingsUi(): void {
+  for (const btn of workerGroupingSegmentEl.querySelectorAll<HTMLButtonElement>('[data-worker-grouping]')) {
+    const isAct = btn.dataset.workerGrouping === displayPrefs.workerGrouping
+    btn.classList.toggle('active', isAct)
+    btn.setAttribute('aria-checked', String(isAct))
+  }
+  workerGroupingHintEl.textContent = WORKER_GROUPING_HINTS[displayPrefs.workerGrouping]
+
+  for (const btn of wrapModeSegmentEl.querySelectorAll<HTMLButtonElement>('[data-wrap-mode]')) {
+    const isAct = btn.dataset.wrapMode === displayPrefs.wrapMode
+    btn.classList.toggle('active', isAct)
+    btn.setAttribute('aria-checked', String(isAct))
+  }
+  wrapModeHintEl.textContent = WRAP_MODE_HINTS[displayPrefs.wrapMode]
+
+  for (const btn of qaDisplaySegmentEl.querySelectorAll<HTMLButtonElement>('[data-qa-display]')) {
+    const isAct = btn.dataset.qaDisplay === displayPrefs.qaDisplay
+    btn.classList.toggle('active', isAct)
+    btn.setAttribute('aria-checked', String(isAct))
+  }
+  qaDisplayHintEl.textContent = QA_DISPLAY_HINTS[displayPrefs.qaDisplay]
+
+  btnResetDisplayPrefs.hidden = isDefaultDisplayPrefs(displayPrefs)
+  btnDisplaySettings.classList.toggle('has-custom', !isDefaultDisplayPrefs(displayPrefs))
+}
+
+function setDisplayPopoverOpen(open: boolean): void {
+  displayPopoverOpen = open
+  displaySettingsPopoverEl.hidden = !open
+  btnDisplaySettings.classList.toggle('active', open)
+  btnDisplaySettings.setAttribute('aria-expanded', String(open))
+  if (open) {
+    qaPopover.hide()
+    tooltip.hide(false)
+    syncDisplaySettingsUi()
+  }
+}
+
+function getStableStageWidth(): number {
+  const bodyW = workspaceBodyEl?.getBoundingClientRect().width || window.innerWidth || 0
+  if (bodyW <= 0) return 0
+  const sbW = sidebarCollapsed ? 0 : SIDEBAR_WIDTH
+  return Math.max(320, Math.round(bodyW - sbW))
+}
+
+function getBaseTaskGraph(): TaskGraph | null {
   if (!snapshot || !activeTaskId) return null
   return snapshot.taskGraphs[activeTaskId] ?? null
 }
+
+function ensureDisplayTaskGraph(force = false): { graph: TaskGraph | null; changed: boolean } {
+  const base = getBaseTaskGraph()
+  if (!base) {
+    currentDisplayTaskGraph = null
+    lastLayoutKey = ''
+    return { graph: null, changed: false }
+  }
+  const maxRowWidth = computeCanvasMaxRowWidth(getStableStageWidth())
+  const nextKey = `${base.taskId}|${maxRowWidth}|${displayPrefs.workerGrouping}|${displayPrefs.wrapMode}|${displayPrefs.qaDisplay}`
+  if (!force && currentDisplayTaskGraph && nextKey === lastLayoutKey) {
+    return { graph: currentDisplayTaskGraph, changed: false }
+  }
+  currentDisplayTaskGraph = buildDisplayTaskGraph(base, {
+    maxRowWidth,
+    workerGrouping: displayPrefs.workerGrouping,
+    wrapMode: displayPrefs.wrapMode,
+    qaDisplay: displayPrefs.qaDisplay
+  })
+  lastLayoutKey = nextKey
+  return { graph: currentDisplayTaskGraph, changed: true }
+}
+
+function getActiveTaskGraph(): TaskGraph | null {
+  if (activeMode !== 'task') return getBaseTaskGraph()
+  return ensureDisplayTaskGraph().graph
+}
+
+function findInspectableNode(
+  tg: TaskGraph | null,
+  nodeId: string
+): { node: GraphNode; container?: GraphNode; stepIndex?: number } | null {
+  if (!tg) return null
+  const top = tg.nodes.find((n) => n.id === nodeId)
+  if (top) return { node: top }
+  for (const n of tg.nodes) {
+    if (!n.isWorkerContainer || !n.containerItems) continue
+    for (const item of n.containerItems) {
+      if (item.nodeId === nodeId) {
+        return {
+          node: item.node,
+          container: n,
+          stepIndex: item.kind === 'step' ? item.index : undefined
+        }
+      }
+    }
+  }
+  return null
+}
+
+function resolveLineageNodeId(tg: TaskGraph | null, nodeId: string | null): string | null {
+  if (!tg || !nodeId) return nodeId
+  if (tg.nodes.some((n) => n.id === nodeId)) return nodeId
+  for (const n of tg.nodes) {
+    if (!n.isWorkerContainer || !n.containerItems) continue
+    if (n.containerItems.some((item) => item.nodeId === nodeId)) {
+      return n.id
+    }
+  }
+  return nodeId
+}
+
+function reflowActiveTaskGraph(options?: { force?: boolean; animateFit?: boolean }): void {
+  if (activeMode !== 'task') return
+  const { graph, changed } = ensureDisplayTaskGraph(Boolean(options?.force))
+  if (!graph || !changed) return
+  qaPopover.hide()
+  renderTaskCanvas()
+  if (!hasManualTransform || options?.force) {
+    requestAnimationFrame(() => {
+      fitActiveView('auto', { animate: Boolean(options?.animateFit) })
+    })
+  }
+}
+
+function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
+  const next: DisplayPrefs = {
+    workerGrouping: patch.workerGrouping ?? displayPrefs.workerGrouping,
+    wrapMode: patch.wrapMode ?? displayPrefs.wrapMode,
+    qaDisplay: patch.qaDisplay ?? displayPrefs.qaDisplay
+  }
+  if (
+    next.workerGrouping === displayPrefs.workerGrouping &&
+    next.wrapMode === displayPrefs.wrapMode &&
+    next.qaDisplay === displayPrefs.qaDisplay
+  ) {
+    return
+  }
+  displayPrefs = next
+  if (!isSnapshotMode) {
+    saveDisplayPrefs(displayPrefs)
+  }
+  syncDisplaySettingsUi()
+  hasManualTransform = false
+  reflowActiveTaskGraph({ force: true, animateFit: true })
+}
+
+syncDisplaySettingsUi()
 
 function findTaskIdForNode(snap: GraphSnapshot, nodeId: string): string | null {
   if (snap.taskGraphs[nodeId]) return nodeId
@@ -175,6 +384,10 @@ function syncModeButtons(): void {
   }
   taskContextBar.hidden = activeMode !== 'task'
   topologyContextBar.hidden = activeMode !== 'topology'
+  displaySettingsAnchorEl.hidden = activeMode !== 'task'
+  if (activeMode !== 'task' && displayPopoverOpen) {
+    setDisplayPopoverOpen(false)
+  }
 }
 
 function setSidebarCollapsed(collapsed: boolean, options?: { instant?: boolean }): void {
@@ -244,13 +457,32 @@ function fitActiveView(
   lastViewportW = Math.round(rect.width)
   lastViewportH = Math.round(rect.height)
 
+  const padX = activeMode === 'topology' ? 36 : rect.width < 960 ? 28 : 32
+  const availW = Math.max(180, rect.width - padX * 2)
+  let contentW = 0
+  if (boxes.length > 0) {
+    let minX = Infinity
+    let maxX = -Infinity
+    for (const b of boxes) {
+      minX = Math.min(minX, b.x)
+      maxX = Math.max(maxX, b.x + b.width)
+    }
+    contentW = Math.max(160, maxX - minX)
+  }
+  // In auto mode, keep single-task wrapped typography crisp (never micro-shrunk vertically)
+  // while still honoring horizontal fit cleanly.
+  const taskAutoMinScale =
+    displayPrefs.wrapMode === 'viewport'
+      ? Math.max(0.56, Math.min(0.86, contentW > 0 ? availW / contentW : 0.86))
+      : Math.max(0.56, Math.min(0.78, contentW > 0 ? availW / contentW : 0.78))
+
   const res = computeFitViewport(boxes, rect.width, rect.height, {
     mode: fitMode,
-    padX: activeMode === 'topology' ? 36 : rect.width < 960 ? 28 : 44,
-    padTop: 44,
-    padBottom: 62,
+    padX,
+    padTop: 34,
+    padBottom: 56,
     maxScale: 1.12,
-    minScale: fitMode === 'fit' ? 0.38 : activeMode === 'topology' ? 0.52 : 0.48
+    minScale: fitMode === 'fit' ? 0.38 : activeMode === 'topology' ? 0.52 : taskAutoMinScale
   })
 
   scale = res.scale
@@ -283,6 +515,8 @@ function zoomAroundPoint(
 function panToKeepNodeVisible(node: { x: number; y: number; width: number; height: number }): void {
   const rect = viewportEl.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
+  const drawerInset = inspectorEl.classList.contains('collapsed') ? 0 : INSPECTOR_WIDTH
+  const visibleW = Math.max(240, rect.width - drawerInset)
   const screenLeft = tx + node.x * scale
   const screenRight = tx + (node.x + node.width) * scale
   const screenTop = ty + node.y * scale
@@ -291,8 +525,8 @@ function panToKeepNodeVisible(node: { x: number; y: number; width: number; heigh
 
   let nextTx = tx
   let nextTy = ty
-  if (screenLeft < pad || screenRight > rect.width - pad) {
-    nextTx = rect.width / 2 - (node.x + node.width / 2) * scale
+  if (screenLeft < pad || screenRight > visibleW - pad) {
+    nextTx = visibleW / 2 - (node.x + node.width / 2) * scale
   }
   if (screenTop < pad || screenBottom > rect.height - pad - 42) {
     nextTy = (rect.height - 42) / 2 - (node.y + node.height / 2) * scale
@@ -520,17 +754,23 @@ function collectLineage(
 }
 
 function updateFocusHighlight(): void {
-  const focusId = hoveredNodeId ?? selectedNodeId
+  const tg = activeMode === 'task' ? getActiveTaskGraph() : null
+  const rawFocusId = hoveredNodeId ?? selectedNodeId
+  const focusId = activeMode === 'task' ? resolveLineageNodeId(tg, rawFocusId) : rawFocusId
+  const selectedTopId = activeMode === 'task' ? resolveLineageNodeId(tg, selectedNodeId) : selectedNodeId
   const edges: readonly { id: string; from: string; to: string }[] =
     activeMode === 'topology'
       ? (currentTopology?.edges ?? [])
-      : (getActiveTaskGraph()?.edges ?? [])
+      : (tg?.edges ?? [])
 
   const lin = focusId ? collectLineage(focusId, edges) : null
 
   for (const el of nodesLayer.querySelectorAll<HTMLElement>('.g-node')) {
     const id = el.dataset.nodeId ?? ''
-    el.classList.toggle('selected', id === selectedNodeId)
+    const isDirectSelected = id === selectedNodeId
+    const hasInnerSelected = !isDirectSelected && id === selectedTopId && Boolean(selectedNodeId)
+    el.classList.toggle('selected', isDirectSelected)
+    el.classList.toggle('has-inner-selected', hasInnerSelected)
     if (!lin) {
       el.classList.remove('dimmed', 'highlighted')
     } else if (lin.nodeIds.has(id)) {
@@ -540,6 +780,11 @@ function updateFocusHighlight(): void {
       el.classList.add('dimmed')
       el.classList.remove('highlighted')
     }
+  }
+
+  for (const inner of nodesLayer.querySelectorAll<HTMLElement>('[data-inner-node-id]')) {
+    const innerId = inner.dataset.innerNodeId ?? ''
+    inner.classList.toggle('selected', innerId === selectedNodeId)
   }
 
   for (const g of edgesLayer.querySelectorAll<SVGGElement>('.edge-group')) {
@@ -685,8 +930,19 @@ function buildTaskEdgePath(
     const y2 = to.y + to.height / 2
     const turnX = edge.wrapTurnX
     const corrY = edge.wrapCorridorY
-    const entryX = Math.max(14, to.x - 24)
-    const r = 10
+    const entryX = Math.max(14, to.x - 22)
+    const r = Math.min(
+      9,
+      Math.max(
+        4,
+        Math.min(
+          Math.abs(corrY - y1) / 2,
+          Math.abs(y2 - corrY) / 2,
+          Math.abs(turnX - x1) / 2,
+          Math.abs(x2 - entryX) / 2
+        )
+      )
+    )
     const d = [
       `M ${x1} ${y1}`,
       `L ${turnX - r} ${y1} Q ${turnX} ${y1}, ${turnX} ${y1 + r}`,
@@ -770,6 +1026,171 @@ function computeActiveWorkingEdgeIds(tg: TaskGraph): Set<string> {
     }
   }
   return activeEdges
+}
+
+function renderWorkerContainerNode(node: GraphNode): string {
+  const items = node.containerItems ?? []
+  const stepCount = node.workerStepsCount ?? items.filter((i) => i.kind === 'step').length
+  const durText = node.durationMs ? formatDuration(node.durationMs) : ''
+  const pulseClass = node.status === 'working' ? 'pulse' : ''
+  const isDirectSelected = node.id === selectedNodeId
+  const classes = [
+    'g-node',
+    'kind-worker',
+    'kind-worker-container',
+    node.isCurrent ? 'is-current' : '',
+    isDirectSelected ? 'selected' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+  const headerTitle = node.workerGroupLabel
+    ? `Worker · ${node.workerGroupLabel}`
+    : 'Worker 执行容器'
+
+  const renderInnerItem = (item: WorkerContainerItem): string => {
+    if (item.kind === 'step') {
+      const s = item.node
+      const sDur = s.durationMs ? formatDuration(s.durationMs) : ''
+      const sPulse = s.status === 'working' ? 'pulse' : ''
+      const isStepSel = s.id === selectedNodeId
+      const isStepCurrent = s.status === 'working'
+      return `
+        <button type="button"
+                class="wc-step ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''}"
+                data-inner-node-id="${escapeHtml(s.id)}"
+                data-status="${escapeHtml(s.status)}"
+                title="${escapeHtml(s.title)}">
+          <span class="wc-step-idx">#${item.index}</span>
+          <span class="wc-step-title">${escapeHtml(s.title)}</span>
+          <span class="wc-step-right">
+            ${isStepCurrent ? '<span class="wc-step-live">当前</span>' : ''}
+            <span class="status-dot ${sPulse}" data-status="${escapeHtml(s.status)}"></span>
+            ${sDur ? `<span class="wc-step-dur">${escapeHtml(sDur)}</span>` : ''}
+          </span>
+        </button>
+      `
+    }
+
+    const q = item.node
+    const qaStatus = q.qaStatus ?? (q.status === 'needs_you' ? 'pending' : 'answered')
+    const isPending = qaStatus === 'pending'
+    const roundCount = q.qaRounds?.length ?? q.eventCount ?? 1
+    const isQaSel = q.id === selectedNodeId
+
+    if (displayPrefs.qaDisplay === 'expanded') {
+      const qPreview = q.qaQuestionPreview ?? q.title
+      const aPreview = q.qaAnswerPreview ?? (isPending ? '等待主人拍板...' : '已完成拍板')
+      return `
+        <button type="button"
+                class="wc-qa-card ${isQaSel ? 'selected' : ''}"
+                data-inner-node-id="${escapeHtml(q.id)}"
+                data-qa-status="${escapeHtml(qaStatus)}">
+          <div class="wc-qa-card-head">
+            <span class="wc-qa-card-kind">${nodeIconSvg(q)}<span>问答拍板</span></span>
+            <span class="wc-qa-card-meta">
+              ${roundCount > 1 ? `<span class="qa-round-pill">×${roundCount} 轮</span>` : ''}
+              <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${isPending ? '待拍板' : '已拍板'}</span>
+            </span>
+          </div>
+          <div class="wc-qa-card-rows">
+            <div class="qa-row"><span class="qa-tag qa-tag-q">问</span><span class="qa-text">${escapeHtml(qPreview)}</span></div>
+            <div class="qa-row ${isPending ? 'is-pending' : ''}"><span class="qa-tag qa-tag-a">答</span><span class="qa-text">${escapeHtml(aPreview)}</span></div>
+          </div>
+        </button>
+      `
+    }
+
+    const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
+    const leadingMarker = isPending
+      ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
+      : ''
+    const countHtml = compactLabel.countText
+      ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
+      : ''
+    const checkHtml = !isPending
+      ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
+      : ''
+    const ariaLabel = isPending
+      ? `待拍板，共 ${roundCount} 轮问答，悬浮看概览，点击看详情`
+      : `已拍板问答，共 ${roundCount} 轮，悬浮看概览，点击看详情`
+
+    return `
+      <div class="wc-qa-wrap">
+        <button type="button"
+                class="wc-qa-btn qa-pill-trigger ${isQaSel ? 'selected' : ''}"
+                data-inner-node-id="${escapeHtml(q.id)}"
+                data-qa-node-id="${escapeHtml(q.id)}"
+                data-qa-status="${escapeHtml(qaStatus)}"
+                aria-label="${escapeHtml(ariaLabel)}">
+          ${leadingMarker}
+          <span class="qa-pill-icon" aria-hidden="true">${nodeIconSvg(q)}</span>
+          <span class="qa-pill-label">${escapeHtml(compactLabel.text)}</span>
+          ${countHtml}
+          ${checkHtml}
+        </button>
+      </div>
+    `
+  }
+
+  const bodyParts: string[] = []
+  for (let i = 0; i < items.length; i += 1) {
+    bodyParts.push(renderInnerItem(items[i]))
+    if (i < items.length - 1) {
+      const curr = items[i]
+      const next = items[i + 1]
+      if (curr.kind === 'step' && next.kind === 'step') {
+        bodyParts.push(`
+          <div class="wc-conn wc-conn-step" aria-hidden="true">
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
+              <path d="M6 0.5V9.5M3.2 6.8L6 9.8L8.8 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        `)
+      } else if (next.kind === 'qa') {
+        bodyParts.push(`
+          <div class="wc-conn wc-conn-qa-top" aria-hidden="true">
+            <svg viewBox="0 0 12 8" width="12" height="8" fill="none">
+              <path d="M6 0V8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </div>
+        `)
+      } else {
+        bodyParts.push(`
+          <div class="wc-conn wc-conn-qa-bot" aria-hidden="true">
+            <svg viewBox="0 0 12 8" width="12" height="8" fill="none">
+              <path d="M6 0V6.2M3.5 4.1L6 6.8L8.5 4.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        `)
+      }
+    }
+  }
+
+  return `
+    <div class="${classes}"
+         data-node-id="${escapeHtml(node.id)}"
+         data-status="${escapeHtml(node.status)}"
+         data-worker-container="true"
+         style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
+      <button type="button"
+              class="wc-head"
+              data-container-head="true"
+              data-node-id="${escapeHtml(node.id)}"
+              title="查看该 Worker 容器汇总与工作区跳转">
+        <span class="wc-head-left">
+          <span class="wc-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
+          <span class="wc-name">${escapeHtml(headerTitle)}</span>
+          <span class="wc-count-pill">共 ${stepCount} 轮</span>
+        </span>
+        <span class="wc-head-right">
+          <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
+          ${durText ? `<span class="wc-dur">${escapeHtml(durText)}</span>` : ''}
+        </span>
+      </button>
+      <div class="wc-body">${bodyParts.join('')}</div>
+    </div>
+  `
 }
 
 function renderTaskCanvas(): void {
@@ -860,11 +1281,11 @@ function renderTaskCanvas(): void {
       if (!from || !to) return ''
       const { d, labelX, labelY } = buildTaskEdgePath(edge, from, to)
       const isActiveFlow = activeFlowEdgeIds.has(edge.id)
-      if (edge.label) {
+      if (shouldShowEdgeLabel(edge, from)) {
         edgeLabelHtmlParts.push(
           renderHtmlEdgePill({
             edgeId: edge.id,
-            label: edge.label,
+            label: edge.label!,
             kind: edge.kind,
             labelX,
             labelY
@@ -893,13 +1314,63 @@ function renderTaskCanvas(): void {
   edgesLayer.innerHTML = sharedSvgDefs() + edgeSvgParts
   edgeLabelsLayer.innerHTML = edgeLabelHtmlParts.join('')
 
-  // Render Clean Large-Type 2D Node Cards with subtle `?` Term Dots
+  // Render Clean Large-Type 2D Node Cards, Grouped Worker Containers & Compact QA Pills
   nodesLayer.innerHTML = tg.nodes
     .map((node) => {
+      if (node.isWorkerContainer && node.containerItems && node.containerItems.length > 0) {
+        return renderWorkerContainerNode(node)
+      }
+
       if (node.kind === 'qa') {
         const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
         const isPending = qaStatus === 'pending'
         const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
+
+        if (displayPrefs.qaDisplay === 'compact') {
+          const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
+          const classes = [
+            'g-node',
+            'kind-qa',
+            'qa-pill-btn',
+            'qa-pill-trigger',
+            isPending ? 'is-current' : '',
+            node.id === selectedNodeId ? 'selected' : ''
+          ]
+            .filter(Boolean)
+            .join(' ')
+
+          const leadingMarker = isPending
+            ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
+            : ''
+          const countHtml = compactLabel.countText
+            ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
+            : ''
+          const checkHtml = !isPending
+            ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
+            : ''
+          const ariaLabel = isPending
+            ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
+            : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
+
+          return `
+            <button type="button"
+                    class="${classes}"
+                    data-node-id="${escapeHtml(node.id)}"
+                    data-qa-node-id="${escapeHtml(node.id)}"
+                    data-status="${escapeHtml(node.status)}"
+                    data-qa-status="${escapeHtml(qaStatus)}"
+                    ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
+                    aria-label="${escapeHtml(ariaLabel)}"
+                    style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
+              ${leadingMarker}
+              <span class="qa-pill-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
+              <span class="qa-pill-label">${escapeHtml(compactLabel.text)}</span>
+              ${countHtml}
+              ${checkHtml}
+            </button>
+          `
+        }
+
         const durText = node.durationMs !== undefined ? formatDuration(node.durationMs) : ''
         const qPreview = node.qaQuestionPreview ?? node.title
         const aPreview =
@@ -908,6 +1379,7 @@ function renderTaskCanvas(): void {
         const classes = [
           'g-node',
           'kind-qa',
+          'kind-qa-expanded',
           isPending ? 'is-current' : '',
           node.id === selectedNodeId ? 'selected' : ''
         ]
@@ -1303,9 +1775,11 @@ function enterTaskView(
 ): void {
   if (!snapshot || !snapshot.taskGraphs[taskId]) return
   tooltip.hide(true)
+  qaPopover.hide()
   activeMode = 'task'
   activeTaskId = taskId
   hoveredNodeId = null
+  lastLayoutKey = ''
 
   if (options?.selectNodeId) {
     if (options.instantDrawer) {
@@ -1329,6 +1803,7 @@ function enterTaskView(
 function switchCanvasMode(mode: CanvasViewMode, options?: { animateCamera?: boolean }): void {
   if (mode === activeMode && hasRenderedInitialFit) return
   tooltip.hide(true)
+  qaPopover.hide()
   activeMode = mode
   hoveredNodeId = null
   closeInspector()
@@ -1478,15 +1953,23 @@ function renderBotInspector(botId: string): void {
 
 function renderInspector(nodeId: string): void {
   const tg = getActiveTaskGraph()
+  const baseTg = getBaseTaskGraph()
   if (!tg || !snapshot) return
-  const node = tg.nodes.find((n) => n.id === nodeId)
-  if (!node) {
+  const resolved = findInspectableNode(tg, nodeId)
+  if (!resolved) {
     closeInspector()
     return
   }
+  const { node, container: parentContainer, stepIndex } = resolved
 
-  const nodeMap = new Map(tg.nodes.map((n) => [n.id, n]))
-  const kindLabel = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind)
+  // For inner steps/QAs inside a Worker Container, pull exact causal incoming/outgoing edges from baseTg
+  const relGraph = parentContainer && baseTg ? baseTg : tg
+  const nodeMap = new Map(relGraph.nodes.map((n) => [n.id, n]))
+  const kindLabel = node.isWorkerContainer
+    ? 'Worker 容器'
+    : stepIndex !== undefined
+      ? `Worker · 第 ${stepIndex} 轮`
+      : nodeKindLabel(node.kind, node.milestoneKind, node.crossKind)
   const kindTerm = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
   inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(kindLabel)}</span>${renderHelpDot(kindTerm)}`
   if (node.kind === 'qa') {
@@ -1498,12 +1981,12 @@ function renderInspector(nodeId: string): void {
     inspStatusEl.dataset.status = node.status
   }
 
-  const incoming = tg.edges
+  const incoming = relGraph.edges
     .filter((e) => e.to === node.id)
     .map((e) => ({ edge: e, peer: nodeMap.get(e.from) }))
     .filter((x): x is { edge: GraphEdge; peer: GraphNode } => Boolean(x.peer))
 
-  const outgoing = tg.edges
+  const outgoing = relGraph.edges
     .filter((e) => e.from === node.id)
     .map((e) => ({ edge: e, peer: nodeMap.get(e.to) }))
     .filter((x): x is { edge: GraphEdge; peer: GraphNode } => Boolean(x.peer))
@@ -1511,6 +1994,11 @@ function renderInspector(nodeId: string): void {
   const httpLinks = node.links.filter((l) => isHttpUrl(l.ref))
 
   const actionButtons: string[] = []
+  if (parentContainer) {
+    actionButtons.push(
+      `<button class="action-btn" type="button" data-jump-node="${escapeHtml(parentContainer.id)}">← 返回 ${escapeHtml(parentContainer.title)}</button>`
+    )
+  }
   if (node.targetTaskId && snapshot.taskGraphs[node.targetTaskId]) {
     const peerLabel = node.targetTaskNumber
       ? `查看对方任务图谱 (#${node.targetTaskNumber})`
@@ -1520,7 +2008,7 @@ function renderInspector(nodeId: string): void {
     )
   }
   if (node.workspaceId) {
-    const cls = actionButtons.length === 0 ? 'primary' : ''
+    const cls = actionButtons.length === 0 || (!parentContainer && !node.targetTaskId) ? 'primary' : ''
     actionButtons.push(
       `<button class="action-btn ${cls}" type="button" data-nav="workspace" data-workspace-id="${escapeHtml(node.workspaceId)}">跳转到工作区</button>`
     )
@@ -1537,8 +2025,13 @@ function renderInspector(nodeId: string): void {
   }
 
   const isQaNode = node.kind === 'qa'
+  const isContainerNode = Boolean(node.isWorkerContainer && node.containerItems)
   const qaRounds = node.qaRounds ?? []
   const isPendingQa = (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
+
+  const containerQaCount = isContainerNode
+    ? (node.containerItems?.filter((i) => i.kind === 'qa').length ?? 0)
+    : 0
 
   const metaItems: { label: string; val: string; term?: string }[] = isQaNode
     ? [
@@ -1549,13 +2042,31 @@ function renderInspector(nodeId: string): void {
           val: formatClockTime(node.updatedAt ?? node.startedAt)
         }
       ]
-    : [
-        { label: '当前状态', val: statusLabel(node.status) },
-        { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
-      ]
+    : isContainerNode
+      ? [
+          { label: '当前状态', val: statusLabel(node.status) },
+          {
+            label: '迭代轮次',
+            val:
+              containerQaCount > 0
+                ? `共 ${node.workerStepsCount ?? 0} 轮 · ${containerQaCount} 次拍板`
+                : `共 ${node.workerStepsCount ?? 0} 轮`
+          },
+          { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
+        ]
+      : [
+          { label: '当前状态', val: statusLabel(node.status) },
+          { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
+        ]
   if (node.durationMs !== undefined) {
     metaItems.push({
-      label: isQaNode ? (isPendingQa ? '等待时长' : '响应耗时') : '执行耗时',
+      label: isQaNode
+        ? isPendingQa
+          ? '等待时长'
+          : '响应耗时'
+        : isContainerNode
+          ? '累计执行耗时'
+          : '执行耗时',
       val: formatDuration(node.durationMs)
     })
   }
@@ -1566,7 +2077,11 @@ function renderInspector(nodeId: string): void {
     metaItems.push({ label: '任务单号', val: `#${node.itemNumber}` })
   }
   if (node.dispatchId) {
-    metaItems.push({ label: 'Dispatch ID', val: node.dispatchId, term: 'Dispatch ID' })
+    metaItems.push({
+      label: isContainerNode ? '最新 Dispatch ID' : 'Dispatch ID',
+      val: node.dispatchId,
+      term: 'Dispatch ID'
+    })
   }
   if (node.targetBotName) {
     metaItems.push({ label: '目标 Bot', val: node.targetBotName, term: 'Bot' })
@@ -1574,6 +2089,50 @@ function renderInspector(nodeId: string): void {
   if (node.subtitle && node.kind === 'subagent') {
     metaItems.push({ label: 'Token 消耗', val: node.subtitle, term: 'Subagent' })
   }
+
+  const containerStepsHtml =
+    isContainerNode && node.containerItems && node.containerItems.length > 0
+      ? `
+        <div class="insp-section">
+          <h4>容器内迭代步骤 (${node.workerStepsCount ?? 0} 轮${
+            containerQaCount > 0 ? ` · ${containerQaCount} 次拍板` : ''
+          })</h4>
+          <div class="rel-list">
+            ${node.containerItems
+              .map((item) => {
+                if (item.kind === 'step') {
+                  const s = item.node
+                  const dur = s.durationMs ? formatDuration(s.durationMs) : statusLabel(s.status)
+                  return `
+                    <button class="rel-chip" type="button" data-jump-node="${escapeHtml(s.id)}">
+                      <span class="rel-main">
+                        <span class="status-dot" data-status="${escapeHtml(s.status)}"></span>
+                        <span class="rel-title">#${item.index} ${escapeHtml(s.title)}</span>
+                      </span>
+                      <span class="rel-edge-tag">${escapeHtml(dur)}</span>
+                    </button>
+                  `
+                }
+                const q = item.node
+                const roundsCnt = q.qaRounds?.length ?? q.eventCount ?? 1
+                const tag = roundsCnt > 1 ? `问答 ×${roundsCnt}` : '问答'
+                return `
+                  <button class="rel-chip has-qa-reply" type="button" data-jump-node="${escapeHtml(q.id)}">
+                    <span class="rel-chip-row">
+                      <span class="rel-main">
+                        <span class="status-dot" data-status="needs_you"></span>
+                        <span class="rel-title">${escapeHtml(q.title)}</span>
+                      </span>
+                      <span class="rel-edge-tag">${escapeHtml(tag)}</span>
+                    </span>
+                  </button>
+                `
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : ''
 
   const crossLinksHtml =
     node.crossLinks && node.crossLinks.length > 0
@@ -1817,9 +2376,10 @@ function renderInspector(nodeId: string): void {
     }
 
     ${qaSectionHtml}
+    ${containerStepsHtml}
 
     ${
-      !isQaNode && node.summary
+      !isQaNode && !isContainerNode && node.summary
         ? `<div class="insp-section"><h4>进展摘要 / 上下文</h4><div class="insp-box">${escapeHtml(node.summary)}</div></div>`
         : ''
     }
@@ -1867,6 +2427,7 @@ async function fetchSnapshot(forceRefresh = false, autoFitIfInitial = false): Pr
     })
     isSnapshotMode = false
     snapshot = next
+    lastLayoutKey = ''
 
     const needPickDefault = !activeTaskId || !snapshot.taskGraphs[activeTaskId]
     if (needPickDefault) {
@@ -1912,7 +2473,17 @@ function applyDocument(doc: BotGraphDocument): void {
     isSnapshotMode = true
     snapshot = doc.snapshot
     activeRange = doc.snapshot.range
+    lastLayoutKey = ''
+    currentDisplayTaskGraph = null
+    displayPrefs = {
+      workerGrouping: doc.workerGrouping ?? DEFAULT_DISPLAY_PREFS.workerGrouping,
+      wrapMode: doc.wrapMode ?? DEFAULT_DISPLAY_PREFS.wrapMode,
+      qaDisplay: doc.qaDisplay ?? DEFAULT_DISPLAY_PREFS.qaDisplay
+    }
+    syncDisplaySettingsUi()
     syncRangeButtons()
+    setDisplayPopoverOpen(false)
+    qaPopover.hide()
 
     const wantedTaskId =
       doc.activeTaskId ??
@@ -1936,6 +2507,7 @@ function applyDocument(doc: BotGraphDocument): void {
       activeMode = 'task'
       activeTaskId = wantedTaskId && snapshot.taskGraphs[wantedTaskId] ? wantedTaskId : pickDefaultTaskId(snapshot)
       hoveredNodeId = null
+      renderActiveCanvas()
       if (doc.selectedNodeId) {
         inspectorEl.style.transition = 'none'
         openInspector(doc.selectedNodeId)
@@ -1944,14 +2516,34 @@ function applyDocument(doc: BotGraphDocument): void {
       } else {
         closeInspector()
       }
-      renderActiveCanvas()
     }
 
-    // Wait two frames so webview layout & fonts settle before tight-bounds fit
+    // Wait two frames so webview layout & fonts settle before tight-bounds layout + fit
     requestAnimationFrame(() => {
+      if (activeMode === 'task' && ensureDisplayTaskGraph().changed) {
+        renderTaskCanvas()
+      }
       fitActiveView('auto', { animate: false })
       requestAnimationFrame(() => {
+        if (activeMode === 'task' && ensureDisplayTaskGraph().changed) {
+          renderTaskCanvas()
+        }
         fitActiveView('auto', { animate: false })
+        if (doc.showDisplaySettings && activeMode === 'task') {
+          setDisplayPopoverOpen(true)
+        }
+        if (doc.previewQaNodeId && activeMode === 'task') {
+          const tg = getActiveTaskGraph()
+          const found = findInspectableNode(tg, doc.previewQaNodeId)
+          const anchorEl = nodesLayer.querySelector(
+            `.qa-pill-trigger[data-qa-node-id="${CSS.escape(doc.previewQaNodeId)}"]`
+          )
+          if (found?.node && found.node.kind === 'qa' && anchorEl) {
+            hoveredNodeId = found.node.id
+            updateFocusHighlight()
+            qaPopover.showForNode(anchorEl, found.node, { instant: true })
+          }
+        }
         if (doc.pinnedTooltipTerm) {
           tooltip.pinByTerm(doc.pinnedTooltipTerm, true)
         }
@@ -1978,7 +2570,7 @@ function applyDocument(doc: BotGraphDocument): void {
   })()
 }
 
-// ==================== ResizeObserver for Accurate Post-Layout Fit ====================
+// ==================== ResizeObserver for Viewport-Responsive Reflow & Accurate Fit ====================
 
 if (typeof ResizeObserver !== 'undefined') {
   const viewportObserver = new ResizeObserver((entries) => {
@@ -1988,6 +2580,22 @@ if (typeof ResizeObserver !== 'undefined') {
     const h = Math.round(entry.contentRect.height)
     if (w < 120 || h < 120) return
     const changed = Math.abs(w - lastViewportW) > 6 || Math.abs(h - lastViewportH) > 6
+    if (changed && activeMode === 'task') {
+      if (resizeReflowTimer) clearTimeout(resizeReflowTimer)
+      resizeReflowTimer = setTimeout(() => {
+        resizeReflowTimer = undefined
+        if (ensureDisplayTaskGraph().changed) {
+          qaPopover.hide()
+          renderTaskCanvas()
+          if (!hasManualTransform) {
+            fitActiveView('auto', { animate: hasRenderedInitialFit && !pendingAutoFit })
+          }
+        } else if (pendingAutoFit || !hasManualTransform) {
+          fitActiveView('auto', { animate: hasRenderedInitialFit && !pendingAutoFit })
+        }
+      }, 90)
+      return
+    }
     if (pendingAutoFit || (!hasManualTransform && changed)) {
       fitActiveView('auto', { animate: hasRenderedInitialFit && !pendingAutoFit })
     } else if (tooltip.isPinned()) {
@@ -1999,9 +2607,67 @@ if (typeof ResizeObserver !== 'undefined') {
 
 // ==================== Event Wiring ====================
 
-// Topbar Sidebar Toggle & Dual Mode Switcher
+// Topbar Sidebar Toggle (immediately reflows task canvas to leverage freed/narrowed width)
 btnToggleSidebar.addEventListener('click', () => {
   setSidebarCollapsed(!sidebarCollapsed)
+  if (sidebarFitTimer) {
+    clearTimeout(sidebarFitTimer)
+    sidebarFitTimer = undefined
+  }
+  if (activeMode === 'task' && ensureDisplayTaskGraph().changed) {
+    qaPopover.hide()
+    renderTaskCanvas()
+  }
+  if (!hasManualTransform) {
+    requestAnimationFrame(() => fitActiveView('auto', { animate: true }))
+    sidebarFitTimer = setTimeout(() => {
+      sidebarFitTimer = undefined
+      if (!hasManualTransform) {
+        fitActiveView('auto', { animate: false })
+      }
+    }, 280)
+  }
+})
+
+// Topbar Display Settings Popover (wrapMode + qaDisplay, live reflow + localStorage persistence)
+btnDisplaySettings.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  setDisplayPopoverOpen(!displayPopoverOpen)
+})
+
+displaySettingsPopoverEl.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  const target = ev.target as HTMLElement
+  const groupBtn = target.closest<HTMLButtonElement>('[data-worker-grouping]')
+  if (groupBtn?.dataset.workerGrouping === 'grouped' || groupBtn?.dataset.workerGrouping === 'flat') {
+    updateDisplayPrefs({ workerGrouping: groupBtn.dataset.workerGrouping })
+    return
+  }
+  const wrapBtn = target.closest<HTMLButtonElement>('[data-wrap-mode]')
+  if (
+    wrapBtn?.dataset.wrapMode === 'none' ||
+    wrapBtn?.dataset.wrapMode === 'decision' ||
+    wrapBtn?.dataset.wrapMode === 'viewport'
+  ) {
+    updateDisplayPrefs({ wrapMode: wrapBtn.dataset.wrapMode })
+    return
+  }
+  const qaBtn = target.closest<HTMLButtonElement>('[data-qa-display]')
+  if (qaBtn?.dataset.qaDisplay === 'compact' || qaBtn?.dataset.qaDisplay === 'expanded') {
+    updateDisplayPrefs({ qaDisplay: qaBtn.dataset.qaDisplay })
+  }
+})
+
+btnResetDisplayPrefs.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  updateDisplayPrefs({ ...DEFAULT_DISPLAY_PREFS })
+})
+
+document.addEventListener('click', (ev) => {
+  if (!displayPopoverOpen) return
+  const target = ev.target as Node | null
+  if (target && displaySettingsAnchorEl.contains(target)) return
+  setDisplayPopoverOpen(false)
 })
 
 modeSwitchEl.addEventListener('click', (ev) => {
@@ -2138,26 +2804,96 @@ btnEmptyAction.addEventListener('click', () => {
   if (!isSnapshotMode) void fetchSnapshot(false, true)
 })
 
-// 2D Canvas Node Hover Focus & Click Interactions
-nodesLayer.addEventListener('mouseover', (ev) => {
-  const card = (ev.target as Element | null)?.closest?.('.g-node') as HTMLElement | null
+// 2D Canvas Node Hover/Focus Lineage & Q&A Overview Popover + Click Interactions
+function showQaOverviewForTarget(target: Element | null): void {
+  if (activeMode !== 'task') {
+    qaPopover.hide()
+    return
+  }
+  const trigger = target?.closest?.('.qa-pill-trigger') as HTMLElement | null
+  const qaNodeId = trigger?.dataset.qaNodeId
+  if (!trigger || !qaNodeId) {
+    qaPopover.hide()
+    return
+  }
+  const found = findInspectableNode(getActiveTaskGraph(), qaNodeId)
+  if (!found || found.node.kind !== 'qa') {
+    qaPopover.hide()
+    return
+  }
+  qaPopover.showForNode(trigger, found.node)
+}
+
+const handleNodeEnter = (ev: Event): void => {
+  const target = ev.target as Element | null
+  const card = target?.closest?.('.g-node') as HTMLElement | null
   const nextId = card?.dataset.nodeId ?? null
   if (nextId !== hoveredNodeId) {
     hoveredNodeId = nextId
     updateFocusHighlight()
   }
-})
+  showQaOverviewForTarget(target)
+}
 
-nodesLayer.addEventListener('mouseout', (ev) => {
-  const nextCard = (ev.relatedTarget as Element | null)?.closest?.('.g-node') as HTMLElement | null
+const handleNodeLeave = (ev: Event): void => {
+  const prevTarget = ev.target as Element | null
+  const related = (ev as MouseEvent).relatedTarget as Element | null
+  const prevTrigger = prevTarget?.closest?.('.qa-pill-trigger') as HTMLElement | null
+  const nextTrigger = related?.closest?.('.qa-pill-trigger') as HTMLElement | null
+  if (prevTrigger?.dataset.qaNodeId && prevTrigger !== nextTrigger) {
+    qaPopover.clearSuppression(prevTrigger.dataset.qaNodeId)
+  }
+
+  const nextCard = related?.closest?.('.g-node') as HTMLElement | null
   const nextId = nextCard?.dataset.nodeId ?? null
   if (nextId !== hoveredNodeId) {
     hoveredNodeId = nextId
     updateFocusHighlight()
   }
+
+  if (nextTrigger) {
+    showQaOverviewForTarget(nextTrigger)
+  } else if (prevTrigger && prevTrigger !== nextTrigger) {
+    qaPopover.hide()
+  }
+}
+
+nodesLayer.addEventListener('mouseover', handleNodeEnter)
+nodesLayer.addEventListener('pointerover', handleNodeEnter)
+nodesLayer.addEventListener('mouseout', handleNodeLeave)
+nodesLayer.addEventListener('pointerout', handleNodeLeave)
+
+nodesLayer.addEventListener('focusin', (ev) => {
+  const target = ev.target as Element | null
+  const card = target?.closest?.('.g-node') as HTMLElement | null
+  const nextId = card?.dataset.nodeId ?? null
+  if (nextId && nextId !== hoveredNodeId) {
+    hoveredNodeId = nextId
+    updateFocusHighlight()
+  }
+  showQaOverviewForTarget(target)
+})
+
+nodesLayer.addEventListener('focusout', (ev) => {
+  const prevTrigger = (ev.target as Element | null)?.closest?.('.qa-pill-trigger') as HTMLElement | null
+  const related = (ev as FocusEvent).relatedTarget as Element | null
+  const nextTrigger = related?.closest?.('.qa-pill-trigger') as HTMLElement | null
+  if (prevTrigger?.dataset.qaNodeId && prevTrigger !== nextTrigger) {
+    qaPopover.clearSuppression(prevTrigger.dataset.qaNodeId)
+  }
+  if (!nextTrigger) {
+    qaPopover.hide()
+  }
+  const nextCard = related?.closest?.('.g-node') as HTMLElement | null
+  if (!nextCard && hoveredNodeId !== null) {
+    hoveredNodeId = null
+    updateFocusHighlight()
+  }
 })
 
 nodesLayer.addEventListener('mouseleave', () => {
+  qaPopover.clearSuppression()
+  qaPopover.hide()
   if (hoveredNodeId !== null) {
     hoveredNodeId = null
     updateFocusHighlight()
@@ -2167,9 +2903,30 @@ nodesLayer.addEventListener('mouseleave', () => {
 nodesLayer.addEventListener('click', (ev) => {
   const target = ev.target as Element | null
   if (target?.closest?.('.help-dot')) return
+
+  // 1. Click on an inner step or embedded Q&A inside a grouped Worker Container
+  const innerEl = target?.closest?.('[data-inner-node-id]') as HTMLElement | null
+  if (innerEl?.dataset.innerNodeId && activeMode === 'task') {
+    ev.stopPropagation()
+    if (displayPopoverOpen) setDisplayPopoverOpen(false)
+    const innerId = innerEl.dataset.innerNodeId
+    if (innerEl.classList.contains('qa-pill-trigger')) {
+      qaPopover.suppressUntilLeave(innerId)
+    } else {
+      qaPopover.hide()
+    }
+    openInspector(innerId)
+    return
+  }
+
+  // 2. Click on a top-level node card, Worker Container header, or standalone Q&A pill
   const card = target?.closest?.('.g-node') as HTMLElement | null
   if (!card?.dataset.nodeId) return
   ev.stopPropagation()
+
+  if (displayPopoverOpen) {
+    setDisplayPopoverOpen(false)
+  }
 
   if (activeMode === 'topology') {
     if (card.dataset.topoKind === 'task' && card.dataset.taskId) {
@@ -2183,6 +2940,11 @@ nodesLayer.addEventListener('click', (ev) => {
     }
   }
 
+  if (card.classList.contains('qa-pill-trigger')) {
+    qaPopover.suppressUntilLeave(card.dataset.nodeId)
+  } else {
+    qaPopover.hide()
+  }
   openInspector(card.dataset.nodeId)
 })
 
@@ -2197,6 +2959,8 @@ viewportEl.addEventListener('pointerdown', (ev) => {
   }
   isPanning = true
   panMoved = false
+  qaPopover.hide()
+  if (displayPopoverOpen) setDisplayPopoverOpen(false)
   panStartX = ev.clientX
   panStartY = ev.clientY
   panOriginTx = tx
@@ -2239,6 +3003,7 @@ viewportEl.addEventListener(
   'wheel',
   (ev) => {
     ev.preventDefault()
+    qaPopover.hide()
     const factor = ev.deltaY < 0 ? 1.09 : 1 / 1.09
     zoomAroundPoint(scale * factor, ev.clientX, ev.clientY, false)
   },
@@ -2260,7 +3025,11 @@ btnCloseInspector.addEventListener('click', closeInspector)
 
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
-    if (tooltip.isPinned()) {
+    if (displayPopoverOpen) {
+      setDisplayPopoverOpen(false)
+    } else if (qaPopover.getActiveNodeId()) {
+      qaPopover.hide()
+    } else if (tooltip.isPinned()) {
       tooltip.hide(true)
     } else if (selectedNodeId) {
       closeInspector()
@@ -2326,14 +3095,15 @@ inspectorBodyEl.addEventListener('click', async (ev) => {
     return
   }
 
-  // Jump to related upstream / downstream node inside current 2D TaskGraph with smooth camera pan
+  // Jump to related upstream / downstream node (or inner container step/QA) inside current 2D TaskGraph
   const jumpBtn = target.closest<HTMLButtonElement>('[data-jump-node]')
   if (jumpBtn?.dataset.jumpNode) {
     const nextId = jumpBtn.dataset.jumpNode
     openInspector(nextId)
     const tg = getActiveTaskGraph()
-    const targetNode = tg?.nodes.find((n) => n.id === nextId)
-    if (targetNode) panToKeepNodeVisible(targetNode)
+    const found = findInspectableNode(tg, nextId)
+    const targetBox = found?.container ?? found?.node
+    if (targetBox) panToKeepNodeVisible(targetBox)
   }
 })
 

@@ -1,6 +1,9 @@
 export type TimeRange = 'active_24h' | 'active' | '7d' | 'all'
 export type ThemeOverride = 'auto' | 'dark' | 'light'
 export type CanvasViewMode = 'task' | 'topology'
+export type WorkerGroupingMode = 'grouped' | 'flat'
+export type SpineWrapMode = 'none' | 'decision' | 'viewport'
+export type QaDisplayMode = 'compact' | 'expanded'
 
 export type CrossBotRelationKind = 'handoff' | 'sync_back' | 'question'
 
@@ -78,6 +81,19 @@ export interface QaRound {
   responseDurationMs?: number
 }
 
+export type WorkerContainerItem =
+  | {
+      kind: 'step'
+      index: number
+      nodeId: string
+      node: GraphNode
+    }
+  | {
+      kind: 'qa'
+      nodeId: string
+      node: GraphNode
+    }
+
 export interface GraphNode {
   id: string
   kind: GraphNodeKind
@@ -119,6 +135,11 @@ export interface GraphNode {
   qaAnswerPreview?: string
   triggeredByQaNodeId?: string
   triggeredByReplySummary?: string
+  workerGroupKey?: string
+  workerGroupLabel?: string
+  isWorkerContainer?: boolean
+  workerStepsCount?: number
+  containerItems?: WorkerContainerItem[]
   layer: number
   x: number
   y: number
@@ -334,6 +355,11 @@ export interface BotGraphDocument {
   selectedNodeId?: string
   sidebarCollapsed?: boolean
   pinnedTooltipTerm?: string
+  previewQaNodeId?: string
+  workerGrouping?: WorkerGroupingMode
+  wrapMode?: SpineWrapMode
+  qaDisplay?: QaDisplayMode
+  showDisplaySettings?: boolean
   snapshot?: GraphSnapshot
 }
 

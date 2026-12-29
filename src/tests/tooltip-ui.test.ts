@@ -3,10 +3,25 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, test } from 'orca/testing'
 import {
+  DEFAULT_DISPLAY_PREFS,
+  DISPLAY_PREFS_STORAGE_KEY,
+  isDefaultDisplayPrefs,
+  loadDisplayPrefs,
+  normalizeDisplayPrefs,
+  saveDisplayPrefs
+} from '../editor/display-prefs.ts'
+import {
+  createQaPopoverController,
+  formatQaCompactLabel,
+  formatQaHoverAnswer,
+  renderQaOverviewHtml
+} from '../editor/qa-popover.ts'
+import {
   createTooltipController,
   renderHelpDot,
   renderHtmlEdgePill
 } from '../editor/tooltip-ui.ts'
+import type { GraphNode } from '../protocol.ts'
 import { GLOSSARY } from '../shared/glossary.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -477,6 +492,19 @@ test('HTML & CSS enforce CJK-first font stack, anti-aliasing, font-weight 500 ti
   assert.match(canvasCss, /\.sb-task-title\s*\{[^}]*font-weight:\s*500;/s)
   assert.match(canvasCss, /\.node-title\s*\{[^}]*font-weight:\s*500;/s)
   assert.match(canvasCss, /\.topo-task-title\s*\{[^}]*font-weight:\s*500;/s)
+
+  // 5. v0.3.3 structural invariants: body-mounted QA popover, display settings popover,
+  // Worker Container styling, and overlay inspector drawer (zero reflow jitter on click!)
+  assert.ok(html.includes('id="btg-qa-popover"'))
+  assert.ok(html.includes('id="display-settings-popover"'))
+  assert.ok(html.includes('data-worker-grouping="grouped"'))
+  assert.ok(html.includes('data-qa-display="compact"'))
+  assert.ok(html.includes('data-wrap-mode="none"'))
+  assert.ok(html.includes('data-wrap-mode="decision"'))
+  assert.ok(html.includes('data-wrap-mode="viewport"'))
+  assert.match(canvasCss, /\.btg-qa-popover\s*\{[^}]*position:\s*fixed;[^}]*pointer-events:\s*none;/s)
+  assert.match(canvasCss, /\.g-node\.kind-worker-container\s*\{/s)
+  assert.match(canvasCss, /\.inspector\s*\{[^}]*position:\s*absolute;/s)
 })
 
 test('Task graph edge label pill 「追派 ?」 (and 返工 / 子 Worker / Subagent) responds to mouseover, pointerover, and click without triggering pan', () => {
@@ -740,4 +768,169 @@ test('All `?` dots on node cards, lifecycle strip, legend bar, and inspector chi
   } finally {
     sb.controller.dispose()
   }
+})
+
+test('QA hover overview popover renders multi-round summary, clamps inside viewport, and hides immediately on click to open drawer', () => {
+  // 1. Compact pill label formatting
+  assert.deepEqual(formatQaCompactLabel('answered', 1), { text: '问答' })
+  assert.deepEqual(formatQaCompactLabel('answered', 2), { text: '问答', countText: '×2' })
+  assert.deepEqual(formatQaCompactLabel('pending', 1), { text: '待拍板' })
+  assert.deepEqual(formatQaCompactLabel('pending', 3), { text: '待拍板', countText: '×3' })
+
+  // 2. Smart multi-select answer formatting (preserves plain text; cleanly strips duplicate prompt prefix)
+  assert.equal(
+    formatQaHoverAnswer({
+      prompts: ['菜单权限存储模型采用极简 1 表还是若依标准 2 表?', '默认开放哪些菜单?'],
+      answerText:
+        '菜单权限存储模型采用极简 1 表还是若依标准 2 表? → 标准若依 2 表\n默认开放哪些菜单? → 9 项常规业务菜单'
+    }),
+    '1. 标准若依 2 表\n2. 9 项常规业务菜单'
+  )
+  assert.equal(
+    formatQaHoverAnswer({
+      prompts: ['MR !10 已创建，请确认?'],
+      answerText: '接口权限 你做了么？'
+    }),
+    '接口权限 你做了么？'
+  )
+
+  // 3. Overview HTML renders header, rounds, overflow notice (>3 rounds), and click footer
+  const qa5Rounds: GraphNode = {
+    id: 'qa:item-1:e100',
+    kind: 'qa',
+    botId: 'bot-api',
+    title: '首轮问题',
+    status: 'done',
+    isCurrent: false,
+    qaStatus: 'answered',
+    durationMs: 941_000,
+    links: [],
+    timeline: [],
+    layer: 1,
+    x: 0,
+    y: 0,
+    width: 114,
+    height: 36,
+    qaRounds: Array.from({ length: 5 }, (_, i) => ({
+      askEventId: `e${100 + i}`,
+      prompts: [`第 ${i + 1} 轮提问内容？`],
+      askedAt: 1000 + i * 60_000,
+      status: 'answered' as const,
+      answerText: `第 ${i + 1} 轮拍板结论`,
+      answeredAt: 1000 + i * 60_000 + 30_000,
+      responseDurationMs: 30_000
+    }))
+  }
+  const html5 = renderQaOverviewHtml(qa5Rounds)
+  assert.ok(html5.includes('已拍板'))
+  assert.ok(html5.includes('共 5 轮问答'))
+  assert.ok(html5.includes('15m 41s'))
+  assert.ok(html5.includes('第 1 轮提问内容？'))
+  assert.ok(html5.includes('第 3 轮拍板结论'))
+  assert.equal(html5.includes('第 4 轮提问内容？'), false, 'Preview must cap at 3 rounds')
+  assert.ok(html5.includes('还有 2 轮，点击查看全部'))
+  assert.ok(html5.includes('点击查看完整问答详情'))
+
+  const qaPending: GraphNode = {
+    ...qa5Rounds,
+    id: 'qa:item-1:pending',
+    status: 'needs_you',
+    qaStatus: 'pending',
+    qaRounds: [
+      {
+        askEventId: 'e200',
+        prompts: ['是否立刻合入主干？'],
+        askedAt: 5000,
+        status: 'pending'
+      }
+    ]
+  }
+  const htmlPending = renderQaOverviewHtml(qaPending)
+  assert.ok(htmlPending.includes('待拍板'))
+  assert.ok(htmlPending.includes('等待主人拍板'))
+
+  // 4. Controller lifecycle: show on hover, clamp inside viewport, suppress immediately on click until leave
+  const popoverEl = new MiniElement('div', { id: 'btg-qa-popover', class: 'btg-qa-popover' })
+  popoverEl.rect = { left: 0, top: 0, right: 344, bottom: 220, width: 344, height: 220 }
+  const qaAnchor = new MiniElement('button', {
+    class: 'wc-qa-btn qa-pill-trigger',
+    'data-qa-node-id': qa5Rounds.id
+  })
+  // Place anchor near right & bottom edges to test clamping + auto-flip to top
+  qaAnchor.rect = { left: 1320, top: 720, right: 1430, bottom: 756, width: 110, height: 36 }
+
+  let beforeShowCalls = 0
+  const ctrl = createQaPopoverController({
+    win: { innerWidth: 1440, innerHeight: 860 },
+    popoverEl: popoverEl as unknown as HTMLElement,
+    getCanvasLeftBound: () => 252,
+    onBeforeShow: () => {
+      beforeShowCalls += 1
+    }
+  })
+
+  ctrl.showForNode(qaAnchor as unknown as Element, qa5Rounds)
+  assert.equal(beforeShowCalls, 1)
+  assert.equal(ctrl.getActiveNodeId(), qa5Rounds.id)
+  assert.equal(popoverEl.classList.contains('visible'), true)
+  assert.equal(popoverEl.getAttribute('aria-hidden'), 'false')
+  assert.equal(popoverEl.dataset.placement, 'top', 'Must flip above anchor when near bottom edge')
+  const leftPx = parseInt(popoverEl.style.left, 10)
+  const topPx = parseInt(popoverEl.style.top, 10)
+  assert.ok(leftPx >= 12 && leftPx + 344 <= 1440 - 12, `Clamped left=${leftPx} must stay inside viewport`)
+  assert.ok(topPx >= 12 && topPx + 220 <= 860 - 12, `Clamped top=${topPx} must stay inside viewport`)
+
+  // Clicking QA button immediately hides hover overview and suppresses re-open until pointer leaves
+  ctrl.suppressUntilLeave(qa5Rounds.id)
+  assert.equal(popoverEl.classList.contains('visible'), false)
+  assert.equal(ctrl.getActiveNodeId(), null)
+  assert.equal(ctrl.isSuppressed(qa5Rounds.id), true)
+
+  // Hover event firing while cursor hasn't left yet stays suppressed
+  ctrl.showForNode(qaAnchor as unknown as Element, qa5Rounds)
+  assert.equal(popoverEl.classList.contains('visible'), false)
+
+  // Leaving clears suppression so next hover opens normally
+  ctrl.clearSuppression(qa5Rounds.id)
+  assert.equal(ctrl.isSuppressed(qa5Rounds.id), false)
+  ctrl.showForNode(qaAnchor as unknown as Element, qa5Rounds)
+  assert.equal(popoverEl.classList.contains('visible'), true)
+})
+
+test('DisplayPrefs persists user customization to localStorage and normalizes invalid payloads cleanly', () => {
+  const mem = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v)
+    }
+  }
+
+  // Defaults (v2 storage key smoothly upgrades previous v1 defaults to wrapMode='none')
+  assert.equal(DISPLAY_PREFS_STORAGE_KEY, 'btg.displayPrefs.v2')
+  assert.equal(DEFAULT_DISPLAY_PREFS.wrapMode, 'none')
+  mem.set('btg.displayPrefs.v1', JSON.stringify({ workerGrouping: 'grouped', qaDisplay: 'compact', wrapMode: 'decision' }))
+  assert.deepEqual(loadDisplayPrefs(storage), DEFAULT_DISPLAY_PREFS)
+  assert.equal(isDefaultDisplayPrefs(DEFAULT_DISPLAY_PREFS), true)
+
+  // Save custom combination & reload (including all 3 wrapModes)
+  const custom = { workerGrouping: 'flat' as const, qaDisplay: 'expanded' as const, wrapMode: 'decision' as const }
+  saveDisplayPrefs(custom, storage)
+  assert.ok(mem.has(DISPLAY_PREFS_STORAGE_KEY))
+  assert.deepEqual(loadDisplayPrefs(storage), custom)
+  assert.equal(isDefaultDisplayPrefs(custom), false)
+
+  // Malformed or partial payloads normalize cleanly without throwing
+  mem.set(DISPLAY_PREFS_STORAGE_KEY, '{broken-json')
+  assert.deepEqual(loadDisplayPrefs(storage), DEFAULT_DISPLAY_PREFS)
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'viewport', qaDisplay: 'invalid' }), {
+    workerGrouping: 'grouped',
+    qaDisplay: 'compact',
+    wrapMode: 'viewport'
+  })
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'none' }), {
+    workerGrouping: 'grouped',
+    qaDisplay: 'compact',
+    wrapMode: 'none'
+  })
 })

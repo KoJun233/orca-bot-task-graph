@@ -7,7 +7,12 @@ import type {
   GraphNode,
   GraphSnapshot,
   NodeStatus,
-  TaskGraph
+  QaDisplayMode,
+  SpineWrapMode,
+  TaskGraph,
+  TimelineEntry,
+  WorkerContainerItem,
+  WorkerGroupingMode
 } from './protocol.ts'
 
 /**
@@ -39,20 +44,107 @@ export function pickDefaultTaskId(
 
 export const L2_NODE_WIDTH = 248
 export const L2_NODE_HEIGHT = 100
-export const L2_QA_NODE_WIDTH = 264
-export const L2_QA_NODE_HEIGHT = 104
+export const L2_QA_NODE_WIDTH = 96
+export const L2_QA_NODE_HEIGHT = 36
+export const L2_QA_EXPANDED_WIDTH = 264
+export const L2_QA_EXPANDED_HEIGHT = 104
+export const L2_WORKER_CONTAINER_WIDTH = 356
+export const L2_CONTAINER_HEADER_H = 46
+export const L2_CONTAINER_PAD_TOP = 10
+export const L2_CONTAINER_PAD_BOTTOM = 12
+export const L2_CONTAINER_STEP_H = 36
+export const L2_CONTAINER_STEP_GAP = 12
+export const L2_CONTAINER_QA_COMPACT_H = 28
+export const L2_CONTAINER_QA_EXPANDED_H = 76
+export const L2_CONTAINER_QA_CONN_GAP = 8
 export const L2_TRUNK_OFFSET_X = 24
+export const DEFAULT_MAX_ROW_WIDTH = 1240
+export const QA_SPINE_GAP = 28
 
 const PAD_X = 48
 const PAD_Y = 44
 const SPINE_COL_GAP = 54
-const MAX_SPINE_COLS = 5
-const WRAP_CORRIDOR_ABOVE = 26
-const WRAP_CORRIDOR_BELOW = 28
+const WRAP_CORRIDOR_ABOVE = 19
+const WRAP_CORRIDOR_BELOW = 19
 const BASE_BRANCH_INDENT = 126
 const BRANCH_GAP_Y = 22
 const FIRST_BRANCH_GAP_Y = 26
 const SUBTREE_CLEARANCE_X = 28
+
+export interface TaskLayoutOptions {
+  maxRowWidth?: number
+  wrapMode?: SpineWrapMode
+  qaDisplay?: QaDisplayMode
+}
+
+export interface DisplayTaskGraphOptions extends TaskLayoutOptions {
+  workerGrouping?: WorkerGroupingMode
+}
+
+/**
+ * Computes exact pixel height for a grouped multi-round Worker Container box so its rendered
+ * vertical stack of steps and interleaved Q&A pills has zero overflow and zero internal scrollbars.
+ */
+export function computeWorkerContainerHeight(
+  items: readonly WorkerContainerItem[],
+  qaDisplay: QaDisplayMode = 'compact'
+): number {
+  if (items.length === 0) return L2_NODE_HEIGHT
+  const qaH = qaDisplay === 'expanded' ? L2_CONTAINER_QA_EXPANDED_H : L2_CONTAINER_QA_COMPACT_H
+  let h = L2_CONTAINER_HEADER_H + L2_CONTAINER_PAD_TOP + L2_CONTAINER_PAD_BOTTOM + 4
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    h += item.kind === 'step' ? L2_CONTAINER_STEP_H : qaH
+    if (i < items.length - 1) {
+      const next = items[i + 1]
+      h +=
+        item.kind === 'qa' || next.kind === 'qa'
+          ? L2_CONTAINER_QA_CONN_GAP
+          : L2_CONTAINER_STEP_GAP
+    }
+  }
+  return Math.max(L2_NODE_HEIGHT, h)
+}
+
+/**
+ * Computes compact pill button width for `kind === 'qa'` nodes (~96~132px) based on state & round count.
+ */
+export function computeQaNodeWidth(
+  qaStatus: 'answered' | 'pending',
+  roundCount = 1
+): number {
+  const count = Math.max(1, Math.round(roundCount))
+  if (qaStatus === 'pending') {
+    if (count <= 1) return 106
+    return count >= 10 ? 132 : 124
+  }
+  if (count <= 1) return 96
+  return count >= 10 ? 124 : 114
+}
+
+/**
+ * Computes the adaptive horizontal pixel budget for spine wrapping from the stable canvas stage width.
+ */
+export function computeCanvasMaxRowWidth(stageWidth: number): number {
+  if (!Number.isFinite(stageWidth) || stageWidth <= 0) {
+    return DEFAULT_MAX_ROW_WIDTH
+  }
+  const padX = stageWidth < 960 ? 28 : 32
+  return Math.max(620, Math.min(1760, Math.round(stageWidth - padX * 2)))
+}
+
+/**
+ * Suppresses redundant `追派 ?` edge pill labels directly following a `qa` pill button
+ * (the orange follow_up arrow itself stays, while pure Worker -> Worker follow_ups keep `追派 ?`).
+ */
+export function shouldShowEdgeLabel(
+  edge: Pick<GraphEdge, 'kind' | 'label'>,
+  fromNode?: Pick<GraphNode, 'kind'>
+): boolean {
+  if (!edge.label) return false
+  if (edge.kind === 'follow_up' && fromNode?.kind === 'qa') return false
+  return true
+}
 
 const WAKE_EDGE_KINDS = new Set<GraphEdge['kind']>([
   'follow_up',
@@ -196,60 +288,241 @@ function branchIndentForEdge(edge: GraphEdge | undefined): number {
   return Math.max(BASE_BRANCH_INDENT, L2_TRUNK_OFFSET_X + pillW + 44)
 }
 
-function horizontalSpineGapForEdge(edge: GraphEdge | undefined): number {
-  if (!edge?.label) return SPINE_COL_GAP
-  const pillW = estimateEdgePillWidth(edge.label, true)
-  // Pill centered on horizontal line + clean breathing margins + arrowhead
-  return Math.max(SPINE_COL_GAP, pillW + 28)
+function horizontalSpineGapForEdge(
+  edge: GraphEdge | undefined,
+  fromNode?: Pick<GraphNode, 'kind'>,
+  toNode?: Pick<GraphNode, 'kind'>
+): number {
+  if (edge && shouldShowEdgeLabel(edge, fromNode)) {
+    const pillW = estimateEdgePillWidth(edge.label, true)
+    // Pill centered on horizontal line + clean breathing margins + arrowhead
+    return Math.max(SPINE_COL_GAP, pillW + 20)
+  }
+  if (fromNode?.kind === 'qa' || toNode?.kind === 'qa') {
+    return QA_SPINE_GAP
+  }
+  return SPINE_COL_GAP
 }
 
 /**
- * Splits a long horizontal spine (> MAX_SPINE_COLS) into balanced rows,
- * preferring to break on unlabeled `flow` edges so `问答拍板 —追派→ 下游 Worker` pairs
- * stay unbroken on the same row whenever possible.
+ * Packs a contiguous spine slice `[segStart .. segEnd]` into balanced rows that never exceed
+ * `maxRowWidth`, avoiding QA-only rows, row-start QA orphans (inside viewport mode), 1-card orphan
+ * rows, and unnecessary splits across `QA → follow_up → Worker`.
  */
-function splitSpineIntoRows(
+function packSpineSliceByWidth(
   spine: readonly GraphNode[],
-  spineEdges: readonly GraphEdge[]
+  spineEdges: readonly GraphEdge[],
+  gaps: readonly number[],
+  segStart: number,
+  segEnd: number,
+  maxRowWidth: number,
+  options: { allowFirstNodeQa?: boolean } = {}
 ): GraphNode[][] {
-  if (spine.length <= MAX_SPINE_COLS) {
-    return [spine.slice()]
+  const len = segEnd - segStart + 1
+  if (len <= 0) return []
+  if (len === 1) return [[spine[segStart]]]
+
+  const budget = Math.max(320, Math.round(maxRowWidth))
+
+  const prefixWidth = new Array<number>(len + 1).fill(0)
+  const prefixGap = new Array<number>(len).fill(0)
+  const prefixNonQa = new Array<number>(len + 1).fill(0)
+  for (let i = 0; i < len; i += 1) {
+    const node = spine[segStart + i]
+    prefixWidth[i + 1] = prefixWidth[i] + node.width
+    prefixNonQa[i + 1] = prefixNonQa[i] + (node.kind === 'qa' ? 0 : 1)
+    if (i < len - 1) {
+      prefixGap[i + 1] = prefixGap[i] + gaps[segStart + i]
+    }
   }
-  const rowCount = Math.ceil(spine.length / MAX_SPINE_COLS)
-  const rows: GraphNode[][] = []
-  let start = 0
 
-  for (let r = 0; r < rowCount - 1; r += 1) {
-    const remainingNodes = spine.length - start
-    const remainingRows = rowCount - r
-    const maxNextRowsCapacity = (remainingRows - 1) * MAX_SPINE_COLS
-    let end = start + Math.ceil(remainingNodes / remainingRows)
+  const rowWidth = (l: number, r: number): number =>
+    prefixWidth[r + 1] - prefixWidth[l] + (prefixGap[r] - prefixGap[l])
+  const nonQaCount = (l: number, r: number): number => prefixNonQa[r + 1] - prefixNonQa[l]
 
-    // Avoid splitting right on a `follow_up` (追派) edge if an adjacent `flow` break is valid
-    const breakEdge = spineEdges[end - 1]
-    if (breakEdge?.kind === 'follow_up') {
-      const canExpandRight =
-        end + 1 - start <= MAX_SPINE_COLS &&
-        spine.length - (end + 1) >= remainingRows - 1 &&
-        spineEdges[end]?.kind === 'flow'
-      const canPullLeft =
-        end - 1 - start >= 2 &&
-        spine.length - (end - 1) <= maxNextRowsCapacity &&
-        spineEdges[end - 2]?.kind === 'flow'
+  const totalWidth = rowWidth(0, len - 1)
+  if (totalWidth <= budget) {
+    return [spine.slice(segStart, segEnd + 1)]
+  }
 
-      if (canExpandRight) {
-        end += 1
-      } else if (canPullLeft) {
-        end -= 1
+  const hasAnyNonQa = prefixNonQa[len] > 0
+  const allowFirstNodeQa = options.allowFirstNodeQa ?? false
+
+  const runDp = (requireNonQaPerRow: boolean, forbidRowStartQa: boolean): GraphNode[][] | null => {
+    const minRows = new Array<number>(len + 1).fill(Infinity)
+    minRows[0] = 0
+
+    for (let r = 0; r < len; r += 1) {
+      for (let l = r; l >= 0; l -= 1) {
+        if (minRows[l] === Infinity) continue
+        const w = rowWidth(l, r)
+        if (l < r && w > budget) break
+        if (requireNonQaPerRow && nonQaCount(l, r) === 0) continue
+        if (forbidRowStartQa && l > 0 && spine[segStart + l].kind === 'qa') continue
+        if (minRows[l] + 1 < minRows[r + 1]) {
+          minRows[r + 1] = minRows[l] + 1
+        }
       }
     }
 
-    rows.push(spine.slice(start, end))
-    start = end
+    const rowCount = minRows[len]
+    if (!Number.isFinite(rowCount) || rowCount <= 0) return null
+
+    const targetW = Math.min(budget, Math.round(totalWidth / rowCount))
+    const dp: Array<Array<{ cost: number; prev: number } | null>> = Array.from(
+      { length: rowCount + 1 },
+      () => new Array<{ cost: number; prev: number } | null>(len + 1).fill(null)
+    )
+    dp[0][0] = { cost: 0, prev: -1 }
+
+    for (let k = 1; k <= rowCount; k += 1) {
+      for (let r = 0; r < len; r += 1) {
+        for (let l = r; l >= 0; l -= 1) {
+          const prevState = dp[k - 1][l]
+          if (!prevState) continue
+          const w = rowWidth(l, r)
+          if (l < r && w > budget) break
+          const nq = nonQaCount(l, r)
+          if (requireNonQaPerRow && nq === 0) continue
+          if (forbidRowStartQa && l > 0 && spine[segStart + l].kind === 'qa') continue
+
+          let penalty = 0
+          // Avoid lonely 1-card rows when budget easily fits 2+ cards
+          if (requireNonQaPerRow && nq === 1 && budget >= 560) {
+            const isFirstDecisionQaRow = allowFirstNodeQa && l === 0 && spine[segStart].kind === 'qa'
+            if (!isFirstDecisionQaRow) {
+              penalty += l === 0 ? 120_000 : r === len - 1 ? 80_000 : 90_000
+            }
+          }
+          // Break edge aesthetics
+          if (l > 0) {
+            const globalBreakIdx = segStart + l - 1
+            const breakEdge = spineEdges[globalBreakIdx]
+            const prevNode = spine[globalBreakIdx]
+            const currNode = spine[globalBreakIdx + 1]
+            if (prevNode.kind === 'qa' && breakEdge?.kind === 'follow_up') {
+              penalty += 25_000
+            } else if (currNode.kind === 'qa') {
+              penalty += 35_000
+            } else if (breakEdge?.kind === 'follow_up') {
+              penalty += 3_000
+            }
+          }
+          const diff = targetW - w
+          const balanceCost = (diff * diff) / 30
+          const candCost = prevState.cost + penalty + balanceCost
+          const existing = dp[k][r + 1]
+          if (!existing || candCost < existing.cost) {
+            dp[k][r + 1] = { cost: candCost, prev: l }
+          }
+        }
+      }
+    }
+
+    if (!dp[rowCount][len]) return null
+    const rows: GraphNode[][] = []
+    let cur = len
+    for (let k = rowCount; k >= 1; k -= 1) {
+      const state = dp[k][cur]
+      if (!state) return null
+      rows.unshift(spine.slice(segStart + state.prev, segStart + cur))
+      cur = state.prev
+    }
+    return rows
   }
 
-  if (start < spine.length) {
-    rows.push(spine.slice(start))
+  // Pass 1: Strict (every row has >= 1 non-QA card, no wrapped row starts with a QA pill, every row <= budget)
+  if (hasAnyNonQa) {
+    const strict = runDp(true, true)
+    if (strict) return strict
+    // Pass 2: Relax row-start QA only if pathologically narrow budget makes Pass 1 impossible
+    const relaxedStart = runDp(true, false)
+    if (relaxedStart) return relaxedStart
+  }
+
+  // Pass 3: All-QA slice or extreme single-card budget fallback
+  const fallback = runDp(false, false)
+  if (fallback) return fallback
+
+  // Safety net: greedy width packing (never loses a node)
+  const greedy: GraphNode[][] = []
+  let row: GraphNode[] = [spine[segStart]]
+  let curW = spine[segStart].width
+  for (let i = 1; i < len; i += 1) {
+    const node = spine[segStart + i]
+    const nextW = curW + gaps[segStart + i - 1] + node.width
+    if (nextW > budget && row.length > 0) {
+      greedy.push(row)
+      row = [node]
+      curW = node.width
+    } else {
+      row.push(node)
+      curW = nextW
+    }
+  }
+  if (row.length > 0) greedy.push(row)
+  return greedy
+}
+
+/**
+ * Splits a horizontal spine into rows according to `wrapMode`:
+ * - `'none'` (default): keeps the entire external spine on 1 crisp horizontal row without U-turn wraps.
+ * - `'decision'`: starts a new row at every non-root `kind === 'qa'` node that triggers downstream
+ *   execution work, with automatic `maxRowWidth` fallback wrapping inside over-wide stages.
+ * - `'viewport'`: packs the entire spine adaptively to `maxRowWidth`, keeping QA pills off row starts
+ *   and preventing QA-only rows (unless the entire spine consists only of QA nodes).
+ */
+function splitSpineIntoRows(
+  spine: readonly GraphNode[],
+  spineEdges: readonly GraphEdge[],
+  maxRowWidth: number,
+  wrapMode: SpineWrapMode
+): GraphNode[][] {
+  const n = spine.length
+  if (n <= 1 || wrapMode === 'none') {
+    return n === 0 ? [] : [spine.slice()]
+  }
+
+  const gaps: number[] = []
+  for (let i = 0; i < n - 1; i += 1) {
+    gaps.push(horizontalSpineGapForEdge(spineEdges[i], spine[i], spine[i + 1]))
+  }
+
+  if (wrapMode === 'viewport') {
+    return packSpineSliceByWidth(spine, spineEdges, gaps, 0, n - 1, maxRowWidth)
+  }
+
+  // Decision-stage wrapping: every non-root QA node that triggers downstream execution work
+  // begins a fresh row at column 0 (never splitting consecutive QA -> QA onto separate QA-only rows,
+  // and keeping trailing post-MR / terminal QAs gracefully at the tail unless the row overflows).
+  const hasDownstreamExecution = (idx: number): boolean => {
+    for (let j = idx + 1; j < n; j += 1) {
+      if (spine[j].kind === 'worker') return true
+    }
+    return false
+  }
+  const segments: Array<{ start: number; end: number }> = []
+  let segStart = 0
+  for (let i = 1; i < n - 1; i += 1) {
+    if (spine[i].kind === 'qa' && spine[i - 1].kind !== 'qa' && hasDownstreamExecution(i)) {
+      segments.push({ start: segStart, end: i - 1 })
+      segStart = i
+    }
+  }
+  segments.push({ start: segStart, end: n - 1 })
+
+  const rows: GraphNode[][] = []
+  for (const seg of segments) {
+    const packed = packSpineSliceByWidth(
+      spine,
+      spineEdges,
+      gaps,
+      seg.start,
+      seg.end,
+      maxRowWidth,
+      { allowFirstNodeQa: spine[seg.start].kind === 'qa' }
+    )
+    rows.push(...packed)
   }
   return rows
 }
@@ -258,17 +531,40 @@ function splitSpineIntoRows(
  * Deterministic Single-Task 2D DAG layout.
  *
  * Visual guarantees:
- * 1. Main execution trunk flows cleanly left-to-right (Task Root -> Workers / QA -> single sequential
- *    follow_up chains -> MR -> Active Blocker), wrapping into balanced rows when > 5 columns.
+ * 1. Main execution trunk flows cleanly left-to-right (Task Root -> Workers / compact QA pills ->
+ *    single sequential follow_up chains -> MR -> Active Blocker), wrapping adaptively to `maxRowWidth`.
  * 2. True parallel / secondary branches (Subagent, 子 Worker, 返工, 跨 Bot 协作, or multi-branch
  *    follow_up forks) branch strictly BELOW their parent node, indented right for their edge pill.
- * 3. Zero AABB overlap across all nodes.
+ * 3. Zero AABB overlap across all nodes; compact QA pills stay vertically centered on row midlines.
  * 4. Right-to-left branch placement inside each row band guarantees zero vertical trunk crossing
  *    and zero wrap-corridor collisions.
  */
-export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLayoutBounds {
+export function layoutTaskGraph(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  options?: TaskLayoutOptions
+): TaskLayoutBounds {
   if (nodes.length === 0) {
     return { width: 640, height: 360 }
+  }
+
+  if (options?.qaDisplay) {
+    for (const node of nodes) {
+      if (node.kind === 'qa') {
+        if (options.qaDisplay === 'expanded') {
+          node.width = L2_QA_EXPANDED_WIDTH
+          node.height = L2_QA_EXPANDED_HEIGHT
+        } else {
+          const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
+          const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
+          node.width = computeQaNodeWidth(qaStatus, roundCount)
+          node.height = L2_QA_NODE_HEIGHT
+        }
+      } else if (node.isWorkerContainer && node.containerItems) {
+        node.width = L2_WORKER_CONTAINER_WIDTH
+        node.height = computeWorkerContainerHeight(node.containerItems, options.qaDisplay)
+      }
+    }
   }
 
   for (const edge of edges) {
@@ -373,7 +669,12 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
     return { ids, maxRight, maxBottom }
   }
 
-  const spineRows = splitSpineIntoRows(spine, spineEdges)
+  const maxRowWidth =
+    options?.maxRowWidth !== undefined && Number.isFinite(options.maxRowWidth)
+      ? options.maxRowWidth
+      : DEFAULT_MAX_ROW_WIDTH
+  const wrapMode: SpineWrapMode = options?.wrapMode ?? 'none'
+  const spineRows = splitSpineIntoRows(spine, spineEdges, maxRowWidth, wrapMode)
   let rowTopY = PAD_Y
   let maxX = PAD_X + 300
   let maxY = PAD_Y + L2_NODE_HEIGHT
@@ -389,7 +690,7 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
       if (colIdx > 0) {
         const prevNode = rowNodes[colIdx - 1]
         const edge = spineEdgeByPair.get(`${prevNode.id}->${sNode.id}`)
-        spineX += horizontalSpineGapForEdge(edge)
+        spineX += horizontalSpineGapForEdge(edge, prevNode, sNode)
       }
       sNode.x = spineX
       sNode.y = rowTopY + Math.round((rowMaxHeight - sNode.height) / 2)
@@ -473,7 +774,7 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
       const firstInNextRow = spineRows[rowIdx + 1][0]
       const wrapEdge = spineEdgeByPair.get(`${lastInRow.id}->${firstInNextRow.id}`)
       const corridorY = rowBandBottom + WRAP_CORRIDOR_ABOVE
-      const turnX = Math.max(lastInRow.x + lastInRow.width + 22, rowMaxRight + 18)
+      const turnX = Math.max(lastInRow.x + lastInRow.width + 20, rowMaxRight + 16)
       if (wrapEdge) {
         wrapEdge.wrapTurnX = turnX
         wrapEdge.wrapCorridorY = corridorY
@@ -504,6 +805,332 @@ export function layoutTaskGraph(nodes: GraphNode[], edges: GraphEdge[]): TaskLay
   return {
     width: Math.max(520, maxX + PAD_X),
     height: Math.max(220, maxY + PAD_Y)
+  }
+}
+
+function summarizeWorkerContainerStatus(steps: readonly GraphNode[]): NodeStatus {
+  if (steps.some((s) => s.status === 'working')) return 'working'
+  if (steps.some((s) => s.status === 'needs_you')) return 'needs_you'
+  if (steps.some((s) => s.status === 'waiting')) return 'waiting'
+  const last = steps[steps.length - 1]
+  if (last?.status === 'failed') return 'failed'
+  if (last?.status === 'canceled') return 'canceled'
+  if (steps.every((s) => s.status === 'done')) return 'done'
+  return last?.status ?? 'done'
+}
+
+/**
+ * Pure, lossless display projection from a canonical TaskGraph:
+ * - `workerGrouping: 'grouped'` (default): merges consecutive multi-round iterations belonging to
+ *   the same physical Worker (`workerGroupKey`) into a single vertical Worker Container box with
+ *   interleaved inter-round Q&A pill buttons, while keeping single-round Workers as regular cards
+ *   and preserving all distinct Workers, Sub-workers, Subagents, and Cross-Bot branches externally.
+ * - `workerGrouping: 'flat'`: keeps every round as an individual step card on the 2D canvas.
+ * Never mutates the input `baseGraph`, so switching any display option is instant and lossless.
+ */
+export function buildDisplayTaskGraph(
+  baseGraph: TaskGraph,
+  options: DisplayTaskGraphOptions = {}
+): TaskGraph {
+  const workerGrouping: WorkerGroupingMode = options.workerGrouping ?? 'grouped'
+  const qaDisplay: QaDisplayMode = options.qaDisplay ?? 'compact'
+  const wrapMode: SpineWrapMode = options.wrapMode ?? 'none'
+  const maxRowWidth =
+    options.maxRowWidth !== undefined && Number.isFinite(options.maxRowWidth)
+      ? options.maxRowWidth
+      : DEFAULT_MAX_ROW_WIDTH
+
+  if (workerGrouping === 'flat') {
+    const clonedNodes: GraphNode[] = baseGraph.nodes.map((n) => ({ ...n }))
+    const clonedEdges: GraphEdge[] = baseGraph.edges.map((e) => ({ ...e }))
+    const bounds = layoutTaskGraph(clonedNodes, clonedEdges, {
+      maxRowWidth,
+      wrapMode,
+      qaDisplay
+    })
+    return {
+      ...baseGraph,
+      nodes: clonedNodes,
+      edges: clonedEdges,
+      bounds
+    }
+  }
+
+  const baseNodeMap = new Map<string, GraphNode>(baseGraph.nodes.map((n) => [n.id, n]))
+  const outEdgesByNode = new Map<string, GraphEdge[]>()
+  const inEdgesByNode = new Map<string, GraphEdge[]>()
+  for (const e of baseGraph.edges) {
+    const outs = outEdgesByNode.get(e.from) ?? []
+    outs.push(e)
+    outEdgesByNode.set(e.from, outs)
+    const ins = inEdgesByNode.get(e.to) ?? []
+    ins.push(e)
+    inEdgesByNode.set(e.to, ins)
+  }
+
+  // 1. Group worker nodes by their canonical physical Worker identity (`workerGroupKey`)
+  const workersByGroup = new Map<string, GraphNode[]>()
+  for (const node of baseGraph.nodes) {
+    if (node.kind !== 'worker') continue
+    const key = node.workerGroupKey ?? `wg:${node.dispatchId ?? node.id}`
+    const arr = workersByGroup.get(key) ?? []
+    arr.push(node)
+    workersByGroup.set(key, arr)
+  }
+
+  // Only multi-round Workers (>= 2 steps) become vertical Worker Container boxes;
+  // single-round Workers remain clean regular cards with zero extra chrome.
+  const multiGroups = new Map<string, GraphNode[]>()
+  const workerToGroupKey = new Map<string, string>()
+  for (const [gKey, members] of workersByGroup.entries()) {
+    if (members.length < 2) continue
+    const sorted = [...members].sort((a, b) => {
+      const tDiff = (a.startedAt ?? 0) - (b.startedAt ?? 0)
+      if (tDiff !== 0) return tDiff
+      return baseGraph.nodes.indexOf(a) - baseGraph.nodes.indexOf(b)
+    })
+    multiGroups.set(gKey, sorted)
+    for (const m of sorted) {
+      workerToGroupKey.set(m.id, gKey)
+    }
+  }
+
+  if (multiGroups.size === 0) {
+    const clonedNodes: GraphNode[] = baseGraph.nodes.map((n) => ({ ...n }))
+    const clonedEdges: GraphEdge[] = baseGraph.edges.map((e) => ({ ...e }))
+    const bounds = layoutTaskGraph(clonedNodes, clonedEdges, {
+      maxRowWidth,
+      wrapMode,
+      qaDisplay
+    })
+    return {
+      ...baseGraph,
+      nodes: clonedNodes,
+      edges: clonedEdges,
+      bounds
+    }
+  }
+
+  // 2. Identify inter-round Q&A nodes strictly between two steps of the SAME Worker group
+  const qaToGroupKey = new Map<string, string>()
+  const qaAfterStepId = new Map<string, GraphNode[]>()
+
+  for (const node of baseGraph.nodes) {
+    if (node.kind !== 'qa') continue
+    const ins = inEdgesByNode.get(node.id) ?? []
+    const outs = outEdgesByNode.get(node.id) ?? []
+    if (ins.length === 0 || outs.length === 0) continue
+
+    // Check if ALL incoming & outgoing spine endpoints belong to the SAME multi-round Worker group
+    const inGroupKeys = new Set<string>()
+    let prevStepId: string | undefined
+    for (const ie of ins) {
+      const gk = workerToGroupKey.get(ie.from)
+      if (gk) {
+        inGroupKeys.add(gk)
+        prevStepId = ie.from
+      } else {
+        inGroupKeys.add(`__ext:${ie.from}`)
+      }
+    }
+    const outGroupKeys = new Set<string>()
+    for (const oe of outs) {
+      const gk = workerToGroupKey.get(oe.to)
+      if (gk) outGroupKeys.add(gk)
+      else outGroupKeys.add(`__ext:${oe.to}`)
+    }
+
+    if (inGroupKeys.size === 1 && outGroupKeys.size === 1) {
+      const [inGk] = inGroupKeys
+      const [outGk] = outGroupKeys
+      if (inGk === outGk && multiGroups.has(inGk) && prevStepId) {
+        qaToGroupKey.set(node.id, inGk)
+        const arr = qaAfterStepId.get(prevStepId) ?? []
+        arr.push(node)
+        qaAfterStepId.set(prevStepId, arr)
+      }
+    }
+  }
+
+  // 3. Build each Worker Container Node & inner->container ID mapping
+  const innerToContainerId = new Map<string, string>()
+  const containerByGroupKey = new Map<string, GraphNode>()
+
+  for (const [gKey, steps] of multiGroups.entries()) {
+    const containerId = `wcontainer:${gKey}`
+    const items: WorkerContainerItem[] = []
+    let stepIndex = 0
+    for (const step of steps) {
+      stepIndex += 1
+      innerToContainerId.set(step.id, containerId)
+      items.push({
+        kind: 'step',
+        index: stepIndex,
+        nodeId: step.id,
+        node: { ...step }
+      })
+      const attachedQas = qaAfterStepId.get(step.id) ?? []
+      for (const qa of attachedQas) {
+        innerToContainerId.set(qa.id, containerId)
+        items.push({
+          kind: 'qa',
+          nodeId: qa.id,
+          node: { ...qa }
+        })
+      }
+    }
+
+    const firstStep = steps[0]
+    const lastStep = steps[steps.length - 1]
+    const overallStatus = summarizeWorkerContainerStatus(steps)
+    const groupLabel = steps.find((s) => s.workerGroupLabel)?.workerGroupLabel
+    const model = [...steps].reverse().find((s) => s.model)?.model
+    const agent = [...steps].reverse().find((s) => s.agent)?.agent
+    const terminalId = [...steps].reverse().find((s) => s.terminalId)?.terminalId
+    const workspaceId = [...steps].reverse().find((s) => s.workspaceId)?.workspaceId
+
+    const stepDurSum = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
+    const spanMs =
+      firstStep.startedAt !== undefined && (lastStep.endedAt ?? lastStep.updatedAt) !== undefined
+        ? Math.max(0, (lastStep.endedAt ?? lastStep.updatedAt)! - firstStep.startedAt)
+        : undefined
+    const durationMs = stepDurSum > 0 ? stepDurSum : spanMs
+
+    const mergedTimeline: TimelineEntry[] = []
+    for (const item of items) {
+      if (item.kind === 'step') {
+        mergedTimeline.push({
+          id: `wc-step:${item.nodeId}`,
+          kind: item.node.status,
+          actorLabel: `第 ${item.index} 轮`,
+          summary: item.node.title,
+          detail: item.node.summary !== item.node.title ? item.node.summary : undefined,
+          at: item.node.startedAt ?? item.node.updatedAt ?? 0
+        })
+      } else {
+        const qaRoundsCnt = item.node.qaRounds?.length ?? item.node.eventCount ?? 1
+        mergedTimeline.push({
+          id: `wc-qa:${item.nodeId}`,
+          kind: 'qa_answer',
+          actorLabel: '问答拍板',
+          summary: qaRoundsCnt > 1 ? `决策问答 ×${qaRoundsCnt} 轮` : item.node.title,
+          detail: item.node.qaAnswerPreview,
+          at: item.node.updatedAt ?? item.node.startedAt ?? 0
+        })
+      }
+    }
+
+    const containerNode: GraphNode = {
+      id: containerId,
+      kind: 'worker',
+      milestoneKind: 'worker',
+      botId: firstStep.botId,
+      itemUid: firstStep.itemUid,
+      itemNumber: firstStep.itemNumber,
+      dispatchId: lastStep.dispatchId,
+      sessionId: lastStep.sessionId ?? firstStep.sessionId,
+      title: groupLabel ? `Worker · ${groupLabel}` : `Worker（${steps.length} 轮迭代）`,
+      badge: 'Worker',
+      status: overallStatus,
+      isCurrent: overallStatus === 'working',
+      model,
+      agent,
+      startedAt: firstStep.startedAt,
+      endedAt: overallStatus === 'working' ? undefined : lastStep.endedAt,
+      updatedAt: lastStep.updatedAt ?? lastStep.endedAt ?? lastStep.startedAt,
+      durationMs,
+      workspaceId,
+      terminalId,
+      summary: lastStep.summary ?? lastStep.title,
+      links: [],
+      timeline: mergedTimeline,
+      eventCount: steps.length,
+      workerGroupKey: gKey,
+      workerGroupLabel: groupLabel,
+      isWorkerContainer: true,
+      workerStepsCount: steps.length,
+      containerItems: items,
+      layer: firstStep.layer,
+      x: 0,
+      y: 0,
+      width: L2_WORKER_CONTAINER_WIDTH,
+      height: computeWorkerContainerHeight(items, qaDisplay)
+    }
+
+    containerByGroupKey.set(gKey, containerNode)
+  }
+
+  // 4. Emit projected external nodes (replacing each multi-round group on first appearance)
+  const projectedNodes: GraphNode[] = []
+  const emittedGroups = new Set<string>()
+  for (const node of baseGraph.nodes) {
+    const wGk = workerToGroupKey.get(node.id)
+    if (wGk) {
+      if (!emittedGroups.has(wGk)) {
+        emittedGroups.add(wGk)
+        projectedNodes.push(containerByGroupKey.get(wGk)!)
+      }
+      continue
+    }
+    if (qaToGroupKey.has(node.id)) {
+      continue
+    }
+    projectedNodes.push({ ...node })
+  }
+
+  // 5. Remap & deduplicate external edges (dropping purely internal container edges)
+  const projectedEdges: GraphEdge[] = []
+  const edgeDedup = new Set<string>()
+  const projNodeIds = new Set(projectedNodes.map((n) => n.id))
+
+  for (const edge of baseGraph.edges) {
+    const from = innerToContainerId.get(edge.from) ?? edge.from
+    const to = innerToContainerId.get(edge.to) ?? edge.to
+    if (from === to) continue
+    if (!projNodeIds.has(from) || !projNodeIds.has(to)) continue
+    const dedupKey = `${from}|${to}|${edge.kind}`
+    if (edgeDedup.has(dedupKey)) continue
+    edgeDedup.add(dedupKey)
+    projectedEdges.push({
+      ...edge,
+      id: `edge:${from}->${to}:${edge.kind}`,
+      from,
+      to
+    })
+  }
+
+  // 6. Run deterministic 2D layout using the Worker Container's exact dynamic width & height
+  const bounds = layoutTaskGraph(projectedNodes, projectedEdges, {
+    maxRowWidth,
+    wrapMode,
+    qaDisplay
+  })
+
+  // Recompute downward wakeChildCount on projected nodes
+  const projNodeMap = new Map(projectedNodes.map((n) => [n.id, n]))
+  const wakeCounts = new Map<string, number>()
+  for (const e of projectedEdges) {
+    if (e.kind === 'flow' || e.kind === 'owns' || e.wrapCorridorY !== undefined) continue
+    const f = projNodeMap.get(e.from)
+    const t = projNodeMap.get(e.to)
+    if (f && t && t.y >= f.y + f.height - 2) {
+      wakeCounts.set(e.from, (wakeCounts.get(e.from) ?? 0) + 1)
+    }
+  }
+  for (const n of projectedNodes) {
+    const cnt = wakeCounts.get(n.id) ?? 0
+    if (cnt > 0) n.wakeChildCount = cnt
+    else delete n.wakeChildCount
+  }
+
+  // Keep reference to baseNodeMap clean (unused lint-safe)
+  void baseNodeMap
+
+  return {
+    ...baseGraph,
+    nodes: projectedNodes,
+    edges: projectedEdges,
+    bounds
   }
 }
 

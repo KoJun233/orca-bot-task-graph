@@ -29,10 +29,10 @@ import type {
   RawSubagentRun
 } from './collector.ts'
 import {
+  computeQaNodeWidth,
   L2_NODE_HEIGHT,
   L2_NODE_WIDTH,
   L2_QA_NODE_HEIGHT,
-  L2_QA_NODE_WIDTH,
   layoutTaskGraph,
   pickDefaultTaskId
 } from './layout.ts'
@@ -180,6 +180,125 @@ function cleanDispatchTitle(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
   return truncateText(cleaned || 'Worker 执行', 56)
+}
+
+/**
+ * Extracts a concise, non-sensitive display label from an Orca worktreeId
+ * (e.g. `<uuid>::/.../demo-service/feat-role-menu` -> `feat-role-menu`).
+ */
+export function extractWorktreeLabel(worktreeId?: string): string | undefined {
+  if (!worktreeId) return undefined
+  const pathPart = worktreeId.includes('::')
+    ? worktreeId.split('::').slice(1).join('::')
+    : worktreeId
+  const cleaned = pathPart.replace(/[\\/]+$/, '')
+  if (!cleaned) return undefined
+  const segs = cleaned.split(/[\\/]/).filter(Boolean)
+  const leaf = segs[segs.length - 1]
+  if (!leaf) return undefined
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(leaf)) return undefined
+  return truncateText(leaf, 32)
+}
+
+/**
+ * Assigns each dispatch in a task to its canonical physical Worker instance using:
+ * 1. Shared `assigneeOrcaSessionId` (strongest physical worker session identity)
+ * 2. Shared `terminalHandle` (physical worker terminal identity)
+ * 3. Single sequential `follow_up` continuation chain (reusing the same worker when not a parallel fork)
+ * Distinct workers (different sessions/terminals without a sequential follow_up link), sub-workers,
+ * retries on separate workers, subagents, and cross-bot peers remain strictly distinct.
+ */
+function buildWorkerIdentityMap(
+  dispatches: readonly RawDispatch[]
+): Map<string, { groupKey: string; groupLabel?: string }> {
+  const ids = dispatches.map((d) => d.dispatchId)
+  const byId = new Map(dispatches.map((d) => [d.dispatchId, d]))
+  const parent = new Map<string, string>(ids.map((id) => [id, id]))
+
+  const find = (x: string): string => {
+    let curr = x
+    while (parent.get(curr) !== curr) {
+      curr = parent.get(curr)!
+    }
+    let node = x
+    while (node !== curr) {
+      const nxt = parent.get(node)!
+      parent.set(node, curr)
+      node = nxt
+    }
+    return curr
+  }
+
+  const union = (a: string, b: string): void => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra === rb) return
+    const da = byId.get(ra)
+    const db = byId.get(rb)
+    if ((da?.createdAt ?? 0) <= (db?.createdAt ?? 0)) {
+      parent.set(rb, ra)
+    } else {
+      parent.set(ra, rb)
+    }
+  }
+
+  const bySession = new Map<string, string>()
+  const byTerminal = new Map<string, string>()
+  const followUpChildren = new Map<string, RawDispatch[]>()
+
+  for (const d of dispatches) {
+    if (d.assigneeOrcaSessionId) {
+      const first = bySession.get(d.assigneeOrcaSessionId)
+      if (first) union(first, d.dispatchId)
+      else bySession.set(d.assigneeOrcaSessionId, d.dispatchId)
+    }
+    if (d.terminalHandle) {
+      const first = byTerminal.get(d.terminalHandle)
+      if (first) union(first, d.dispatchId)
+      else byTerminal.set(d.terminalHandle, d.dispatchId)
+    }
+    if (d.followUpOfDispatchId && byId.has(d.followUpOfDispatchId)) {
+      const arr = followUpChildren.get(d.followUpOfDispatchId) ?? []
+      arr.push(d)
+      followUpChildren.set(d.followUpOfDispatchId, arr)
+    }
+  }
+
+  // Merge single sequential follow_up continuations (unless explicitly split across different worktrees)
+  for (const [parentId, children] of followUpChildren.entries()) {
+    if (children.length !== 1) continue
+    const p = byId.get(parentId)
+    const c = children[0]
+    if (!p) continue
+    const sameOrMissingSession =
+      !p.assigneeOrcaSessionId ||
+      !c.assigneeOrcaSessionId ||
+      p.assigneeOrcaSessionId === c.assigneeOrcaSessionId
+    const sameWorktree = Boolean(p.worktreeId && c.worktreeId && p.worktreeId === c.worktreeId)
+    if (sameOrMissingSession || sameWorktree) {
+      union(p.dispatchId, c.dispatchId)
+    }
+  }
+
+  // Compute canonical groupKey & human-friendly groupLabel per connected physical Worker
+  const labelByRoot = new Map<string, string>()
+  for (const d of dispatches) {
+    const root = find(d.dispatchId)
+    if (!labelByRoot.has(root)) {
+      const wtLabel = extractWorktreeLabel(d.worktreeId)
+      if (wtLabel) labelByRoot.set(root, wtLabel)
+    }
+  }
+
+  const out = new Map<string, { groupKey: string; groupLabel?: string }>()
+  for (const d of dispatches) {
+    const root = find(d.dispatchId)
+    out.set(d.dispatchId, {
+      groupKey: `wg:${root}`,
+      groupLabel: labelByRoot.get(root)
+    })
+  }
+  return out
 }
 
 function inferDispatchStatus(d: RawDispatch): NodeStatus {
@@ -688,7 +807,7 @@ export function buildGraphSnapshot(
       layer,
       x: 0,
       y: 0,
-      width: L2_QA_NODE_WIDTH,
+      width: computeQaNodeWidth(qaStatus, rounds.length),
       height: L2_QA_NODE_HEIGHT
     }
     if (isPending) {
@@ -716,6 +835,7 @@ export function buildGraphSnapshot(
       edgeQaGroups?: Map<string, QaGroup[]>
       emittedQaGroupIds?: Set<string>
       triggerQaNode?: GraphNode
+      workerIdentities?: Map<string, { groupKey: string; groupLabel?: string }>
     }
   ): { node: GraphNode | null; spineTailId: string; subagentCount: number } => {
     if (visitedDispatches.has(dispatch.dispatchId)) {
@@ -727,6 +847,8 @@ export function buildGraphSnapshot(
     const edgeQaGroups = options?.edgeQaGroups
     const emittedQaGroupIds = options?.emittedQaGroupIds
     const triggerQaNode = options?.triggerQaNode
+    const workerIdentities = options?.workerIdentities
+    const workerIdentity = workerIdentities?.get(dispatch.dispatchId)
 
     const dStatus = inferDispatchStatus(dispatch)
     const startAt = dispatch.dispatchedAt ?? dispatch.createdAt
@@ -803,6 +925,8 @@ export function buildGraphSnapshot(
       summary: dispatch.progressNote ?? dispatch.reason ?? dispatch.title,
       links: [],
       timeline: workerTimeline,
+      workerGroupKey: workerIdentity?.groupKey ?? `wg:${dispatch.dispatchId}`,
+      workerGroupLabel: workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId),
       layer,
       x: 0,
       y: 0,
@@ -980,12 +1104,16 @@ export function buildGraphSnapshot(
         }
 
         const childOnMainSpine = onMainSpine && act.kind === 'follow_up' && followUpCount === 1
+        // Compact QA pill already carries the "decision triggered next round" semantic:
+        // keep the orange follow_up arrow while omitting the redundant `追派 ?` edge pill.
+        const childEdgeLabel =
+          act.kind === 'follow_up' && childTriggerQa ? undefined : act.label
         const res = attachDispatchSubtree(
           tb,
           act.child,
           childParentId,
           act.kind,
-          act.label,
+          childEdgeLabel,
           nextLayer,
           allGroupDispatches,
           visitedDispatches,
@@ -995,7 +1123,8 @@ export function buildGraphSnapshot(
             onMainSpine: childOnMainSpine,
             edgeQaGroups,
             emittedQaGroupIds,
-            triggerQaNode: childTriggerQa
+            triggerQaNode: childTriggerQa,
+            workerIdentities
           }
         )
         subagentCount += res.subagentCount
@@ -1285,6 +1414,7 @@ export function buildGraphSnapshot(
     }
 
     // 2b. Root Workers + horizontal follow_up continuations + spliced inter-stage Q&As
+    const itemWorkerIdentities = buildWorkerIdentityMap(itemDispatches)
     for (let rIdx = 0; rIdx < keptRoots.length; rIdx += 1) {
       const rootDisp = keptRoots[rIdx]
       let triggerQa: GraphNode | undefined = rIdx === 0 ? firstRootTriggerQa : undefined
@@ -1309,7 +1439,8 @@ export function buildGraphSnapshot(
           onMainSpine: true,
           edgeQaGroups,
           emittedQaGroupIds,
-          triggerQaNode: triggerQa
+          triggerQaNode: triggerQa,
+          workerIdentities: itemWorkerIdentities
         }
       )
       totalSubagents += res.subagentCount
@@ -1319,8 +1450,22 @@ export function buildGraphSnapshot(
       }
     }
 
-    // 2c. Tail Q&A (happened after latest Worker, or task has no Workers, plus any un-emitted safety net)
+    // 2c. Tail Q&A: split into pre-MR tail Q&As vs post-MR review/closeout Q&As (using addedEvent ordering)
+    const latestExternalLinkEvent = itemLinksRaw
+      .filter((l) => l.kind !== 'dispatch')
+      .reduce((maxEv, l) => Math.max(maxEv, l.addedEvent), 0)
+    const postMrQaGroups: QaGroup[] = []
     for (const grp of [...tailQaGroups, ...qaGroups]) {
+      if (emittedQaGroupIds.has(grp.id)) continue
+      const firstAskNum = grp.rounds[0]?.askEventNum ?? 0
+      if (
+        externalLinks.length > 0 &&
+        latestExternalLinkEvent > 0 &&
+        firstAskNum > latestExternalLinkEvent
+      ) {
+        postMrQaGroups.push(grp)
+        continue
+      }
       appendSpineQaGroup(grp)
     }
 
@@ -1425,6 +1570,11 @@ export function buildGraphSnapshot(
       })
       tb.spineIds.push(linkNodeId)
       spineLayer += 1
+    }
+
+    // 3b. Post-MR Review / Closeout Q&As (happened after MR was already linked)
+    for (const grp of postMrQaGroups) {
+      appendSpineQaGroup(grp)
     }
 
     // 4. Active Blocking Node — ONLY when task is CURRENTLY in `needs_you` or `waiting`!
@@ -1793,6 +1943,7 @@ export function buildGraphSnapshot(
 
     let lyr = 1
     let totalSubs = 0
+    const unlinkedWorkerIdentities = buildWorkerIdentityMap(sorted)
     for (const root of roots.slice(-5)) {
       const prevId = tb.spineIds[tb.spineIds.length - 1]
       const res = attachDispatchSubtree(
@@ -1806,7 +1957,7 @@ export function buildGraphSnapshot(
         visited,
         bot?.workspaceId,
         searchTokens,
-        { onMainSpine: true }
+        { onMainSpine: true, workerIdentities: unlinkedWorkerIdentities }
       )
       totalSubs += res.subagentCount
       if (res.node) {
