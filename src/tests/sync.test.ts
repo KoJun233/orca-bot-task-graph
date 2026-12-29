@@ -1,7 +1,7 @@
 import { assert, mockEditorHost, test } from 'orca/testing'
 import { decodeBotGraphDoc, startDocumentSession } from '../editor/sync.ts'
 
-test('decodeBotGraphDoc handles live marker, empty text, and snapshot documents cleanly', () => {
+test('decodeBotGraphDoc handles live marker, task/topology views, legacy overview mapping, and snapshot documents cleanly', () => {
   assert.deepEqual(decodeBotGraphDoc(''), {
     kind: 'bot-task-graph',
     version: 1,
@@ -9,12 +9,20 @@ test('decodeBotGraphDoc handles live marker, empty text, and snapshot documents 
   })
 
   const live = decodeBotGraphDoc(
-    '{"kind":"bot-task-graph","version":1,"view":"task","range":"7d","activeTaskId":"item:item-101"}'
+    '{"kind":"bot-task-graph","version":1,"view":"task","range":"7d","activeTaskId":"item:item-101","sidebarCollapsed":true,"pinnedTooltipTerm":"追派"}'
   )
   assert.equal(live.mode, 'live')
   assert.equal(live.view, 'task')
   assert.equal(live.range, '7d')
   assert.equal(live.activeTaskId, 'item:item-101')
+  assert.equal(live.sidebarCollapsed, true)
+  assert.equal(live.pinnedTooltipTerm, '追派')
+
+  const topo = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"view":"topology"}')
+  assert.equal(topo.view, 'topology')
+
+  const legacyOverview = decodeBotGraphDoc('{"kind":"bot-task-graph","version":1,"view":"overview"}')
+  assert.equal(legacyOverview.view, 'topology')
 
   const invalid = decodeBotGraphDoc('{not-json')
   assert.equal(invalid.mode, 'live')

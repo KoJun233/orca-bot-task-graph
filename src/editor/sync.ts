@@ -1,4 +1,4 @@
-import type { BotGraphDocument } from '../protocol.ts'
+import type { BotGraphDocument, CanvasViewMode } from '../protocol.ts'
 
 export const DEFAULT_BOTGRAPH_DOC: BotGraphDocument = {
   kind: 'bot-task-graph',
@@ -6,17 +6,24 @@ export const DEFAULT_BOTGRAPH_DOC: BotGraphDocument = {
   mode: 'live'
 }
 
+function normalizeViewMode(raw: unknown): CanvasViewMode | undefined {
+  if (raw === 'task' || raw === 'topology') return raw
+  // Legacy v0.2.0 files saved with "overview" map cleanly to the global 2D topology view
+  if (raw === 'overview') return 'topology'
+  return undefined
+}
+
 export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
   const trimmed = rawText.trim()
   if (!trimmed) return { ...DEFAULT_BOTGRAPH_DOC }
   try {
-    const parsed = JSON.parse(trimmed) as Partial<BotGraphDocument>
+    const parsed = JSON.parse(trimmed) as Partial<BotGraphDocument> & { view?: unknown }
     if (parsed && typeof parsed === 'object') {
       return {
         kind: 'bot-task-graph',
         version: typeof parsed.version === 'number' ? parsed.version : 1,
         mode: parsed.mode === 'snapshot' ? 'snapshot' : 'live',
-        view: parsed.view === 'task' ? 'task' : parsed.view === 'overview' ? 'overview' : undefined,
+        view: normalizeViewMode(parsed.view),
         range: parsed.range,
         themeOverride:
           parsed.themeOverride === 'dark' || parsed.themeOverride === 'light'
@@ -26,6 +33,8 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
         focusNodeId: parsed.focusNodeId,
         focusBotId: parsed.focusBotId,
         selectedNodeId: parsed.selectedNodeId,
+        sidebarCollapsed: typeof parsed.sidebarCollapsed === 'boolean' ? parsed.sidebarCollapsed : undefined,
+        pinnedTooltipTerm: typeof parsed.pinnedTooltipTerm === 'string' ? parsed.pinnedTooltipTerm : undefined,
         snapshot: parsed.snapshot
       }
     }
@@ -52,7 +61,8 @@ export function mergeBotGraphDoc(
     range: mine.range ?? outside.range,
     activeTaskId: mine.activeTaskId ?? outside.activeTaskId,
     focusBotId: mine.focusBotId ?? outside.focusBotId,
-    focusNodeId: mine.focusNodeId ?? outside.focusNodeId
+    focusNodeId: mine.focusNodeId ?? outside.focusNodeId,
+    sidebarCollapsed: mine.sidebarCollapsed ?? outside.sidebarCollapsed
   }
 }
 

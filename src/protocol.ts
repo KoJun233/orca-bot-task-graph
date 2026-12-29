@@ -1,6 +1,8 @@
 export type TimeRange = 'active_24h' | 'active' | '7d' | 'all'
 export type ThemeOverride = 'auto' | 'dark' | 'light'
-export type CanvasViewMode = 'overview' | 'task'
+export type CanvasViewMode = 'task' | 'topology'
+
+export type CrossBotRelationKind = 'handoff' | 'sync_back' | 'question'
 
 export type NodeStatus =
   | 'working'
@@ -33,6 +35,7 @@ export type GraphEdgeKind =
   | 'sub_worker'
   | 'subagent'
   | 'cross_bot_handoff'
+  | 'cross_bot_sync'
   | 'cross_bot_question'
 
 export interface TimelineEntry {
@@ -52,7 +55,7 @@ export interface ExternalLinkRef {
 
 export interface CrossBotLinkRef {
   direction: 'incoming' | 'outgoing'
-  kind: 'handoff' | 'question'
+  kind: CrossBotRelationKind
   peerBotId: string
   peerBotName: string
   peerTaskId?: string
@@ -92,7 +95,7 @@ export interface GraphNode {
   timeline: TimelineEntry[]
   eventCount?: number
   wakeChildCount?: number
-  crossKind?: 'handoff' | 'question'
+  crossKind?: CrossBotRelationKind
   targetBotId?: string
   targetBotName?: string
   targetTaskId?: string
@@ -125,6 +128,7 @@ export interface LifecycleStage {
   count?: number
   at?: number
   detail?: string
+  termKey?: string
 }
 
 export interface TaskGraph {
@@ -147,18 +151,29 @@ export interface TaskGraph {
   }
 }
 
+export interface BotCollaborationTaskLink {
+  fromTaskId?: string
+  toTaskId?: string
+  subject: string
+  count: number
+  latestAt: number
+}
+
 export interface BotCollaborationEdge {
   id: string
   fromBotId: string
   fromBotName: string
   toBotId: string
   toBotName: string
-  kind: 'handoff' | 'question'
+  kind: CrossBotRelationKind
   count: number
   latestSubject: string
   latestAt: number
   relatedTaskIds: string[]
   primaryTaskId?: string
+  fromTaskId?: string
+  toTaskId?: string
+  taskLinks?: BotCollaborationTaskLink[]
 }
 
 export interface BotTaskBrief {
@@ -174,7 +189,7 @@ export interface BotTaskBrief {
   dispatchCount: number
   subagentCount: number
   crossBotCount: number
-  crossBotKinds: ('handoff' | 'question')[]
+  crossBotKinds: CrossBotRelationKind[]
   hasMrLink: boolean
   workspaceId?: string
   searchText?: string
@@ -296,6 +311,8 @@ export interface BotGraphDocument {
   focusNodeId?: string
   focusBotId?: string
   selectedNodeId?: string
+  sidebarCollapsed?: boolean
+  pinnedTooltipTerm?: string
   snapshot?: GraphSnapshot
 }
 

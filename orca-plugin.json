@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "bot-task-graph",
   "name": "Bot 任务图谱",
-  "version": "0.2.0",
-  "description": "纯本地只读的 Orca Bot 任务进展与多 Agent 唤醒图谱：左下角状态栏唯一入口直达全屏画布，支持 L1 全局总览卡片墙与 L2 单任务实干节点树两级下钻。",
+  "version": "0.3.0",
+  "description": "纯本地只读的 Orca Bot 任务进展与多 Agent 唤醒图谱：左下角状态栏唯一入口直达纯 2D 点阵节点画布主看板，支持单任务节点图与全局 2D 拓扑一键切换、名词悬浮解释与路径流光聚焦。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"

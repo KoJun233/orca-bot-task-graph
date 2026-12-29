@@ -397,8 +397,8 @@ export function createRichFixtureEnv(): TestFixtureEnv {
     db.prepare(`INSERT INTO worker_dispatches VALUES ('ctx-w4', 'failed', 'ws-api-wt', 'term-w4', '{}', 'timeout')`).run()
 
     // Cross-bot messages:
-    // 1) handoff from PlannerBot -> ApiBot (via orca_session_id)
-    db.prepare(`INSERT INTO messages VALUES (?, 'run-1', ?, ?, ?, '交给你实现', 'handoff', ?, ?)`).run(
+    // 1) handoff (派发) from PlannerBot -> ApiBot (via orca_session_id)
+    db.prepare(`INSERT INTO messages VALUES (?, 'run-1', ?, ?, ?, '交给你实现缓存网关核心路由', 'handoff', ?, ?)`).run(
       'msg-h1',
       'orca_session_id:sess-planner-1',
       'orca_session_id:sess-api-1',
@@ -407,7 +407,17 @@ export function createRichFixtureEnv(): TestFixtureEnv {
       toSqlUtc(nowMs - 3 * HOUR)
     )
 
-    // 2) question from DocsBot -> OpsBot (via run:run-ops-1 !)
+    // 2) handoff (回传同步) from ApiBot -> PlannerBot (MR merged / archive sync)
+    db.prepare(`INSERT INTO messages VALUES (?, 'run-1', ?, ?, ?, 'MR !19 已合入，同步归档状态', 'handoff', ?, ?)`).run(
+      'msg-s1',
+      'orca_session_id:sess-api-1',
+      'orca_session_id:sess-planner-1',
+      '同步 #104 测试脚手架清理 MR 已合入归档',
+      JSON.stringify({ botRequest: { from: 'bot:ApiBot', kind: 'handoff' } }),
+      toSqlUtc(nowMs - 5 * HOUR)
+    )
+
+    // 3) question (问询) from DocsBot -> OpsBot (via run:run-ops-1 !)
     db.prepare(`INSERT INTO messages VALUES (?, 'run-1', ?, ?, ?, '请协助排查超时', 'question', ?, ?)`).run(
       'msg-q1',
       'orca_session_id:sess-docs-1',

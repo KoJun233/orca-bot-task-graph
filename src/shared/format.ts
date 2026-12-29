@@ -1,4 +1,10 @@
-import type { GraphEdgeKind, GraphNodeKind, MilestoneKind, NodeStatus } from '../protocol.ts'
+import type {
+  CrossBotRelationKind,
+  GraphEdgeKind,
+  GraphNodeKind,
+  MilestoneKind,
+  NodeStatus
+} from '../protocol.ts'
 
 export function statusLabel(status: NodeStatus): string {
   switch (status) {
@@ -21,17 +27,28 @@ export function statusLabel(status: NodeStatus): string {
   }
 }
 
+export function crossRelationLabel(kind: CrossBotRelationKind): string {
+  switch (kind) {
+    case 'handoff':
+      return '派发'
+    case 'sync_back':
+      return '回传同步'
+    case 'question':
+      return '问询'
+  }
+}
+
 export function nodeKindLabel(
   kind: GraphNodeKind,
   milestoneKind?: MilestoneKind,
-  crossKind?: 'handoff' | 'question'
+  crossKind?: CrossBotRelationKind
 ): string {
   if (kind === 'bot') return 'Bot'
   if (kind === 'item') return '任务'
   if (kind === 'worker') return 'Worker'
   if (kind === 'subagent') return 'Subagent'
   if (kind === 'cross_bot') {
-    return crossKind === 'handoff' ? '跨 Bot 派发' : '跨 Bot 问询'
+    return crossRelationLabel(crossKind ?? 'question')
   }
   switch (milestoneKind) {
     case 'needs_you':
@@ -67,9 +84,11 @@ export function edgeKindLabel(kind: GraphEdgeKind): string {
     case 'subagent':
       return 'Subagent'
     case 'cross_bot_handoff':
-      return '跨 Bot 派发'
+      return '派发'
+    case 'cross_bot_sync':
+      return '回传同步'
     case 'cross_bot_question':
-      return '跨 Bot 问询'
+      return '问询'
   }
 }
 

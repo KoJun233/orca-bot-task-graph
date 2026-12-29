@@ -1,24 +1,26 @@
 /* Shared theme bridge strictly anchored on Orca native --orca-* CSS variables */
 :root {
-  --btg-bg: var(--orca-background, #0d1117);
-  --btg-surface: var(--orca-card, #161b22);
+  --btg-bg: var(--orca-background, #0c1017);
+  --btg-surface: var(--orca-card, #141a23);
   --btg-surface-hover: color-mix(in srgb, var(--btg-surface) 88%, var(--btg-fg) 6%);
-  --btg-elevated: var(--orca-popover, #1c222b);
-  --btg-muted-bg: var(--orca-muted, #21262d);
-  --btg-fg: var(--orca-foreground, #e6edf3);
-  --btg-card-fg: var(--orca-card-foreground, #e6edf3);
-  --btg-fg-muted: var(--orca-muted-foreground, #8b949e);
-  --btg-border: var(--orca-border, #30363d);
+  --btg-elevated: var(--orca-popover, #1b2330);
+  --btg-muted-bg: var(--orca-muted, #1e2633);
+  --btg-fg: var(--orca-foreground, #e8eef6);
+  --btg-card-fg: var(--orca-card-foreground, #e8eef6);
+  --btg-fg-muted: var(--orca-muted-foreground, #8b9bb0);
+  --btg-border: var(--orca-border, #2a3546);
   --btg-border-subtle: color-mix(in srgb, var(--btg-border) 68%, transparent);
-  --btg-input: var(--orca-input, #30363d);
+  --btg-input: var(--orca-input, #2a3546);
   --btg-primary: var(--orca-primary, #3b82f6);
   --btg-primary-fg: var(--orca-primary-foreground, #ffffff);
-  --btg-secondary: var(--orca-secondary, #21262d);
-  --btg-secondary-fg: var(--orca-secondary-foreground, #e6edf3);
+  --btg-secondary: var(--orca-secondary, #1e2736);
+  --btg-secondary-fg: var(--orca-secondary-foreground, #e8eef6);
   --btg-accent: var(--orca-accent, rgba(59, 130, 246, 0.14));
-  --btg-accent-fg: var(--orca-accent-foreground, #e6edf3);
-  --btg-ring: var(--orca-ring, #3b82f6);
+  --btg-accent-fg: var(--orca-accent-foreground, #e8eef6);
+  --btg-ring: var(--orca-ring, #60a5fa);
   --btg-radius: var(--orca-radius, 10px);
+  --btg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
   --btg-font-sans: var(
     --orca-font-sans,
     -apple-system,
@@ -42,17 +44,17 @@
   /* Semantic status palette — crisp dark mode */
   --st-working: #38bdf8;
   --st-working-ink: #7dd3fc;
-  --st-working-soft: color-mix(in srgb, #38bdf8 15%, var(--btg-surface));
-  --st-working-border: color-mix(in srgb, #38bdf8 52%, var(--btg-border));
+  --st-working-soft: color-mix(in srgb, #38bdf8 14%, var(--btg-surface));
+  --st-working-border: color-mix(in srgb, #38bdf8 54%, var(--btg-border));
 
   --st-needs-you: #f59e0b;
   --st-needs-you-ink: #fbbf24;
-  --st-needs-you-soft: color-mix(in srgb, #f59e0b 16%, var(--btg-surface));
+  --st-needs-you-soft: color-mix(in srgb, #f59e0b 15%, var(--btg-surface));
   --st-needs-you-border: color-mix(in srgb, #f59e0b 68%, var(--btg-border));
 
   --st-waiting: #a78bfa;
   --st-waiting-ink: #c4b5fd;
-  --st-waiting-soft: color-mix(in srgb, #a78bfa 16%, var(--btg-surface));
+  --st-waiting-soft: color-mix(in srgb, #a78bfa 15%, var(--btg-surface));
   --st-waiting-border: color-mix(in srgb, #a78bfa 56%, var(--btg-border));
 
   --st-done: #34d399;
@@ -68,18 +70,23 @@
   --st-idle: var(--btg-fg-muted);
   --st-idle-soft: color-mix(in srgb, var(--btg-fg-muted) 11%, var(--btg-surface));
 
-  /* Edge semantic colors */
+  /* Edge semantic palette */
   --edge-flow: color-mix(in srgb, var(--btg-fg-muted) 56%, transparent);
+  --edge-flow-active: #38bdf8;
   --edge-followup: #fbbf24;
   --edge-subworker: #60a5fa;
   --edge-subagent: #c084fc;
   --edge-handoff: #fb7185;
+  --edge-sync: #22d3ee;
   --edge-question: #2dd4bf;
 
-  --btg-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.2);
-  --btg-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
-  --btg-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --btg-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --btg-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.28);
+  --btg-shadow-md: 0 12px 30px rgba(0, 0, 0, 0.42);
+  --btg-shadow-lg: 0 18px 42px rgba(0, 0, 0, 0.52);
   --btg-grid-dot: color-mix(in srgb, var(--btg-fg-muted) 18%, transparent);
+  --btg-lane-bg: color-mix(in srgb, var(--btg-surface) 44%, transparent);
+  --btg-lane-border: color-mix(in srgb, var(--btg-border) 62%, transparent);
 }
 
 html.light {
@@ -112,16 +119,21 @@ html.light {
   --st-failed-border: color-mix(in srgb, #dc2626 52%, var(--btg-border));
 
   --edge-flow: color-mix(in srgb, var(--btg-fg-muted) 62%, transparent);
+  --edge-flow-active: #0284c7;
   --edge-followup: #b45309;
   --edge-subworker: #2563eb;
   --edge-subagent: #9333ea;
   --edge-handoff: #e11d48;
+  --edge-sync: #0891b2;
   --edge-question: #0d9488;
 
   --btg-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
   --btg-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --btg-shadow-md: 0 12px 30px rgba(15, 23, 42, 0.12);
+  --btg-shadow-md: 0 12px 28px rgba(15, 23, 42, 0.12);
+  --btg-shadow-lg: 0 18px 40px rgba(15, 23, 42, 0.16);
   --btg-grid-dot: color-mix(in srgb, var(--btg-fg-muted) 22%, transparent);
+  --btg-lane-bg: color-mix(in srgb, var(--btg-surface) 64%, var(--btg-bg));
+  --btg-lane-border: color-mix(in srgb, var(--btg-border) 82%, transparent);
 }
 
 /* Explicit theme override for snapshot rendering / user pref (defaults to Orca native --orca-* tokens) */
@@ -148,15 +160,15 @@ html[data-theme-override="dark"] {
 
   --st-working: #38bdf8;
   --st-working-ink: #7dd3fc;
-  --st-working-soft: color-mix(in srgb, #38bdf8 15%, var(--btg-surface));
+  --st-working-soft: color-mix(in srgb, #38bdf8 14%, var(--btg-surface));
   --st-working-border: color-mix(in srgb, #38bdf8 54%, var(--btg-border));
   --st-needs-you: #f59e0b;
   --st-needs-you-ink: #fbbf24;
-  --st-needs-you-soft: color-mix(in srgb, #f59e0b 16%, var(--btg-surface));
+  --st-needs-you-soft: color-mix(in srgb, #f59e0b 15%, var(--btg-surface));
   --st-needs-you-border: color-mix(in srgb, #f59e0b 70%, var(--btg-border));
   --st-waiting: #a78bfa;
   --st-waiting-ink: #c4b5fd;
-  --st-waiting-soft: color-mix(in srgb, #a78bfa 16%, var(--btg-surface));
+  --st-waiting-soft: color-mix(in srgb, #a78bfa 15%, var(--btg-surface));
   --st-waiting-border: color-mix(in srgb, #a78bfa 56%, var(--btg-border));
   --st-done: #34d399;
   --st-done-ink: #6ee7b7;
@@ -169,35 +181,40 @@ html[data-theme-override="dark"] {
   --st-idle: #8b9bb0;
   --st-idle-soft: rgba(139, 155, 176, 0.12);
 
-  --edge-flow: rgba(148, 163, 184, 0.56);
+  --edge-flow: rgba(148, 163, 184, 0.54);
+  --edge-flow-active: #38bdf8;
   --edge-followup: #fbbf24;
   --edge-subworker: #60a5fa;
   --edge-subagent: #c084fc;
   --edge-handoff: #fb7185;
+  --edge-sync: #22d3ee;
   --edge-question: #2dd4bf;
 
   --btg-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --btg-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.32);
+  --btg-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.34);
   --btg-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --btg-shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.56);
   --btg-grid-dot: rgba(148, 163, 184, 0.18);
+  --btg-lane-bg: rgba(20, 26, 35, 0.52);
+  --btg-lane-border: rgba(42, 53, 70, 0.72);
 }
 
 html[data-theme-override="light"] {
   color-scheme: light;
-  --btg-bg: #f7f8fa;
+  --btg-bg: #f6f8fb;
   --btg-surface: #ffffff;
-  --btg-surface-hover: #fbfcfd;
+  --btg-surface-hover: #fafbfd;
   --btg-elevated: #ffffff;
-  --btg-muted-bg: #eef1f6;
+  --btg-muted-bg: #eef2f7;
   --btg-fg: #0f172a;
   --btg-card-fg: #0f172a;
-  --btg-fg-muted: #5b6778;
-  --btg-border: #dde3ec;
-  --btg-border-subtle: #e7ecf3;
-  --btg-input: #d0d9e4;
+  --btg-fg-muted: #556377;
+  --btg-border: #dce3ee;
+  --btg-border-subtle: #e6ecf4;
+  --btg-input: #cfd8e4;
   --btg-primary: #0f172a;
   --btg-primary-fg: #ffffff;
-  --btg-secondary: #eef1f6;
+  --btg-secondary: #eef2f7;
   --btg-secondary-fg: #0f172a;
   --btg-accent: rgba(15, 23, 42, 0.055);
   --btg-accent-fg: #0f172a;
@@ -206,7 +223,7 @@ html[data-theme-override="light"] {
   --st-working: #0284c7;
   --st-working-ink: #0369a1;
   --st-working-soft: #eef7fd;
-  --st-working-border: #bae0f7;
+  --st-working-border: #b6def8;
   --st-needs-you: #d97706;
   --st-needs-you-ink: #b45309;
   --st-needs-you-soft: #fef7e6;
@@ -227,16 +244,21 @@ html[data-theme-override="light"] {
   --st-idle-soft: #f1f5f9;
 
   --edge-flow: rgba(100, 116, 139, 0.56);
+  --edge-flow-active: #0284c7;
   --edge-followup: #b45309;
   --edge-subworker: #2563eb;
   --edge-subagent: #9333ea;
   --edge-handoff: #e11d48;
+  --edge-sync: #0891b2;
   --edge-question: #0d9488;
 
   --btg-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --btg-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --btg-shadow-md: 0 12px 30px rgba(15, 23, 42, 0.11);
+  --btg-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --btg-shadow-md: 0 12px 28px rgba(15, 23, 42, 0.12);
+  --btg-shadow-lg: 0 18px 40px rgba(15, 23, 42, 0.16);
   --btg-grid-dot: rgba(100, 116, 139, 0.22);
+  --btg-lane-bg: rgba(255, 255, 255, 0.68);
+  --btg-lane-border: #dce4ef;
 }
 
 [hidden] {
@@ -272,18 +294,18 @@ input {
 
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--btg-fg-muted) 26%, transparent);
+  background: color-mix(in srgb, var(--btg-fg-muted) 24%, transparent);
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--btg-fg-muted) 44%, transparent);
+  background: color-mix(in srgb, var(--btg-fg-muted) 42%, transparent);
 }
 
 /* Reusable status dots */
@@ -317,7 +339,7 @@ input {
 }
 
 .status-dot.pulse {
-  animation: btg-dot-pulse 2s ease-out infinite;
+  animation: btg-dot-pulse 2.2s ease-out infinite;
 }
 
 @keyframes btg-dot-pulse {
@@ -325,30 +347,92 @@ input {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 58%, transparent);
   }
   70% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--st-working) 0%, transparent);
+    box-shadow: 0 0 0 6.5px color-mix(in srgb, var(--st-working) 0%, transparent);
   }
   100% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 0%, transparent);
   }
 }
 
-@keyframes btg-pulse-ring {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 44%, transparent),
-      var(--btg-shadow-sm);
-  }
-  70% {
-    box-shadow: 0 0 0 8px color-mix(in srgb, var(--st-working) 0%, transparent),
-      var(--btg-shadow-sm);
-  }
+@keyframes btg-working-breathe {
+  0%,
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 0%, transparent),
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--st-working) 32%, transparent),
+      0 0 0 4px color-mix(in srgb, var(--st-working) 12%, transparent),
       var(--btg-shadow-sm);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--st-working) 54%, transparent),
+      0 0 0 9px color-mix(in srgb, var(--st-working) 18%, transparent),
+      var(--btg-shadow-md);
+  }
+}
+
+@keyframes btg-needs-you-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--st-needs-you) 20%, transparent),
+      var(--btg-shadow-sm);
+    border-color: color-mix(in srgb, var(--st-needs-you) 76%, var(--btg-border));
+  }
+  50% {
+    box-shadow:
+      0 0 0 6px color-mix(in srgb, var(--st-needs-you) 22%, transparent),
+      var(--btg-shadow-md);
+    border-color: var(--st-needs-you);
+  }
+}
+
+@keyframes btg-waiting-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--st-waiting) 16%, transparent),
+      var(--btg-shadow-sm);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px color-mix(in srgb, var(--st-waiting) 20%, transparent),
+      var(--btg-shadow-sm);
+  }
+}
+
+@keyframes btg-dash-flow {
+  from {
+    stroke-dashoffset: 30;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes btg-dash-flow-slow {
+  from {
+    stroke-dashoffset: 20;
+  }
+  to {
+    stroke-dashoffset: 0;
   }
 }
 
 @keyframes btg-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .edge-signal-dot {
+    display: none !important;
   }
 }

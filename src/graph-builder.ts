@@ -1,9 +1,11 @@
 import type {
   AttentionTask,
   BotCollaborationEdge,
+  BotCollaborationTaskLink,
   BotSummary,
   BotTaskBrief,
   CrossBotLinkRef,
+  CrossBotRelationKind,
   ExternalLinkRef,
   GlobalMetrics,
   GraphEdge,
@@ -24,7 +26,9 @@ import type {
   RawItemLink,
   RawSubagentRun
 } from './collector.ts'
-import { L2_NODE_HEIGHT, L2_NODE_WIDTH, layoutTaskGraph } from './layout.ts'
+import { L2_NODE_HEIGHT, L2_NODE_WIDTH, layoutTaskGraph, pickDefaultTaskId } from './layout.ts'
+
+export { pickDefaultTaskId }
 
 const HOUR_MS = 3_600_000
 const DAY_MS = 24 * HOUR_MS
@@ -36,6 +40,28 @@ const ACTIVE_ITEM_STATUSES = new Set<RawItem['status']>([
   'waiting',
   'planned'
 ])
+
+export const SYNC_BACK_PATTERN =
+  /同步|归档|完结|已完成|待审核|待审|进度|已合入|已创建|汇报|\b(sync|archive|summary|report|merged|completed|review)\b/i
+
+/**
+ * Distinguishes cross-Bot `handoff` messages into:
+ * - `sync_back` (回传同步): status sync / MR review / completion / archive handoffs
+ * - `handoff` (派发): delegating new work or sub-tasks to a peer Bot
+ * while preserving `question` (问询) as-is.
+ */
+export function classifyCrossBotRelation(
+  type: 'handoff' | 'question',
+  subject?: string,
+  body?: string
+): CrossBotRelationKind {
+  if (type === 'question') return 'question'
+  const text = `${subject ?? ''}\n${body ?? ''}`
+  if (SYNC_BACK_PATTERN.test(text)) {
+    return 'sync_back'
+  }
+  return 'handoff'
+}
 
 function safeParseObj(raw: string): Record<string, unknown> {
   try {
@@ -1088,7 +1114,8 @@ export function buildGraphSnapshot(
         id: 'lc:created',
         label: '建单',
         state: 'done',
-        at: item.createdAt
+        at: item.createdAt,
+        termKey: '建单'
       }
     ]
     const workerNodes = tb.nodes.filter((n) => n.kind === 'worker')
@@ -1103,7 +1130,8 @@ export function buildGraphSnapshot(
             : item.status === 'planned'
               ? 'pending'
               : 'done',
-        count: workerNodes.length
+        count: workerNodes.length,
+        termKey: workerNodes.length > 0 ? 'Worker' : '执行'
       })
     }
     const historicalNeedsYou =
@@ -1113,7 +1141,8 @@ export function buildGraphSnapshot(
         id: 'lc:hist-ny',
         label: historicalNeedsYou > 1 ? `历史拍板 ×${historicalNeedsYou}` : '历史拍板',
         state: 'done',
-        count: historicalNeedsYou
+        count: historicalNeedsYou,
+        termKey: '待拍板'
       })
     }
     const historicalWaiting =
@@ -1123,28 +1152,41 @@ export function buildGraphSnapshot(
         id: 'lc:hist-wait',
         label: historicalWaiting > 1 ? `历史等待 ×${historicalWaiting}` : '历史等待',
         state: 'done',
-        count: historicalWaiting
+        count: historicalWaiting,
+        termKey: '等待中'
       })
     }
     if (item.status === 'needs_you') {
-      lifecycle.push({ id: 'lc:cur-ny', label: '待拍板', state: 'blocked' })
+      lifecycle.push({ id: 'lc:cur-ny', label: '待拍板', state: 'blocked', termKey: '当前卡点' })
     } else if (item.status === 'waiting') {
-      lifecycle.push({ id: 'lc:cur-wait', label: '等待中', state: 'blocked' })
+      lifecycle.push({ id: 'lc:cur-wait', label: '等待中', state: 'blocked', termKey: '当前卡点' })
     }
     if (externalLinks.length > 0) {
       lifecycle.push({
         id: 'lc:mr',
         label: externalLinks.length > 1 ? `产出 (${externalLinks.length})` : externalLinks[0].label,
         state: 'done',
-        count: externalLinks.length
+        count: externalLinks.length,
+        termKey: 'MR 产出'
       })
     }
     if (item.status === 'done') {
-      lifecycle.push({ id: 'lc:done', label: '已完成', state: 'done', at: item.closedAt ?? item.updatedAt })
+      lifecycle.push({
+        id: 'lc:done',
+        label: '已完成',
+        state: 'done',
+        at: item.closedAt ?? item.updatedAt,
+        termKey: '已完成'
+      })
     } else if (item.status === 'canceled') {
-      lifecycle.push({ id: 'lc:canceled', label: '已取消', state: 'done', at: item.closedAt ?? item.updatedAt })
+      lifecycle.push({
+        id: 'lc:canceled',
+        label: '已取消',
+        state: 'done',
+        at: item.closedAt ?? item.updatedAt
+      })
     } else {
-      lifecycle.push({ id: 'lc:pending-done', label: '完成', state: 'pending' })
+      lifecycle.push({ id: 'lc:pending-done', label: '完成', state: 'pending', termKey: '已完成' })
     }
     tb.lifecycle = lifecycle
 
@@ -1272,12 +1314,14 @@ export function buildGraphSnapshot(
           id: 'lc:exec',
           label: `执行 (${sorted.length})`,
           state: grp.status === 'working' ? 'current' : 'done',
-          count: sorted.length
+          count: sorted.length,
+          termKey: 'Worker'
         },
         {
           id: 'lc:end',
           label: grp.status === 'done' ? '已完成' : '完成',
-          state: grp.status === 'done' ? 'done' : 'pending'
+          state: grp.status === 'done' ? 'done' : 'pending',
+          termKey: '已完成'
         }
       ],
       nodes: [],
@@ -1368,14 +1412,14 @@ export function buildGraphSnapshot(
     }
   }
 
-  // ==================== Resolve Cross-Bot Collaborations (L1 Topology + L2 Wake Branches) ====================
+  // ==================== Resolve Cross-Bot Collaborations (Global 2D Topology + Task Wake Branches) ====================
   interface CrossEvent {
     fromBotId: string
     toBotId: string
     fromTaskId?: string
     fromNodeId?: string
     toTaskId?: string
-    kind: 'handoff' | 'question'
+    kind: CrossBotRelationKind
     subject: string
     bodyPreview?: string
     at: number
@@ -1450,13 +1494,15 @@ export function buildGraphSnapshot(
     if (!fromEnd || !toEnd || fromEnd.botId === toEnd.botId) continue
     if (!fromEnd.taskId && !toEnd.taskId && range !== 'all') continue
 
+    const relationKind = classifyCrossBotRelation(msg.type, msg.subject, msg.bodyPreview)
+
     crossEvents.push({
       fromBotId: fromEnd.botId,
       toBotId: toEnd.botId,
       fromTaskId: fromEnd.taskId,
       fromNodeId: fromEnd.nodeId,
       toTaskId: toEnd.taskId,
-      kind: msg.type,
+      kind: relationKind,
       subject: truncateText(msg.subject, 52),
       bodyPreview: msg.bodyPreview ? truncateText(msg.bodyPreview, 180) : undefined,
       at: msg.createdAt
@@ -1487,18 +1533,21 @@ export function buildGraphSnapshot(
     })
   }
 
-  // Aggregate L1 Bot Collaboration Strip edges (distinct bots only!)
+  // Aggregate Global 2D Topology collaboration edges (distinct bots + relation kind)
   const collabMap = new Map<
     string,
     {
       fromBotId: string
       toBotId: string
-      kind: 'handoff' | 'question'
+      kind: CrossBotRelationKind
       count: number
       latestSubject: string
       latestAt: number
       relatedTaskIds: Set<string>
       primaryTaskId?: string
+      fromTaskId?: string
+      toTaskId?: string
+      taskLinkMap: Map<string, BotCollaborationTaskLink>
     }
   >()
 
@@ -1510,7 +1559,7 @@ export function buildGraphSnapshot(
       parentNodeId: string
       toBotId: string
       toTaskId?: string
-      kind: 'handoff' | 'question'
+      kind: CrossBotRelationKind
       count: number
       latestSubject: string
       latestAt: number
@@ -1520,6 +1569,7 @@ export function buildGraphSnapshot(
 
   for (const ce of crossEvents) {
     const collabKey = `${ce.fromBotId}->${ce.toBotId}:${ce.kind}`
+    const taskLinkKey = `${ce.fromTaskId ?? ''}->${ce.toTaskId ?? ''}`
     const existingCollab = collabMap.get(collabKey)
     if (existingCollab) {
       existingCollab.count += 1
@@ -1529,11 +1579,37 @@ export function buildGraphSnapshot(
         existingCollab.latestAt = ce.at
         existingCollab.latestSubject = ce.subject
         existingCollab.primaryTaskId = ce.fromTaskId ?? ce.toTaskId ?? existingCollab.primaryTaskId
+        existingCollab.fromTaskId = ce.fromTaskId ?? existingCollab.fromTaskId
+        existingCollab.toTaskId = ce.toTaskId ?? existingCollab.toTaskId
+      }
+      const existingPair = existingCollab.taskLinkMap.get(taskLinkKey)
+      if (existingPair) {
+        existingPair.count += 1
+        if (ce.at >= existingPair.latestAt) {
+          existingPair.latestAt = ce.at
+          existingPair.subject = ce.subject
+        }
+      } else {
+        existingCollab.taskLinkMap.set(taskLinkKey, {
+          fromTaskId: ce.fromTaskId,
+          toTaskId: ce.toTaskId,
+          subject: ce.subject,
+          count: 1,
+          latestAt: ce.at
+        })
       }
     } else {
       const related = new Set<string>()
       if (ce.fromTaskId) related.add(ce.fromTaskId)
       if (ce.toTaskId) related.add(ce.toTaskId)
+      const taskLinkMap = new Map<string, BotCollaborationTaskLink>()
+      taskLinkMap.set(taskLinkKey, {
+        fromTaskId: ce.fromTaskId,
+        toTaskId: ce.toTaskId,
+        subject: ce.subject,
+        count: 1,
+        latestAt: ce.at
+      })
       collabMap.set(collabKey, {
         fromBotId: ce.fromBotId,
         toBotId: ce.toBotId,
@@ -1542,7 +1618,10 @@ export function buildGraphSnapshot(
         latestSubject: ce.subject,
         latestAt: ce.at,
         relatedTaskIds: related,
-        primaryTaskId: ce.fromTaskId ?? ce.toTaskId
+        primaryTaskId: ce.fromTaskId ?? ce.toTaskId,
+        fromTaskId: ce.fromTaskId,
+        toTaskId: ce.toTaskId,
+        taskLinkMap
       })
     }
 
@@ -1635,15 +1714,21 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Emit L2 Cross-Bot Wake Branch Nodes strictly underneath their triggering parent node
+  // Emit Task Cross-Bot Wake Branch Nodes strictly underneath their triggering parent node
   for (const br of taskCrossBranchMap.values()) {
     const tb = taskBuilds.get(br.taskId)
     if (!tb) continue
     const toBot = botMap.get(br.toBotId)
     const toBotName = toBot?.name ?? `Bot ${br.toBotId.slice(0, 6)}`
     const targetTb = br.toTaskId ? taskBuilds.get(br.toTaskId) : undefined
-    const edgeKind = br.kind === 'handoff' ? 'cross_bot_handoff' : 'cross_bot_question'
-    const edgePrefix = br.kind === 'handoff' ? '派发' : '问询'
+    const edgeKind: GraphEdge['kind'] =
+      br.kind === 'handoff'
+        ? 'cross_bot_handoff'
+        : br.kind === 'sync_back'
+          ? 'cross_bot_sync'
+          : 'cross_bot_question'
+    const edgePrefix =
+      br.kind === 'handoff' ? '派发' : br.kind === 'sync_back' ? '回传同步' : '问询'
     const edgeLabel =
       br.count > 1 ? `${edgePrefix} · ${toBotName} ×${br.count}` : `${edgePrefix} · ${toBotName}`
     const crossNodeId = `cross:${br.parentNodeId}->${br.toBotId}:${br.kind}`
@@ -1661,7 +1746,7 @@ export function buildGraphSnapshot(
       subtitle: targetTb
         ? `${toBotName} · ${targetTb.itemNumber ? `#${targetTb.itemNumber}` : '关联任务'}`
         : toBotName,
-      badge: br.kind === 'handoff' ? '跨 Bot 派发' : '跨 Bot 问询',
+      badge: edgePrefix,
       status: peerStatus,
       isCurrent: false,
       updatedAt: br.latestAt,
@@ -1804,7 +1889,7 @@ export function buildGraphSnapshot(
     totalEdges += tb.edges.length
   }
 
-  // Emit L1 Bot Collaboration Strip list
+  // Emit Global Collaboration list
   const collaborations: BotCollaborationEdge[] = [...collabMap.values()]
     .map((c) => ({
       id: `collab:${c.fromBotId}->${c.toBotId}:${c.kind}`,
@@ -1817,7 +1902,10 @@ export function buildGraphSnapshot(
       latestSubject: c.latestSubject,
       latestAt: c.latestAt,
       relatedTaskIds: [...c.relatedTaskIds],
-      primaryTaskId: c.primaryTaskId
+      primaryTaskId: c.primaryTaskId,
+      fromTaskId: c.fromTaskId,
+      toTaskId: c.toTaskId,
+      taskLinks: [...c.taskLinkMap.values()].sort((a, b) => b.latestAt - a.latestAt)
     }))
     .sort((a, b) => b.latestAt - a.latestAt)
 
