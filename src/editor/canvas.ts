@@ -12,7 +12,6 @@ import type {
 } from '../protocol.ts'
 import {
   computeFitViewport,
-  estimateEdgePillWidth,
   L2_TRUNK_OFFSET_X,
   layoutGlobalTopology,
   pickDefaultTaskId,
@@ -35,10 +34,15 @@ import {
 import {
   crossRelationToGlossaryTerm,
   edgeKindToGlossaryTerm,
-  lookupGlossary,
   nodeToGlossaryTerm
 } from '../shared/glossary.ts'
 import { startDocumentSession } from './sync.ts'
+import {
+  createTooltipController,
+  renderHelpDot,
+  renderHtmlEdgePill,
+  resolveTooltipClickTrigger
+} from './tooltip-ui.ts'
 
 // ==================== DOM References ====================
 const shellEl = document.getElementById('shell') as HTMLElement
@@ -79,6 +83,7 @@ const stageEl = document.getElementById('stage') as HTMLElement
 const lanesLayer = document.getElementById('lanes-layer') as HTMLElement
 const edgesLayer = document.getElementById('edges-layer') as unknown as SVGSVGElement
 const nodesLayer = document.getElementById('nodes-layer') as HTMLElement
+const edgeLabelsLayer = document.getElementById('edge-labels-layer') as HTMLElement
 const canvasEmptyEl = document.getElementById('canvas-empty') as HTMLElement
 const canvasEmptyTitleEl = document.getElementById('canvas-empty-title') as HTMLElement
 const canvasEmptyDescEl = document.getElementById('canvas-empty-desc') as HTMLElement
@@ -128,110 +133,17 @@ let lastViewportW = 0
 let lastViewportH = 0
 let cameraTimer: ReturnType<typeof setTimeout> | undefined
 
-// Global Tooltip State
-let activeTooltipAnchor: Element | null = null
-let pinnedTooltipAnchor: Element | null = null
-
-// ==================== Glossary & Global Fixed Tooltip ====================
-
-function renderHelpDot(term: string | undefined, extraClass = ''): string {
-  const entry = lookupGlossary(term)
-  if (!entry) return ''
-  return `<span class="help-dot ${extraClass}" role="button" tabindex="0" data-term="${escapeHtml(entry.term)}" aria-label="名词解释：${escapeHtml(entry.term)}">?</span>`
-}
-
-function positionTooltipForAnchor(anchor: Element): void {
-  const rect = anchor.getBoundingClientRect()
-  if (rect.width === 0 && rect.height === 0) {
-    hideTooltip(true)
-    return
-  }
-
-  // Ensure tooltip is measurable
-  const tipRect = tooltipEl.getBoundingClientRect()
-  const tipW = tipRect.width || 256
-  const tipH = tipRect.height || 72
-  const vw = window.innerWidth
-  const vh = window.innerHeight
-  const margin = 12
-  const gap = 10
-
-  let left = rect.left + rect.width / 2 - tipW / 2
-  left = Math.max(margin, Math.min(vw - tipW - margin, left))
-
-  let placement: 'top' | 'bottom' = 'top'
-  let top = rect.top - tipH - gap
-  if (top < margin) {
-    placement = 'bottom'
-    top = rect.bottom + gap
-    if (top + tipH > vh - margin) {
-      top = Math.max(margin, vh - tipH - margin)
-    }
-  }
-
-  tooltipEl.dataset.placement = placement
-  tooltipEl.style.left = `${Math.round(left)}px`
-  tooltipEl.style.top = `${Math.round(top)}px`
-}
-
-function showTooltipForElement(anchor: Element, pin = false, instant = false): void {
-  const rawTerm = anchor.getAttribute('data-term') ?? undefined
-  const entry = lookupGlossary(rawTerm)
-  if (!entry) return
-
-  if (pinnedTooltipAnchor && pinnedTooltipAnchor !== anchor) {
-    pinnedTooltipAnchor.classList.remove('pinned')
-  }
-
-  activeTooltipAnchor = anchor
-  if (pin) {
-    pinnedTooltipAnchor = anchor
-    anchor.classList.add('pinned')
-  }
-
-  tooltipTitleEl.textContent = entry.term
-  tooltipBodyEl.textContent = entry.description
-  tooltipDotEl.dataset.tone = entry.tone
-  tooltipEl.setAttribute('aria-hidden', 'false')
-
-  if (instant) {
-    tooltipEl.style.transition = 'none'
-  }
-  tooltipEl.style.left = '12px'
-  tooltipEl.style.top = '12px'
-  positionTooltipForAnchor(anchor)
-  tooltipEl.classList.add('visible')
-  if (instant) {
-    void tooltipEl.offsetWidth
-    tooltipEl.style.transition = ''
-  }
-}
-
-function hideTooltip(force = false): void {
-  if (!force && pinnedTooltipAnchor) return
-  if (pinnedTooltipAnchor) {
-    pinnedTooltipAnchor.classList.remove('pinned')
-    pinnedTooltipAnchor = null
-  }
-  activeTooltipAnchor = null
-  tooltipEl.classList.remove('visible')
-  tooltipEl.setAttribute('aria-hidden', 'true')
-}
-
-function pinTooltipByTerm(term: string, instant = false): boolean {
-  const entry = lookupGlossary(term)
-  if (!entry) return false
-  const selector = `[data-term="${CSS.escape(entry.term)}"]`
-  // Prefer an anchor on the 2D canvas (edge pill or node badge), then legend bar, then anywhere
-  const preferred =
-    edgesLayer.querySelector(selector) ??
-    nodesLayer.querySelector(selector) ??
-    legendBarEl.querySelector(selector) ??
-    document.querySelector(selector)
-  if (!preferred) return false
-  showTooltipForElement(preferred, true, instant)
-  return true
-}
+// Global Fixed Tooltip Controller (body-mounted, zero clipping, handles HTML edge pills & all `?` dots)
+const tooltip = createTooltipController({
+  doc: document,
+  win: window,
+  tooltipEl,
+  tooltipDotEl,
+  tooltipTitleEl,
+  tooltipBodyEl,
+  getSearchContainers: () => [edgeLabelsLayer, nodesLayer, legendBarEl],
+  stopPointerDownContainers: [edgeLabelsLayer, nodesLayer, legendBarEl, inspectorEl]
+})
 
 // ==================== Helpers & Camera ====================
 
@@ -296,10 +208,13 @@ function applyTransform(animate = false): void {
   stageEl.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`
   btnZoomReset.textContent = `${Math.round(scale * 100)}%`
 
-  if (pinnedTooltipAnchor) {
-    requestAnimationFrame(() => {
-      if (pinnedTooltipAnchor) positionTooltipForAnchor(pinnedTooltipAnchor)
-    })
+  if (tooltip.isPinned()) {
+    if (animate) {
+      requestAnimationFrame(() => tooltip.repositionPinned())
+      setTimeout(() => tooltip.repositionPinned(), 300)
+    } else {
+      tooltip.repositionPinned()
+    }
   }
 }
 
@@ -639,6 +554,19 @@ function updateFocusHighlight(): void {
     }
   }
 
+  for (const pill of edgeLabelsLayer.querySelectorAll<HTMLElement>('.edge-label-pill')) {
+    const id = pill.dataset.edgeId ?? ''
+    if (!lin) {
+      pill.classList.remove('dimmed', 'highlighted')
+    } else if (lin.edgeIds.has(id)) {
+      pill.classList.remove('dimmed')
+      pill.classList.add('highlighted')
+    } else {
+      pill.classList.add('dimmed')
+      pill.classList.remove('highlighted')
+    }
+  }
+
   if (activeMode === 'topology' && currentTopology) {
     const litBots = new Set<string>()
     if (lin) {
@@ -741,38 +669,6 @@ function markerForKind(kind: GraphEdge['kind'], isActiveFlow = false): string {
   }
 }
 
-function renderSvgEdgePill(
-  label: string,
-  kind: GraphEdge['kind'],
-  labelX: number,
-  labelY: number
-): string {
-  const term = edgeKindToGlossaryTerm(kind)
-  const hasHelp = Boolean(term)
-  const pillW = estimateEdgePillWidth(label, hasHelp)
-  const textOffsetX = hasHelp ? -8 : 0
-  const helpCx = pillW / 2 - 11
-
-  return `
-    <g class="edge-pill-group"
-       transform="translate(${labelX.toFixed(1)}, ${labelY.toFixed(1)})"
-       ${term ? `data-term="${escapeHtml(term)}"` : ''}>
-      <rect class="edge-pill-bg kind-${kind}" x="${(-pillW / 2).toFixed(1)}" y="-10.5" width="${pillW.toFixed(1)}" height="21" rx="10.5"></rect>
-      <text class="edge-pill-text" x="${textOffsetX}" y="0.5">${escapeHtml(label)}</text>
-      ${
-        hasHelp
-          ? `
-        <g transform="translate(${helpCx.toFixed(1)}, 0)">
-          <circle class="svg-help-circle" cx="0" cy="0" r="5.5"></circle>
-          <text class="svg-help-q" x="0" y="0.5">?</text>
-        </g>
-      `
-          : ''
-      }
-    </g>
-  `
-}
-
 // ==================== Single-Task 2D Graph Rendering ====================
 
 function buildTaskEdgePath(
@@ -854,6 +750,7 @@ function renderTaskCanvas(): void {
   if (!tg) {
     edgesLayer.innerHTML = ''
     nodesLayer.innerHTML = ''
+    edgeLabelsLayer.innerHTML = ''
     crumbBotEl.textContent = ''
     crumbNumEl.textContent = ''
     crumbTitleEl.textContent = '暂无任务'
@@ -896,6 +793,8 @@ function renderTaskCanvas(): void {
   lanesLayer.style.height = `${height}px`
   nodesLayer.style.width = `${width}px`
   nodesLayer.style.height = `${height}px`
+  edgeLabelsLayer.style.width = `${width}px`
+  edgeLabelsLayer.style.height = `${height}px`
   edgesLayer.setAttribute('width', String(width))
   edgesLayer.setAttribute('height', String(height))
   edgesLayer.setAttribute('viewBox', `0 0 ${width} ${height}`)
@@ -922,6 +821,7 @@ function renderTaskCanvas(): void {
     return bToY - aToY
   })
 
+  const edgeLabelHtmlParts: string[] = []
   const edgeSvgParts = sortedEdges
     .map((edge) => {
       const from = nodeMap.get(edge.from)
@@ -929,7 +829,17 @@ function renderTaskCanvas(): void {
       if (!from || !to) return ''
       const { d, labelX, labelY } = buildTaskEdgePath(edge, from, to)
       const isActiveFlow = activeFlowEdgeIds.has(edge.id)
-      const pillSvg = edge.label ? renderSvgEdgePill(edge.label, edge.kind, labelX, labelY) : ''
+      if (edge.label) {
+        edgeLabelHtmlParts.push(
+          renderHtmlEdgePill({
+            edgeId: edge.id,
+            label: edge.label,
+            kind: edge.kind,
+            labelX,
+            labelY
+          })
+        )
+      }
       const signalColor = edgeColorVar(edge.kind)
       const signalDotSvg = isActiveFlow
         ? `
@@ -944,13 +854,13 @@ function renderTaskCanvas(): void {
           <path class="edge-path kind-${edge.kind}" d="${d}" marker-end="${markerForKind(edge.kind, isActiveFlow)}"></path>
           <path class="edge-flow-dash kind-${edge.kind}" d="${d}"></path>
           ${signalDotSvg}
-          ${pillSvg}
         </g>
       `
     })
     .join('')
 
   edgesLayer.innerHTML = sharedSvgDefs() + edgeSvgParts
+  edgeLabelsLayer.innerHTML = edgeLabelHtmlParts.join('')
 
   // Render Clean Large-Type 2D Node Cards with subtle `?` Term Dots
   nodesLayer.innerHTML = tg.nodes
@@ -1093,6 +1003,7 @@ function renderTopologyCanvas(): void {
     lanesLayer.innerHTML = ''
     edgesLayer.innerHTML = ''
     nodesLayer.innerHTML = ''
+    edgeLabelsLayer.innerHTML = ''
     showCanvasEmpty()
     return
   }
@@ -1106,6 +1017,8 @@ function renderTopologyCanvas(): void {
   lanesLayer.style.height = `${height}px`
   nodesLayer.style.width = `${width}px`
   nodesLayer.style.height = `${height}px`
+  edgeLabelsLayer.style.width = `${width}px`
+  edgeLabelsLayer.style.height = `${height}px`
   edgesLayer.setAttribute('width', String(width))
   edgesLayer.setAttribute('height', String(height))
   edgesLayer.setAttribute('viewBox', `0 0 ${width} ${height}`)
@@ -1156,6 +1069,7 @@ function renderTopologyCanvas(): void {
     }
   }
 
+  const topoEdgeLabelParts: string[] = []
   const crossParts = topo.edges
     .filter((e) => e.isCrossBot)
     .map((edge) => {
@@ -1165,7 +1079,17 @@ function renderTopologyCanvas(): void {
       const rowTop = minLaneTopByRow.get(edge.fromRow) ?? 40
       const { d, labelX, labelY } = buildTopologyCrossPath(edge, from, to, rowTop)
       const isActiveFlow = from.status === 'working' || to.status === 'working'
-      const pillSvg = edge.label ? renderSvgEdgePill(edge.label, edge.kind, labelX, labelY) : ''
+      if (edge.label) {
+        topoEdgeLabelParts.push(
+          renderHtmlEdgePill({
+            edgeId: edge.id,
+            label: edge.label,
+            kind: edge.kind,
+            labelX,
+            labelY
+          })
+        )
+      }
       const signalColor = edgeColorVar(edge.kind)
       const signalDotSvg = isActiveFlow
         ? `
@@ -1180,13 +1104,13 @@ function renderTopologyCanvas(): void {
           <path class="edge-path kind-${edge.kind}" d="${d}" marker-end="${markerForKind(edge.kind, isActiveFlow)}"></path>
           <path class="edge-flow-dash kind-${edge.kind}" d="${d}"></path>
           ${signalDotSvg}
-          ${pillSvg}
         </g>
       `
     })
     .join('')
 
   edgesLayer.innerHTML = sharedSvgDefs() + ownsParts.join('') + crossParts
+  edgeLabelsLayer.innerHTML = topoEdgeLabelParts.join('')
 
   // Render Bot Hub Nodes & Compact Task Nodes
   nodesLayer.innerHTML = topo.nodes
@@ -1300,7 +1224,7 @@ function enterTaskView(
   options?: { selectNodeId?: string; instantDrawer?: boolean; animateCamera?: boolean }
 ): void {
   if (!snapshot || !snapshot.taskGraphs[taskId]) return
-  hideTooltip(true)
+  tooltip.hide(true)
   activeMode = 'task'
   activeTaskId = taskId
   hoveredNodeId = null
@@ -1326,7 +1250,7 @@ function enterTaskView(
 
 function switchCanvasMode(mode: CanvasViewMode, options?: { animateCamera?: boolean }): void {
   if (mode === activeMode && hasRenderedInitialFit) return
-  hideTooltip(true)
+  tooltip.hide(true)
   activeMode = mode
   hoveredNodeId = null
   closeInspector()
@@ -1812,7 +1736,7 @@ function applyDocument(doc: BotGraphDocument): void {
       requestAnimationFrame(() => {
         fitActiveView('auto', { animate: false })
         if (doc.pinnedTooltipTerm) {
-          pinTooltipByTerm(doc.pinnedTooltipTerm, true)
+          tooltip.pinByTerm(doc.pinnedTooltipTerm, true)
         }
       })
     })
@@ -1849,8 +1773,8 @@ if (typeof ResizeObserver !== 'undefined') {
     const changed = Math.abs(w - lastViewportW) > 6 || Math.abs(h - lastViewportH) > 6
     if (pendingAutoFit || (!hasManualTransform && changed)) {
       fitActiveView('auto', { animate: hasRenderedInitialFit && !pendingAutoFit })
-    } else if (pinnedTooltipAnchor) {
-      positionTooltipForAnchor(pinnedTooltipAnchor)
+    } else if (tooltip.isPinned()) {
+      tooltip.repositionPinned()
     }
   })
   viewportObserver.observe(viewportEl)
@@ -1997,55 +1921,19 @@ btnEmptyAction.addEventListener('click', () => {
   if (!isSnapshotMode) void fetchSnapshot(false, true)
 })
 
-// Global `?` Tooltip Event Delegation (HTML `.help-dot` & SVG `.edge-pill-group` & lifecycle pills)
-document.addEventListener('mouseover', (ev) => {
-  if (pinnedTooltipAnchor) return
-  const target = ev.target as Element | null
-  const termEl = target?.closest?.('[data-term]')
-  if (termEl) {
-    if (termEl !== activeTooltipAnchor) {
-      showTooltipForElement(termEl, false)
-    }
-  } else if (activeTooltipAnchor) {
-    hideTooltip(false)
-  }
-})
-
-document.addEventListener('focusin', (ev) => {
-  if (pinnedTooltipAnchor) return
-  const target = ev.target as Element | null
-  const termEl = target?.closest?.('[data-term]')
-  if (termEl) {
-    showTooltipForElement(termEl, false)
-  }
-})
-
-document.addEventListener('focusout', () => {
-  if (!pinnedTooltipAnchor) hideTooltip(false)
-})
-
-document.addEventListener('click', (ev) => {
-  const target = ev.target as Element | null
-  const helpEl = target?.closest?.('.help-dot, .edge-pill-group[data-term]')
-  if (helpEl) {
-    ev.stopPropagation()
-    ev.preventDefault()
-    if (pinnedTooltipAnchor === helpEl) {
-      hideTooltip(true)
-    } else {
-      showTooltipForElement(helpEl, true)
-    }
-    return
-  }
-  if (pinnedTooltipAnchor) {
-    hideTooltip(true)
-  }
-})
-
 // 2D Canvas Node Hover Focus & Click Interactions
 nodesLayer.addEventListener('mouseover', (ev) => {
-  const card = (ev.target as HTMLElement).closest<HTMLElement>('.g-node')
+  const card = (ev.target as Element | null)?.closest?.('.g-node') as HTMLElement | null
   const nextId = card?.dataset.nodeId ?? null
+  if (nextId !== hoveredNodeId) {
+    hoveredNodeId = nextId
+    updateFocusHighlight()
+  }
+})
+
+nodesLayer.addEventListener('mouseout', (ev) => {
+  const nextCard = (ev.relatedTarget as Element | null)?.closest?.('.g-node') as HTMLElement | null
+  const nextId = nextCard?.dataset.nodeId ?? null
   if (nextId !== hoveredNodeId) {
     hoveredNodeId = nextId
     updateFocusHighlight()
@@ -2060,9 +1948,9 @@ nodesLayer.addEventListener('mouseleave', () => {
 })
 
 nodesLayer.addEventListener('click', (ev) => {
-  const target = ev.target as HTMLElement
-  if (target.closest('.help-dot')) return
-  const card = target.closest<HTMLElement>('.g-node')
+  const target = ev.target as Element | null
+  if (target?.closest?.('.help-dot')) return
+  const card = target?.closest?.('.g-node') as HTMLElement | null
   if (!card?.dataset.nodeId) return
   ev.stopPropagation()
 
@@ -2084,7 +1972,10 @@ nodesLayer.addEventListener('click', (ev) => {
 // 2D Canvas Pan (60fps zero-transition drag), Wheel Zoom, Click Background & Double-Click Fit
 viewportEl.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return
-  if ((ev.target as Element).closest('.g-node, .legend-bar, .edge-pill-group, .empty-card')) {
+  if (
+    resolveTooltipClickTrigger(ev.target) ||
+    (ev.target as Element | null)?.closest?.('.g-node, .legend-bar, .edge-label-pill, .help-dot, .empty-card')
+  ) {
     return
   }
   isPanning = true
@@ -2138,7 +2029,12 @@ viewportEl.addEventListener(
 )
 
 viewportEl.addEventListener('dblclick', (ev) => {
-  if ((ev.target as Element).closest('.g-node, .legend-bar, .edge-pill-group')) return
+  if (
+    resolveTooltipClickTrigger(ev.target) ||
+    (ev.target as Element | null)?.closest?.('.g-node, .legend-bar, .edge-label-pill, .help-dot, .empty-card')
+  ) {
+    return
+  }
   fitActiveView('fit', { animate: true })
 })
 
@@ -2147,8 +2043,8 @@ btnCloseInspector.addEventListener('click', closeInspector)
 
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
-    if (pinnedTooltipAnchor) {
-      hideTooltip(true)
+    if (tooltip.isPinned()) {
+      tooltip.hide(true)
     } else if (selectedNodeId) {
       closeInspector()
     }

@@ -61,8 +61,8 @@
 .brand-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 680;
-  letter-spacing: -0.015em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
@@ -91,7 +91,7 @@
   background: transparent;
   color: var(--btg-fg-muted);
   font-size: 12.2px;
-  font-weight: 550;
+  font-weight: 400;
   padding: 4px 10px;
   border-radius: 6.5px;
   cursor: pointer;
@@ -106,7 +106,7 @@
 .mode-btn.active {
   background: var(--btg-surface);
   color: var(--btg-fg);
-  font-weight: 640;
+  font-weight: 500;
   box-shadow: var(--btg-shadow-xs);
 }
 
@@ -135,7 +135,7 @@
 
 .crumb-bot {
   font-size: 12.2px;
-  font-weight: 620;
+  font-weight: 500;
   color: var(--btg-fg-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -150,7 +150,7 @@
 .crumb-num {
   font-family: var(--btg-font-mono);
   font-size: 12.2px;
-  font-weight: 660;
+  font-weight: 600;
   color: var(--st-working-ink);
   white-space: nowrap;
   flex-shrink: 0;
@@ -158,7 +158,7 @@
 
 .crumb-title {
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 500;
   color: var(--btg-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -188,11 +188,26 @@
   padding: 2.5px 8px;
   border-radius: 99px;
   font-size: 11.4px;
-  font-weight: 560;
+  font-weight: 500;
   white-space: nowrap;
   background: var(--btg-muted-bg);
   color: var(--btg-fg-muted);
   border: 1px solid transparent;
+}
+
+.lc-pill[data-term] {
+  cursor: help;
+}
+
+.lc-pill.pinned {
+  border-color: var(--st-working-border);
+}
+
+.lc-pill[data-term]:hover .help-dot,
+.lc-pill.pinned .help-dot {
+  border-color: var(--st-working);
+  background: var(--st-working-soft);
+  color: var(--st-working-ink);
 }
 
 .lc-pill[data-state="done"] {
@@ -241,7 +256,7 @@
   padding: 3px 10px;
   border-radius: 99px;
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 500;
   color: var(--btg-fg);
   background: var(--btg-muted-bg);
   border: 1px solid var(--btg-border-subtle);
@@ -279,7 +294,7 @@
   background: var(--btg-bg);
   color: var(--btg-fg-muted);
   font-size: 12.2px;
-  font-weight: 550;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
@@ -320,7 +335,7 @@
   background: transparent;
   font-family: var(--btg-font-mono);
   font-size: 11.8px;
-  font-weight: 620;
+  font-weight: 500;
   min-width: 44px;
   height: 28px;
   border-radius: 6px;
@@ -347,7 +362,7 @@
   background: var(--btg-primary);
   color: var(--btg-primary-fg);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition: filter 120ms ease;
 }
@@ -409,7 +424,7 @@
   background: transparent;
   color: var(--btg-fg-muted);
   font-size: 11.5px;
-  font-weight: 520;
+  font-weight: 400;
   padding: 4.5px 6px;
   border-radius: 6px;
   cursor: pointer;
@@ -424,7 +439,7 @@
 .range-btn.active {
   background: var(--btg-surface);
   color: var(--btg-fg);
-  font-weight: 630;
+  font-weight: 500;
   box-shadow: var(--btg-shadow-xs);
 }
 
@@ -538,7 +553,7 @@
 
 .sb-bot-name {
   font-size: 12px;
-  font-weight: 660;
+  font-weight: 500;
   color: var(--btg-fg-muted);
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -554,7 +569,7 @@
 .sb-bot-count {
   font-family: var(--btg-font-mono);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 1px 6px;
   border-radius: 99px;
   background: var(--btg-muted-bg);
@@ -641,13 +656,13 @@
 .sb-task-num {
   font-family: var(--btg-font-mono);
   font-size: 11px;
-  font-weight: 640;
+  font-weight: 500;
   color: var(--btg-fg-muted);
 }
 
 .sb-task-status {
   font-size: 10.6px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--btg-fg-muted);
 }
 
@@ -672,9 +687,10 @@
 }
 
 .sb-task-title {
-  font-size: 12.6px;
-  font-weight: 590;
-  line-height: 1.35;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.46;
+  letter-spacing: 0.005em;
   color: var(--btg-fg);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -692,7 +708,7 @@
 
 .sb-mini-pill {
   font-size: 10.2px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 1px 5.5px;
   border-radius: 5px;
   background: var(--btg-bg);
@@ -740,7 +756,7 @@
   background: transparent;
   color: var(--btg-fg-muted);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition: color 120ms ease;
 }
@@ -774,7 +790,7 @@
   background: var(--btg-surface);
   color: var(--btg-fg-muted);
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 500;
   cursor: pointer;
   transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
 }
@@ -816,14 +832,24 @@
 
 .lanes-layer,
 .edges-layer,
-.nodes-layer {
+.nodes-layer,
+.edge-labels-layer {
   position: absolute;
   top: 0;
   left: 0;
+  pointer-events: none;
 }
 
 .lanes-layer {
-  pointer-events: none;
+  z-index: 1;
+}
+
+.nodes-layer {
+  z-index: 3;
+}
+
+.edge-labels-layer {
+  z-index: 12;
 }
 
 /* Global 2D Topology Bot Column Lanes */
@@ -847,6 +873,7 @@
 .edges-layer {
   overflow: visible;
   pointer-events: none;
+  z-index: 2;
 }
 
 .edge-group {
@@ -968,77 +995,87 @@
   pointer-events: none;
 }
 
-/* Interactive SVG Edge Pills with Mini `?` Help Glyph */
-.edge-pill-group {
-  pointer-events: all;
-  cursor: help;
-}
-
-.edge-pill-bg {
-  fill: var(--btg-elevated);
-  stroke: var(--btg-border);
-  stroke-width: 1.15;
-  transition: stroke 140ms ease, fill 140ms ease;
-}
-
-.edge-pill-group:hover .edge-pill-bg {
-  stroke-width: 1.5;
-}
-
-.edge-pill-bg.kind-follow_up,
-.edge-pill-bg.kind-retry {
-  stroke: color-mix(in srgb, var(--edge-followup) 64%, var(--btg-border));
-}
-.edge-pill-bg.kind-sub_worker {
-  stroke: color-mix(in srgb, var(--edge-subworker) 64%, var(--btg-border));
-}
-.edge-pill-bg.kind-subagent {
-  stroke: color-mix(in srgb, var(--edge-subagent) 64%, var(--btg-border));
-}
-.edge-pill-bg.kind-cross_bot_handoff {
-  stroke: color-mix(in srgb, var(--edge-handoff) 68%, var(--btg-border));
-}
-.edge-pill-bg.kind-cross_bot_sync {
-  stroke: color-mix(in srgb, var(--edge-sync) 68%, var(--btg-border));
-}
-.edge-pill-bg.kind-cross_bot_question {
-  stroke: color-mix(in srgb, var(--edge-question) 68%, var(--btg-border));
-}
-
-.edge-pill-text {
+/* Native HTML Edge Label Pills Layer (above SVG lines & nodes-layer, guaranteed interactive) */
+.edge-label-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 5px 0 9px;
+  border-radius: 99px;
+  background: var(--btg-elevated);
+  border: 1px solid var(--btg-border);
+  box-shadow: var(--btg-shadow-xs);
+  color: var(--btg-fg);
   font-family: var(--btg-font-sans);
   font-size: 11px;
-  font-weight: 610;
-  fill: var(--btg-fg);
-  text-anchor: middle;
-  dominant-baseline: central;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   user-select: none;
+  pointer-events: auto;
+  cursor: help;
+  transition:
+    opacity 200ms var(--btg-ease),
+    border-color 140ms ease,
+    background 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms var(--btg-ease);
 }
 
-.svg-help-circle {
-  fill: color-mix(in srgb, var(--btg-fg-muted) 12%, transparent);
-  stroke: color-mix(in srgb, var(--btg-fg-muted) 48%, transparent);
-  stroke-width: 1;
-  transition: fill 140ms ease, stroke 140ms ease;
+.edge-label-pill:not(.has-help) {
+  padding: 0 9px;
 }
 
-.svg-help-q {
-  font-family: var(--btg-font-sans);
-  font-size: 8.5px;
-  font-weight: 700;
-  fill: var(--btg-fg-muted);
-  text-anchor: middle;
-  dominant-baseline: central;
-  user-select: none;
+.edge-label-pill.dimmed {
+  opacity: 0.24;
 }
 
-.edge-pill-group:hover .svg-help-circle {
-  fill: var(--st-working-soft);
-  stroke: var(--st-working);
+.edge-label-pill.highlighted {
+  opacity: 1;
+  box-shadow: var(--btg-shadow-sm);
+  z-index: 1;
 }
 
-.edge-pill-group:hover .svg-help-q {
-  fill: var(--st-working-ink);
+.edge-label-pill:hover,
+.edge-label-pill.pinned {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.03);
+  box-shadow: var(--btg-shadow-sm);
+  z-index: 2;
+}
+
+.edge-label-pill.kind-follow_up,
+.edge-label-pill.kind-retry {
+  border-color: color-mix(in srgb, var(--edge-followup) 64%, var(--btg-border));
+}
+.edge-label-pill.kind-sub_worker {
+  border-color: color-mix(in srgb, var(--edge-subworker) 64%, var(--btg-border));
+}
+.edge-label-pill.kind-subagent {
+  border-color: color-mix(in srgb, var(--edge-subagent) 64%, var(--btg-border));
+}
+.edge-label-pill.kind-cross_bot_handoff {
+  border-color: color-mix(in srgb, var(--edge-handoff) 68%, var(--btg-border));
+}
+.edge-label-pill.kind-cross_bot_sync {
+  border-color: color-mix(in srgb, var(--edge-sync) 68%, var(--btg-border));
+}
+.edge-label-pill.kind-cross_bot_question {
+  border-color: color-mix(in srgb, var(--edge-question) 68%, var(--btg-border));
+}
+
+.edge-pill-label {
+  line-height: 1;
+}
+
+.edge-label-pill:hover .edge-pill-help,
+.edge-label-pill.pinned .edge-pill-help {
+  border-color: var(--st-working);
+  background: var(--st-working-soft);
+  color: var(--st-working-ink);
 }
 
 /* ==================== 2D Node Cards (Task Graph & Global Topology) ==================== */
@@ -1047,12 +1084,13 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 4px;
-  padding: 10px 13px;
+  gap: 3px;
+  padding: 9px 12px;
   border-radius: 12px;
   background: var(--btg-surface);
   border: 1.5px solid var(--btg-border);
   box-shadow: var(--btg-shadow-sm);
+  pointer-events: auto;
   cursor: pointer;
   overflow: visible;
   transition:
@@ -1181,7 +1219,7 @@
   border-radius: 9px;
   font-family: var(--btg-font-mono);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   background: color-mix(in srgb, var(--st-working) 14%, var(--btg-muted-bg));
   color: var(--st-working-ink);
   border: 1px solid color-mix(in srgb, var(--st-working) 32%, var(--btg-border));
@@ -1222,8 +1260,9 @@
 }
 
 .topo-bot-name {
-  font-size: 13.8px;
-  font-weight: 680;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.38;
   color: var(--btg-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -1239,10 +1278,10 @@
 }
 
 .g-node.kind-topo-task {
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: 11px;
   border-left: 3.5px solid var(--btg-border);
-  gap: 5px;
+  gap: 3px;
 }
 
 .g-node.kind-topo-task[data-status="working"] {
@@ -1259,9 +1298,9 @@
 }
 
 .topo-task-title {
-  font-size: 13px;
-  font-weight: 620;
-  line-height: 1.35;
+  font-size: 12.8px;
+  font-weight: 500;
+  line-height: 1.45;
   color: var(--btg-fg);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1272,7 +1311,7 @@
 
 .topo-drill-cue {
   font-size: 10.6px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--st-working-ink);
   opacity: 0;
   transition: opacity 150ms ease;
@@ -1290,7 +1329,7 @@
   padding: 1px 8px;
   border-radius: 99px;
   font-size: 10.4px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.02em;
   background: var(--st-working);
   color: #ffffff;
@@ -1320,7 +1359,7 @@
   align-items: center;
   gap: 5px;
   font-size: 11.6px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--btg-fg-muted);
   min-width: 0;
   white-space: nowrap;
@@ -1328,15 +1367,15 @@
 
 .node-num {
   font-family: var(--btg-font-mono);
-  font-weight: 660;
+  font-weight: 600;
   color: var(--btg-fg);
 }
 
 .node-title {
-  font-size: 13.8px;
-  font-weight: 620;
+  font-size: 13.4px;
+  font-weight: 500;
   color: var(--btg-fg);
-  line-height: 1.32;
+  line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1357,7 +1396,7 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 1px 7px;
   border-radius: 5px;
   background: var(--btg-muted-bg);
@@ -1377,7 +1416,7 @@
   margin-left: auto;
   font-family: var(--btg-font-mono);
   font-size: 11px;
-  font-weight: 560;
+  font-weight: 500;
   color: var(--btg-fg-muted);
   white-space: nowrap;
 }
@@ -1387,16 +1426,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 13.5px;
-  height: 13.5px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  appearance: none;
   border-radius: 50%;
   border: 1px solid color-mix(in srgb, var(--btg-fg-muted) 46%, transparent);
   background: color-mix(in srgb, var(--btg-fg-muted) 8%, transparent);
   color: var(--btg-fg-muted);
   font-family: var(--btg-font-sans);
   font-size: 9px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
+  pointer-events: auto;
   cursor: help;
   flex-shrink: 0;
   user-select: none;
@@ -1489,13 +1532,15 @@
 
 .btg-tooltip-title {
   font-size: 12.6px;
-  font-weight: 680;
+  font-weight: 600;
+  line-height: 1.38;
   color: var(--btg-fg);
 }
 
 .btg-tooltip-body {
   font-size: 12px;
-  line-height: 1.5;
+  font-weight: 400;
+  line-height: 1.55;
   color: var(--btg-fg-muted);
 }
 
@@ -1587,7 +1632,7 @@
 .empty-card h3 {
   margin: 0 0 8px;
   font-size: 15px;
-  font-weight: 660;
+  font-weight: 600;
 }
 
 .empty-card p {
@@ -1647,14 +1692,14 @@
 
 .insp-kind {
   font-size: 11.8px;
-  font-weight: 660;
+  font-weight: 500;
   color: var(--btg-fg-muted);
   letter-spacing: 0.02em;
 }
 
 .status-pill {
   font-size: 11.4px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 2px 9px;
   border-radius: 99px;
   background: var(--st-idle-soft);
@@ -1693,9 +1738,9 @@
 
 .insp-title {
   margin: 0;
-  font-size: 15.2px;
-  font-weight: 680;
-  line-height: 1.4;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
   color: var(--btg-fg);
   word-break: break-word;
 }
@@ -1716,7 +1761,7 @@
   background: var(--btg-bg);
   color: var(--btg-fg);
   font-size: 12.2px;
-  font-weight: 560;
+  font-weight: 500;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, filter 120ms ease;
 }
@@ -1767,7 +1812,7 @@
   display: block;
   font-family: var(--btg-font-mono);
   font-size: 11.8px;
-  font-weight: 560;
+  font-weight: 500;
   color: var(--btg-fg);
   word-break: break-all;
 }
@@ -1784,7 +1829,7 @@
   align-items: center;
   gap: 5px;
   font-size: 11.5px;
-  font-weight: 660;
+  font-weight: 500;
   letter-spacing: 0.02em;
   color: var(--btg-fg-muted);
 }
@@ -1847,7 +1892,7 @@
   align-items: center;
   gap: 4px;
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 2px 7px;
   border-radius: 99px;
   background: var(--btg-muted-bg);
@@ -1892,7 +1937,7 @@
 }
 
 .tl-actor {
-  font-weight: 620;
+  font-weight: 500;
   color: var(--btg-fg);
 }
 

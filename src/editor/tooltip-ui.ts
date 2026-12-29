@@ -1,0 +1,324 @@
+import type { GraphEdgeKind } from '../protocol.ts'
+import { escapeHtml } from '../shared/format.ts'
+import { edgeKindToGlossaryTerm, lookupGlossary } from '../shared/glossary.ts'
+
+export interface HtmlEdgePillSpec {
+  edgeId: string
+  label: string
+  kind: GraphEdgeKind
+  labelX: number
+  labelY: number
+}
+
+export interface TooltipControllerDeps {
+  doc: Document
+  win: Pick<Window, 'innerWidth' | 'innerHeight'>
+  tooltipEl: HTMLElement
+  tooltipDotEl: HTMLElement
+  tooltipTitleEl: HTMLElement
+  tooltipBodyEl: HTMLElement
+  getSearchContainers: () => Array<Pick<Element, 'querySelector'> | null | undefined>
+  stopPointerDownContainers?: Array<EventTarget | null | undefined>
+}
+
+export interface TooltipController {
+  showForElement(anchor: Element, pin?: boolean, instant?: boolean): void
+  hide(force?: boolean): void
+  pinByTerm(term: string, instant?: boolean): boolean
+  repositionPinned(): void
+  isPinned(): boolean
+  getActiveAnchor(): Element | null
+  getPinnedAnchor(): Element | null
+  dispose(): void
+}
+
+const TOOLTIP_TRIGGER_SELECTOR = '.edge-label-pill[data-term], .help-dot[data-term], .lc-pill[data-term]'
+
+function escapeCssAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value)
+  }
+  return value.replace(/["\\]/g, '\\$&')
+}
+
+export function renderHelpDot(term: string | undefined, extraClass = ''): string {
+  const entry = lookupGlossary(term)
+  if (!entry) return ''
+  const cls = extraClass ? `help-dot ${extraClass}` : 'help-dot'
+  return `<span class="${cls}" role="button" tabindex="0" data-term="${escapeHtml(entry.term)}" aria-label="名词解释：${escapeHtml(entry.term)}">?</span>`
+}
+
+export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
+  const term = edgeKindToGlossaryTerm(spec.kind)
+  const entry = lookupGlossary(term ?? spec.label)
+  const resolvedTerm = entry?.term
+  const hasHelp = Boolean(resolvedTerm)
+  const cls = `edge-label-pill kind-${spec.kind}${hasHelp ? ' has-help' : ''}`
+  const helpBtn = resolvedTerm
+    ? `<button type="button" class="help-dot edge-pill-help" data-term="${escapeHtml(resolvedTerm)}" aria-label="名词解释：${escapeHtml(resolvedTerm)}">?</button>`
+    : ''
+
+  return `
+    <div class="${cls}"
+         data-edge-id="${escapeHtml(spec.edgeId)}"
+         ${resolvedTerm ? `data-term="${escapeHtml(resolvedTerm)}"` : ''}
+         style="left: ${spec.labelX.toFixed(1)}px; top: ${spec.labelY.toFixed(1)}px;">
+      <span class="edge-pill-label">${escapeHtml(spec.label)}</span>
+      ${helpBtn}
+    </div>
+  `.trim()
+}
+
+export function resolveTooltipAnchor(target: EventTarget | null): Element | null {
+  if (!target || typeof (target as Element).closest !== 'function') return null
+  const el = target as Element
+  const edgePill = el.closest('.edge-label-pill[data-term]')
+  if (edgePill) return edgePill
+  const lcPill = el.closest('.lc-pill[data-term]')
+  if (lcPill) return lcPill
+  const helpDot = el.closest('.help-dot[data-term]')
+  if (helpDot) return helpDot
+  return el.closest('[data-term]')
+}
+
+export function resolveTooltipClickTrigger(target: EventTarget | null): Element | null {
+  if (!target || typeof (target as Element).closest !== 'function') return null
+  const el = target as Element
+  if (!el.closest(TOOLTIP_TRIGGER_SELECTOR)) return null
+  return resolveTooltipAnchor(el)
+}
+
+export function createTooltipController(deps: TooltipControllerDeps): TooltipController {
+  const {
+    doc,
+    win,
+    tooltipEl,
+    tooltipDotEl,
+    tooltipTitleEl,
+    tooltipBodyEl,
+    getSearchContainers,
+    stopPointerDownContainers = []
+  } = deps
+
+  let activeAnchor: Element | null = null
+  let pinnedAnchor: Element | null = null
+
+  const positionForAnchor = (anchor: Element): void => {
+    const rect = anchor.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) {
+      hide(true)
+      return
+    }
+
+    const tipRect = tooltipEl.getBoundingClientRect()
+    const tipW = tipRect.width || 256
+    const tipH = tipRect.height || 72
+    const vw = win.innerWidth || 1280
+    const vh = win.innerHeight || 800
+    const margin = 12
+    const gap = 10
+
+    let left = rect.left + rect.width / 2 - tipW / 2
+    left = Math.max(margin, Math.min(vw - tipW - margin, left))
+
+    let placement: 'top' | 'bottom' = 'top'
+    let top = rect.top - tipH - gap
+    if (top < margin) {
+      placement = 'bottom'
+      top = rect.bottom + gap
+      if (top + tipH > vh - margin) {
+        top = Math.max(margin, vh - tipH - margin)
+      }
+    }
+
+    tooltipEl.dataset.placement = placement
+    tooltipEl.style.left = `${Math.round(left)}px`
+    tooltipEl.style.top = `${Math.round(top)}px`
+  }
+
+  const hide = (force = false): void => {
+    if (!force && pinnedAnchor) return
+    if (pinnedAnchor) {
+      pinnedAnchor.classList.remove('pinned')
+      pinnedAnchor = null
+    }
+    activeAnchor = null
+    tooltipEl.classList.remove('visible')
+    tooltipEl.setAttribute('aria-hidden', 'true')
+  }
+
+  const showForElement = (anchor: Element, pin = false, instant = false): void => {
+    const rawTerm = anchor.getAttribute('data-term') ?? undefined
+    const entry = lookupGlossary(rawTerm)
+    if (!entry) return
+
+    if (pinnedAnchor && pinnedAnchor !== anchor) {
+      pinnedAnchor.classList.remove('pinned')
+    }
+
+    activeAnchor = anchor
+    if (pin) {
+      pinnedAnchor = anchor
+      anchor.classList.add('pinned')
+    }
+
+    tooltipTitleEl.textContent = entry.term
+    tooltipBodyEl.textContent = entry.description
+    tooltipDotEl.dataset.tone = entry.tone
+    tooltipEl.setAttribute('aria-hidden', 'false')
+
+    if (instant) {
+      tooltipEl.style.transition = 'none'
+    }
+    tooltipEl.style.left = '12px'
+    tooltipEl.style.top = '12px'
+    positionForAnchor(anchor)
+    tooltipEl.classList.add('visible')
+    if (instant) {
+      void tooltipEl.offsetWidth
+      tooltipEl.style.transition = ''
+    }
+  }
+
+  const pinByTerm = (term: string, instant = false): boolean => {
+    const entry = lookupGlossary(term)
+    if (!entry) return false
+    const selector = `[data-term="${escapeCssAttrValue(entry.term)}"]`
+    const containers = [...getSearchContainers(), doc]
+    for (const container of containers) {
+      const hit = container?.querySelector(selector)
+      if (hit) {
+        const canonical = resolveTooltipAnchor(hit) ?? hit
+        showForElement(canonical, true, instant)
+        return true
+      }
+    }
+    return false
+  }
+
+  const onHover = (ev: Event): void => {
+    if (pinnedAnchor) return
+    const anchor = resolveTooltipAnchor(ev.target)
+    if (anchor) {
+      if (anchor !== activeAnchor) {
+        showForElement(anchor, false)
+      }
+    } else if (activeAnchor) {
+      hide(false)
+    }
+  }
+
+  const onOut = (ev: Event): void => {
+    if (pinnedAnchor || !activeAnchor) return
+    const related = (ev as MouseEvent).relatedTarget ?? null
+    const nextAnchor = resolveTooltipAnchor(related)
+    if (!nextAnchor) {
+      hide(false)
+    }
+  }
+
+  const onFocusIn = (ev: Event): void => {
+    if (pinnedAnchor) return
+    const anchor = resolveTooltipAnchor(ev.target)
+    if (anchor) {
+      showForElement(anchor, false)
+    }
+  }
+
+  const onFocusOut = (): void => {
+    if (!pinnedAnchor) hide(false)
+  }
+
+  const onPointerOrMouseDown = (ev: Event): void => {
+    const trigger = resolveTooltipClickTrigger(ev.target)
+    if (trigger) {
+      ev.stopPropagation()
+    }
+  }
+
+  const onClickCapture = (ev: Event): void => {
+    const trigger = resolveTooltipClickTrigger(ev.target)
+    if (trigger) {
+      ev.stopPropagation()
+      ev.preventDefault()
+      if (pinnedAnchor === trigger) {
+        hide(true)
+      } else {
+        showForElement(trigger, true)
+      }
+      return
+    }
+    if (pinnedAnchor) {
+      hide(true)
+    }
+  }
+
+  const onKeyDown = (ev: Event): void => {
+    const kev = ev as KeyboardEvent
+    if (kev.key === 'Enter' || kev.key === ' ') {
+      const trigger = resolveTooltipClickTrigger(kev.target)
+      if (trigger) {
+        kev.stopPropagation()
+        kev.preventDefault()
+        if (pinnedAnchor === trigger) {
+          hide(true)
+        } else {
+          showForElement(trigger, true)
+        }
+      }
+    }
+  }
+
+  const onDocMouseLeave = (): void => {
+    if (!pinnedAnchor && activeAnchor) {
+      hide(false)
+    }
+  }
+
+  doc.addEventListener('pointerover', onHover)
+  doc.addEventListener('mouseover', onHover)
+  doc.addEventListener('pointerout', onOut)
+  doc.addEventListener('mouseout', onOut)
+  doc.addEventListener('focusin', onFocusIn)
+  doc.addEventListener('focusout', onFocusOut)
+  for (const container of stopPointerDownContainers) {
+    container?.addEventListener('pointerdown', onPointerOrMouseDown)
+    container?.addEventListener('mousedown', onPointerOrMouseDown)
+  }
+  doc.addEventListener('click', onClickCapture, true)
+  doc.addEventListener('keydown', onKeyDown)
+  doc.documentElement?.addEventListener('mouseleave', onDocMouseLeave)
+
+  return {
+    showForElement,
+    hide,
+    pinByTerm,
+    repositionPinned() {
+      if (pinnedAnchor) positionForAnchor(pinnedAnchor)
+    },
+    isPinned() {
+      return Boolean(pinnedAnchor)
+    },
+    getActiveAnchor() {
+      return activeAnchor
+    },
+    getPinnedAnchor() {
+      return pinnedAnchor
+    },
+    dispose() {
+      doc.removeEventListener('pointerover', onHover)
+      doc.removeEventListener('mouseover', onHover)
+      doc.removeEventListener('pointerout', onOut)
+      doc.removeEventListener('mouseout', onOut)
+      doc.removeEventListener('focusin', onFocusIn)
+      doc.removeEventListener('focusout', onFocusOut)
+      for (const container of stopPointerDownContainers) {
+        container?.removeEventListener('pointerdown', onPointerOrMouseDown)
+        container?.removeEventListener('mousedown', onPointerOrMouseDown)
+      }
+      doc.removeEventListener('click', onClickCapture, true)
+      doc.removeEventListener('keydown', onKeyDown)
+      doc.documentElement?.removeEventListener('mouseleave', onDocMouseLeave)
+    }
+  }
+}

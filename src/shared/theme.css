@@ -21,25 +21,10 @@
   --btg-radius: var(--orca-radius, 10px);
   --btg-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --btg-font-sans: var(
-    --orca-font-sans,
-    -apple-system,
-    BlinkMacSystemFont,
-    "PingFang SC",
-    "Hiragino Sans GB",
-    "Microsoft YaHei",
-    system-ui,
-    sans-serif
-  );
-  --btg-font-mono: var(
-    --orca-font-mono,
-    ui-monospace,
-    SFMono-Regular,
-    "SF Mono",
-    Menlo,
-    Consolas,
-    monospace
-  );
+  --btg-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", var(--orca-font-sans, sans-serif);
+  --btg-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    var(--orca-font-mono, monospace);
 
   /* Semantic status palette — crisp dark mode */
   --st-working: #38bdf8;
@@ -90,6 +75,8 @@
 }
 
 html.light {
+  --btg-fg: color-mix(in srgb, var(--orca-foreground, #1e293b) 90%, var(--orca-background, #ffffff) 10%);
+  --btg-card-fg: var(--btg-fg);
   --btg-surface-hover: color-mix(in srgb, var(--btg-surface) 95%, #0f172a 3%);
   --btg-border-subtle: color-mix(in srgb, var(--btg-border) 78%, transparent);
 
@@ -206,9 +193,9 @@ html[data-theme-override="light"] {
   --btg-surface-hover: #fafbfd;
   --btg-elevated: #ffffff;
   --btg-muted-bg: #eef2f7;
-  --btg-fg: #0f172a;
-  --btg-card-fg: #0f172a;
-  --btg-fg-muted: #556377;
+  --btg-fg: #1f2937;
+  --btg-card-fg: #1f2937;
+  --btg-fg-muted: #5b687a;
   --btg-border: #dce3ee;
   --btg-border-subtle: #e6ecf4;
   --btg-input: #cfd8e4;
@@ -279,16 +266,20 @@ body {
   height: 100%;
   font-family: var(--btg-font-sans);
   font-size: 13.5px;
+  font-weight: 400;
   line-height: 1.48;
   color: var(--btg-fg);
   background: var(--btg-bg);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  font-synthesis-weight: none;
 }
 
 button,
 input {
   font-family: inherit;
+  font-synthesis-weight: none;
   color: inherit;
 }
 
