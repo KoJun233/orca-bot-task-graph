@@ -1,6 +1,7 @@
-import type { GraphEdgeKind } from '../protocol.ts'
+import type { GraphEdgeKind, ResolvedLocale } from '../protocol.ts'
 import { escapeHtml } from '../shared/format.ts'
 import { edgeKindToGlossaryTerm, lookupGlossary } from '../shared/glossary.ts'
+import { t } from '../shared/i18n.ts'
 
 export interface HtmlEdgePillSpec {
   edgeId: string
@@ -8,6 +9,8 @@ export interface HtmlEdgePillSpec {
   kind: GraphEdgeKind
   labelX: number
   labelY: number
+  isCrossCorridor?: boolean
+  locale?: ResolvedLocale
 }
 
 export interface TooltipControllerDeps {
@@ -19,6 +22,7 @@ export interface TooltipControllerDeps {
   tooltipBodyEl: HTMLElement
   getSearchContainers: () => Array<Pick<Element, 'querySelector'> | null | undefined>
   stopPointerDownContainers?: Array<EventTarget | null | undefined>
+  getLocale?: () => ResolvedLocale
 }
 
 export interface TooltipController {
@@ -41,27 +45,43 @@ function escapeCssAttrValue(value: string): string {
   return value.replace(/["\\]/g, '\\$&')
 }
 
-export function renderHelpDot(term: string | undefined, extraClass = ''): string {
-  const entry = lookupGlossary(term)
+export function renderHelpDot(
+  term: string | undefined,
+  extraClass = '',
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  const entry = lookupGlossary(term, locale)
   if (!entry) return ''
   const cls = extraClass ? `help-dot ${extraClass}` : 'help-dot'
-  return `<span class="${cls}" role="button" tabindex="0" data-term="${escapeHtml(entry.term)}" aria-label="名词解释：${escapeHtml(entry.term)}">?</span>`
+  const aria = `${t(locale, 'glossaryAriaPrefix')}${entry.term}`
+  return `<span class="${cls}" role="button" tabindex="0" data-term="${escapeHtml(entry.key)}" aria-label="${escapeHtml(aria)}">?</span>`
 }
 
 export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
+  const locale = spec.locale ?? 'zh-CN'
   const term = edgeKindToGlossaryTerm(spec.kind)
-  const entry = lookupGlossary(term ?? spec.label)
-  const resolvedTerm = entry?.term
-  const hasHelp = Boolean(resolvedTerm)
-  const cls = `edge-label-pill kind-${spec.kind}${hasHelp ? ' has-help' : ''}`
-  const helpBtn = resolvedTerm
-    ? `<button type="button" class="help-dot edge-pill-help" data-term="${escapeHtml(resolvedTerm)}" aria-label="名词解释：${escapeHtml(resolvedTerm)}">?</button>`
+  const entry = lookupGlossary(term ?? spec.label, locale)
+  const resolvedKey = entry?.key
+  const resolvedTitle = entry?.term
+  const hasHelp = Boolean(resolvedKey)
+  const cls = [
+    'edge-label-pill',
+    `kind-${spec.kind}`,
+    hasHelp ? 'has-help' : '',
+    spec.isCrossCorridor ? 'is-cross-corridor' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const aria = resolvedTitle ? `${t(locale, 'glossaryAriaPrefix')}${resolvedTitle}` : ''
+  const helpBtn = resolvedKey
+    ? `<button type="button" class="help-dot edge-pill-help" data-term="${escapeHtml(resolvedKey)}" aria-label="${escapeHtml(aria)}">?</button>`
     : ''
 
   return `
     <div class="${cls}"
          data-edge-id="${escapeHtml(spec.edgeId)}"
-         ${resolvedTerm ? `data-term="${escapeHtml(resolvedTerm)}"` : ''}
+         ${spec.isCrossCorridor ? 'data-cross-corridor="true"' : ''}
+         ${resolvedKey ? `data-term="${escapeHtml(resolvedKey)}"` : ''}
          style="left: ${spec.labelX.toFixed(1)}px; top: ${spec.labelY.toFixed(1)}px;">
       <span class="edge-pill-label">${escapeHtml(spec.label)}</span>
       ${helpBtn}
@@ -72,12 +92,23 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
 export function resolveTooltipAnchor(target: EventTarget | null): Element | null {
   if (!target || typeof (target as Element).closest !== 'function') return null
   const el = target as Element
+  const helpDot = el.closest('.help-dot[data-term]')
+  if (helpDot) {
+    const parentEdgePill = helpDot.closest('.edge-label-pill[data-term]')
+    if (parentEdgePill && !parentEdgePill.matches('.is-cross-corridor')) {
+      return parentEdgePill
+    }
+    return helpDot
+  }
   const edgePill = el.closest('.edge-label-pill[data-term]')
-  if (edgePill) return edgePill
+  if (edgePill) {
+    // Cross-Bot corridor pills show the rich collaboration summary on body hover,
+    // while their `?` help dot still opens the glossary tooltip cleanly!
+    if (edgePill.matches('.is-cross-corridor')) return null
+    return edgePill
+  }
   const lcPill = el.closest('.lc-pill[data-term]')
   if (lcPill) return lcPill
-  const helpDot = el.closest('.help-dot[data-term]')
-  if (helpDot) return helpDot
   return el.closest('[data-term]')
 }
 
@@ -97,8 +128,11 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     tooltipTitleEl,
     tooltipBodyEl,
     getSearchContainers,
-    stopPointerDownContainers = []
+    stopPointerDownContainers = [],
+    getLocale
   } = deps
+
+  const activeLocale = (): ResolvedLocale => getLocale?.() ?? 'zh-CN'
 
   let activeAnchor: Element | null = null
   let pinnedAnchor: Element | null = null
@@ -149,7 +183,7 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
 
   const showForElement = (anchor: Element, pin = false, instant = false): void => {
     const rawTerm = anchor.getAttribute('data-term') ?? undefined
-    const entry = lookupGlossary(rawTerm)
+    const entry = lookupGlossary(rawTerm, activeLocale())
     if (!entry) return
 
     if (pinnedAnchor && pinnedAnchor !== anchor) {
@@ -181,9 +215,9 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
   }
 
   const pinByTerm = (term: string, instant = false): boolean => {
-    const entry = lookupGlossary(term)
+    const entry = lookupGlossary(term, activeLocale())
     if (!entry) return false
-    const selector = `[data-term="${escapeCssAttrValue(entry.term)}"]`
+    const selector = `[data-term="${escapeCssAttrValue(entry.key)}"]`
     const containers = [...getSearchContainers(), doc]
     for (const container of containers) {
       const hit = container?.querySelector(selector)

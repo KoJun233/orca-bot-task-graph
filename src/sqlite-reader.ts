@@ -46,7 +46,7 @@ function queryViaCli<T>(
   sql: string,
   options: SqliteReadOptions
 ): SqliteQueryResult<T> {
-  const bin = options.sqlite3Bin ?? '/usr/bin/sqlite3'
+  const bin = options.sqlite3Bin ?? (process.platform === 'darwin' ? '/usr/bin/sqlite3' : 'sqlite3')
   try {
     const raw = execFileSync(bin, ['-readonly', '-json', dbPath, sql], {
       encoding: 'utf8',

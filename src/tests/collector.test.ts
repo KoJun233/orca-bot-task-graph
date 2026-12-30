@@ -1,6 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, test } from 'orca/testing'
-import { collectLocalBotData, extractItemQaPairs, parseTimestampMs } from '../collector.ts'
+import {
+  collectLocalBotData,
+  extractItemQaPairs,
+  parseTimestampMs,
+  resolveDefaultDataDir,
+  resolveDefaultPaths
+} from '../collector.ts'
 import { createRichFixtureEnv, type TestFixtureEnv } from './fixtures.ts'
 
 let env: TestFixtureEnv | undefined
@@ -284,4 +290,85 @@ test('extractItemQaPairs pairs structured data.ask + exact data.answers, fallbac
   assert.equal(direct[0].status, 'pending')
   assert.equal(direct[0].askEventId, 'e20')
   assert.equal(direct[0].prompts[0], '今晚还是明早灰度发布？')
+})
+
+test('resolveDefaultDataDir & resolveDefaultPaths support macOS, Windows, Linux standard paths and preserve env override precedence', () => {
+  // 1. macOS (darwin)
+  assert.equal(
+    resolveDefaultDataDir({ platform: 'darwin', homeDir: '/Users/alice', env: {} }),
+    '/Users/alice/Library/Application Support/orca'
+  )
+  const macPaths = resolveDefaultPaths(undefined, {
+    platform: 'darwin',
+    homeDir: '/Users/alice',
+    env: {}
+  })
+  assert.equal(macPaths.botsDir, '/Users/alice/.orca/bots')
+  assert.equal(macPaths.botItemsDb, '/Users/alice/Library/Application Support/orca/bot-items.sqlite')
+
+  // 2. Windows (win32) with APPDATA and fallback without APPDATA
+  assert.equal(
+    resolveDefaultDataDir({
+      platform: 'win32',
+      homeDir: 'C:\\Users\\alice',
+      env: { APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' }
+    }),
+    'C:\\Users\\alice\\AppData\\Roaming\\orca'
+  )
+  assert.equal(
+    resolveDefaultDataDir({
+      platform: 'win32',
+      homeDir: 'C:\\Users\\alice',
+      env: {}
+    }),
+    'C:\\Users\\alice\\AppData\\Roaming\\orca'
+  )
+  const winPaths = resolveDefaultPaths(undefined, {
+    platform: 'win32',
+    homeDir: 'C:\\Users\\alice',
+    env: { APPDATA: 'D:\\Roaming' }
+  })
+  assert.equal(winPaths.botsDir, 'C:\\Users\\alice\\.orca\\bots')
+  assert.equal(winPaths.orchestrationDb, 'D:\\Roaming\\orca\\orchestration.db')
+
+  // 3. Linux with XDG_CONFIG_HOME and fallback ~/.config/orca
+  assert.equal(
+    resolveDefaultDataDir({
+      platform: 'linux',
+      homeDir: '/home/alice',
+      env: { XDG_CONFIG_HOME: '/home/alice/.xdg' }
+    }),
+    '/home/alice/.xdg/orca'
+  )
+  assert.equal(
+    resolveDefaultDataDir({
+      platform: 'linux',
+      homeDir: '/home/alice',
+      env: {}
+    }),
+    '/home/alice/.config/orca'
+  )
+  const linuxPaths = resolveDefaultPaths(undefined, {
+    platform: 'linux',
+    homeDir: '/home/alice',
+    env: {}
+  })
+  assert.equal(linuxPaths.botsDir, '/home/alice/.orca/bots')
+  assert.equal(linuxPaths.agentSessionsDb, '/home/alice/.config/orca/agent-session-domain.db')
+
+  // 4. ORCA_BOT_GRAPH_* env overrides take highest precedence across all platforms
+  for (const plat of ['darwin', 'win32', 'linux'] as const) {
+    const overridden = resolveDefaultPaths(undefined, {
+      platform: plat,
+      homeDir: plat === 'win32' ? 'C:\\Users\\alice' : '/home/alice',
+      env: {
+        ORCA_BOT_GRAPH_DATA_DIR: '/custom/orca-data',
+        ORCA_BOT_GRAPH_BOTS_DIR: '/custom/orca-bots',
+        APPDATA: 'C:\\ShouldNotWin',
+        XDG_CONFIG_HOME: '/should/not/win'
+      }
+    })
+    assert.equal(overridden.botsDir, '/custom/orca-bots')
+    assert.ok(overridden.botItemsDb.includes('custom') && overridden.botItemsDb.endsWith('bot-items.sqlite'))
+  }
 })

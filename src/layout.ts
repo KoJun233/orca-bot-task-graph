@@ -11,12 +11,14 @@ import type {
   GraphSnapshot,
   NodeStatus,
   QaDisplayMode,
+  ResolvedLocale,
   SpineWrapMode,
   TaskGraph,
   TimelineEntry,
   WorkerContainerItem,
   WorkerGroupingMode
 } from './protocol.ts'
+import { localizeEdgeLabel } from './shared/format.ts'
 
 /**
  * Picks the highest-attention task to focus automatically when opening the 2D canvas.
@@ -78,6 +80,7 @@ export interface TaskLayoutOptions {
   maxRowWidth?: number
   wrapMode?: SpineWrapMode
   qaDisplay?: QaDisplayMode
+  locale?: ResolvedLocale
   rootWidth?: number
   rootHeight?: number
   continuationIndentX?: number
@@ -117,9 +120,18 @@ export function computeWorkerContainerHeight(
  */
 export function computeQaNodeWidth(
   qaStatus: 'answered' | 'pending',
-  roundCount = 1
+  roundCount = 1,
+  locale: ResolvedLocale = 'zh-CN'
 ): number {
   const count = Math.max(1, Math.round(roundCount))
+  if (locale === 'en') {
+    if (qaStatus === 'pending') {
+      if (count <= 1) return 118
+      return count >= 10 ? 146 : 138
+    }
+    if (count <= 1) return 86
+    return count >= 10 ? 114 : 106
+  }
   if (qaStatus === 'pending') {
     if (count <= 1) return 106
     return count >= 10 ? 132 : 124
@@ -554,21 +566,25 @@ export function layoutTaskGraph(
     return { width: 640, height: 360 }
   }
 
-  if (options?.qaDisplay) {
+  const locale: ResolvedLocale = options?.locale ?? 'zh-CN'
+  if (options?.qaDisplay || options?.locale) {
     for (const node of nodes) {
       if (node.kind === 'qa') {
-        if (options.qaDisplay === 'expanded') {
+        if (options?.qaDisplay === 'expanded') {
           node.width = L2_QA_EXPANDED_WIDTH
           node.height = L2_QA_EXPANDED_HEIGHT
         } else {
           const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
           const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
-          node.width = computeQaNodeWidth(qaStatus, roundCount)
+          node.width = computeQaNodeWidth(qaStatus, roundCount, locale)
           node.height = L2_QA_NODE_HEIGHT
         }
       } else if (node.isWorkerContainer && node.containerItems) {
         node.width = L2_WORKER_CONTAINER_WIDTH
-        node.height = computeWorkerContainerHeight(node.containerItems, options.qaDisplay)
+        node.height = computeWorkerContainerHeight(
+          node.containerItems,
+          options?.qaDisplay ?? 'compact'
+        )
       }
     }
   }
@@ -847,6 +863,7 @@ export function buildDisplayTaskGraph(
   const workerGrouping: WorkerGroupingMode = options.workerGrouping ?? 'grouped'
   const qaDisplay: QaDisplayMode = options.qaDisplay ?? 'compact'
   const wrapMode: SpineWrapMode = options.wrapMode ?? 'none'
+  const locale: ResolvedLocale = options.locale ?? 'zh-CN'
   const maxRowWidth =
     options.maxRowWidth !== undefined && Number.isFinite(options.maxRowWidth)
       ? options.maxRowWidth
@@ -854,11 +871,15 @@ export function buildDisplayTaskGraph(
 
   if (workerGrouping === 'flat') {
     const clonedNodes: GraphNode[] = baseGraph.nodes.map((n) => ({ ...n }))
-    const clonedEdges: GraphEdge[] = baseGraph.edges.map((e) => ({ ...e }))
+    const clonedEdges: GraphEdge[] = baseGraph.edges.map((e) => ({
+      ...e,
+      label: localizeEdgeLabel(e.kind, e.label, locale)
+    }))
     const bounds = layoutTaskGraph(clonedNodes, clonedEdges, {
       maxRowWidth,
       wrapMode,
       qaDisplay,
+      locale,
       rootWidth: options.rootWidth,
       rootHeight: options.rootHeight,
       continuationIndentX: options.continuationIndentX
@@ -912,11 +933,15 @@ export function buildDisplayTaskGraph(
 
   if (multiGroups.size === 0) {
     const clonedNodes: GraphNode[] = baseGraph.nodes.map((n) => ({ ...n }))
-    const clonedEdges: GraphEdge[] = baseGraph.edges.map((e) => ({ ...e }))
+    const clonedEdges: GraphEdge[] = baseGraph.edges.map((e) => ({
+      ...e,
+      label: localizeEdgeLabel(e.kind, e.label, locale)
+    }))
     const bounds = layoutTaskGraph(clonedNodes, clonedEdges, {
       maxRowWidth,
       wrapMode,
       qaDisplay,
+      locale,
       rootWidth: options.rootWidth,
       rootHeight: options.rootHeight,
       continuationIndentX: options.continuationIndentX
@@ -1047,7 +1072,11 @@ export function buildDisplayTaskGraph(
       itemNumber: firstStep.itemNumber,
       dispatchId: lastStep.dispatchId,
       sessionId: lastStep.sessionId ?? firstStep.sessionId,
-      title: groupLabel ? `Worker · ${groupLabel}` : `Worker（${steps.length} 轮迭代）`,
+      title: groupLabel
+        ? `Worker · ${groupLabel}`
+        : locale === 'en'
+          ? `Worker (${steps.length} steps)`
+          : `Worker（${steps.length} 轮迭代）`,
       badge: 'Worker',
       status: overallStatus,
       isCurrent: overallStatus === 'working',
@@ -1113,7 +1142,8 @@ export function buildDisplayTaskGraph(
       ...edge,
       id: `edge:${from}->${to}:${edge.kind}`,
       from,
-      to
+      to,
+      label: localizeEdgeLabel(edge.kind, edge.label, locale)
     })
   }
 
@@ -1122,6 +1152,7 @@ export function buildDisplayTaskGraph(
     maxRowWidth,
     wrapMode,
     qaDisplay,
+    locale,
     rootWidth: options.rootWidth,
     rootHeight: options.rootHeight,
     continuationIndentX: options.continuationIndentX
@@ -1185,6 +1216,7 @@ export interface UnifiedCanvasOptions {
   wrapMode?: SpineWrapMode
   showCrossBotLines?: boolean
   maxChainRowWidth?: number
+  locale?: ResolvedLocale
 }
 
 export interface FilterOptionCounts {
@@ -1271,6 +1303,13 @@ export interface UnifiedEdge {
   isCrossBot?: boolean
   isExpandedBranch?: boolean
   isActiveFlow?: boolean
+  fromBotId?: string
+  toBotId?: string
+  fromBotName?: string
+  toBotName?: string
+  relatedTaskIds?: string[]
+  primaryTaskId?: string
+  latestAt?: number
   wrapTurnX?: number
   wrapCorridorY?: number
   busX?: number
@@ -1447,7 +1486,15 @@ function crossRelationToEdgeKind(
   return 'cross_bot_question'
 }
 
-function crossRelationText(kind: CrossBotRelationKind): string {
+function crossRelationText(
+  kind: CrossBotRelationKind,
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  if (locale === 'en') {
+    if (kind === 'handoff') return 'Handoff'
+    if (kind === 'sync_back') return 'Sync-back'
+    return 'Question'
+  }
   if (kind === 'handoff') return '派发'
   if (kind === 'sync_back') return '回传同步'
   return '问询'
@@ -1458,8 +1505,11 @@ function toStringSet(input?: ReadonlySet<string> | readonly string[]): Set<strin
   return input instanceof Set ? new Set(input) : new Set(input)
 }
 
-function formatBotCardSummary(tasks: readonly BotTaskBrief[]): string {
-  if (tasks.length === 0) return '当前空闲'
+function formatBotCardSummary(
+  tasks: readonly BotTaskBrief[],
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  if (tasks.length === 0) return locale === 'en' ? 'Idle' : '当前空闲'
   let working = 0
   let needsYou = 0
   let waiting = 0
@@ -1475,6 +1525,16 @@ function formatBotCardSummary(tasks: readonly BotTaskBrief[]): string {
     else if (t.status === 'canceled') canceled += 1
   }
   const parts: string[] = []
+  if (locale === 'en') {
+    if (working > 0) parts.push(`${working} running`)
+    if (needsYou > 0) parts.push(`${needsYou} needs you`)
+    if (waiting > 0) parts.push(`${waiting} waiting`)
+    if (done > 0) parts.push(`${done} done`)
+    if (parts.length === 0 && failed > 0) parts.push(`${failed} failed`)
+    if (parts.length === 0 && canceled > 0) parts.push(`${canceled} canceled`)
+    if (parts.length === 0) parts.push(`${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`)
+    return parts.slice(0, 2).join(' · ')
+  }
   if (working > 0) parts.push(`${working} 运行中`)
   if (needsYou > 0) parts.push(`${needsYou} 待拍板`)
   if (waiting > 0) parts.push(`${waiting} 等待中`)
@@ -1488,7 +1548,8 @@ function formatBotCardSummary(tasks: readonly BotTaskBrief[]): string {
 function summarizeTaskChainBrief(
   task: BotTaskBrief,
   baseTg: TaskGraph | undefined,
-  workerGrouping: WorkerGroupingMode
+  workerGrouping: WorkerGroupingMode,
+  locale: ResolvedLocale = 'zh-CN'
 ): { workerCount: number; roundCount: number; qaCount: number; expandHint: string } {
   if (!baseTg) {
     const fallbackCount = task.dispatchCount
@@ -1496,7 +1557,12 @@ function summarizeTaskChainBrief(
       workerCount: fallbackCount,
       roundCount: fallbackCount,
       qaCount: task.qaCount ?? 0,
-      expandHint: fallbackCount > 0 ? `${fallbackCount} Worker` : '进展摘要'
+      expandHint:
+        fallbackCount > 0
+          ? `${fallbackCount} Worker`
+          : locale === 'en'
+            ? 'Summary'
+            : '进展摘要'
     }
   }
   const workerNodes = baseTg.nodes.filter((n) => n.kind === 'worker')
@@ -1509,7 +1575,25 @@ function summarizeTaskChainBrief(
   const qaCount = baseTg.nodes.filter((n) => n.kind === 'qa').length
 
   let expandHint: string
-  if (roundCount > 0) {
+  if (locale === 'en') {
+    if (roundCount > 0) {
+      if (workerGrouping === 'grouped') {
+        const wUnit = workerCount === 1 ? 'Worker' : 'Workers'
+        expandHint =
+          roundCount > workerCount
+            ? `${workerCount} ${wUnit} · ${roundCount} steps`
+            : `${workerCount} ${wUnit}`
+      } else {
+        expandHint = `${roundCount} ${roundCount === 1 ? 'step' : 'steps'}`
+      }
+    } else if (qaCount > 0) {
+      expandHint = 'Q&A'
+    } else if (task.hasMrLink) {
+      expandHint = 'PR / MR'
+    } else {
+      expandHint = 'Summary'
+    }
+  } else if (roundCount > 0) {
     if (workerGrouping === 'grouped') {
       expandHint =
         roundCount > workerCount
@@ -1584,6 +1668,7 @@ export function layoutUnifiedCanvas(
   const workerGrouping: WorkerGroupingMode = options.workerGrouping ?? 'grouped'
   const qaDisplay: QaDisplayMode = options.qaDisplay ?? 'compact'
   const wrapMode: SpineWrapMode = options.wrapMode ?? 'none'
+  const locale: ResolvedLocale = options.locale ?? 'zh-CN'
   const showCrossBotLines = options.showCrossBotLines ?? true
   const maxChainRowWidth =
     options.maxChainRowWidth !== undefined && Number.isFinite(options.maxChainRowWidth)
@@ -1732,7 +1817,7 @@ export function layoutUnifiedCanvas(
     .map((collab) => {
       const a = botOrderIndex.get(collab.fromBotId)!
       const b = botOrderIndex.get(collab.toBotId)!
-      const baseText = crossRelationText(collab.kind)
+      const baseText = crossRelationText(collab.kind, locale)
       const label = collab.count > 1 ? `${baseText} ×${collab.count}` : baseText
       const pillHalfW = Math.ceil(estimateEdgePillWidth(label, true) / 2)
       return {
@@ -1830,7 +1915,7 @@ export function layoutUnifiedCanvas(
 
     // During search or active facet filtering, automatically reveal matched tasks so matches are immediately visible
     const isCollapsed = isIdle || (!q && !hasTaskFacetFilter && collapsedBotSet.has(bot.id))
-    const summaryText = formatBotCardSummary(matchedTasks)
+    const summaryText = formatBotCardSummary(matchedTasks, locale)
 
     if (isCollapsed) {
       const botY = cursorY
@@ -1906,7 +1991,7 @@ export function layoutUnifiedCanvas(
       visibleTaskCount += 1
       const baseTg = snapshot.taskGraphs[taskBrief.taskId]
       const isExpanded = Boolean(baseTg && expandedSet.has(taskBrief.taskId))
-      const chainSummary = summarizeTaskChainBrief(taskBrief, baseTg, workerGrouping)
+      const chainSummary = summarizeTaskChainBrief(taskBrief, baseTg, workerGrouping, locale)
       const isSearchMatch = q.length > 0 && !botNameMatches
 
       if (!isExpanded || !baseTg) {
@@ -1965,6 +2050,7 @@ export function layoutUnifiedCanvas(
         workerGrouping,
         qaDisplay,
         wrapMode,
+        locale,
         maxRowWidth: maxChainRowWidth,
         rootWidth: UNIFIED_TASK_WIDTH,
         rootHeight: UNIFIED_TASK_HEIGHT,
@@ -2259,6 +2345,13 @@ export function layoutUnifiedCanvas(
       count: item.collab.count,
       isCrossBot: true,
       isActiveFlow: fromBot.status === 'working' || toBot.status === 'working',
+      fromBotId: item.collab.fromBotId,
+      toBotId: item.collab.toBotId,
+      fromBotName: item.collab.fromBotName,
+      toBotName: item.collab.toBotName,
+      relatedTaskIds: [...item.collab.relatedTaskIds],
+      primaryTaskId: item.collab.primaryTaskId,
+      latestAt: item.collab.latestAt,
       corridorX,
       fromPortY,
       toPortY,

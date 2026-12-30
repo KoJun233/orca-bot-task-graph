@@ -119,38 +119,52 @@ test('selectAnchorWorkspace prioritizes user home (~) then non-polluting fallbac
   assert.equal(choiceFromBotsPage?.reason, 'first-available')
 })
 
-test('formatStatusBar renders active badges and neutral idle state', () => {
-  const active = formatStatusBar({
+test('formatStatusBar renders warning/accent/neutral tones and compact bilingual labels accurately', () => {
+  const baseMetrics = {
     botCount: 4,
     activeBots: 2,
     visibleActiveBots: 2,
     visibleTasks: 4,
-    working: 2,
-    needsYou: 1,
-    waiting: 1,
+    working: 0,
+    needsYou: 0,
+    waiting: 0,
     done24h: 5,
     totalNodes: 20,
     totalEdges: 19,
     crossBotEdges: 2
-  })
-  assert.equal(active.text, 'Bot 图谱 · 2进行中 · 1待拍板')
-  assert.equal(active.tone, 'warning')
+  }
 
-  const idle = formatStatusBar({
-    botCount: 4,
-    activeBots: 0,
-    visibleActiveBots: 1,
-    visibleTasks: 3,
-    working: 0,
-    needsYou: 0,
-    waiting: 0,
-    done24h: 3,
-    totalNodes: 8,
-    totalEdges: 6,
-    crossBotEdges: 0
-  })
+  // 1. Needs you + working -> warning tone prioritizing pending decision count
+  const needsAndWorking = formatStatusBar({ ...baseMetrics, working: 2, needsYou: 1, waiting: 1 })
+  assert.equal(needsAndWorking.text, 'Bot 图谱 · 1 待拍板 · 2 运行中')
+  assert.equal(needsAndWorking.tone, 'warning')
+
+  const needsOnly = formatStatusBar({ ...baseMetrics, needsYou: 2 })
+  assert.equal(needsOnly.text, 'Bot 图谱 · 2 待拍板')
+  assert.equal(needsOnly.tone, 'warning')
+
+  // 2. Working only (no needs_you) -> accent tone with compact running count
+  const workingOnly = formatStatusBar({ ...baseMetrics, working: 3 })
+  assert.equal(workingOnly.text, 'Bot 图谱 · 3 运行中')
+  assert.equal(workingOnly.tone, 'accent')
+
+  // 3. Idle -> neutral tone with default compact text
+  const idle = formatStatusBar({ ...baseMetrics, activeBots: 0 })
   assert.equal(idle.text, 'Bot 图谱')
   assert.equal(idle.tone, 'neutral')
+
+  // 4. English locale formatting
+  const enNeeds = formatStatusBar({ ...baseMetrics, needsYou: 2 }, 'en')
+  assert.equal(enNeeds.text, 'Bot Graph · 2 Needs you')
+  assert.equal(enNeeds.tone, 'warning')
+
+  const enWorking = formatStatusBar({ ...baseMetrics, working: 3 }, 'en')
+  assert.equal(enWorking.text, 'Bot Graph · 3 Running')
+  assert.equal(enWorking.tone, 'accent')
+
+  const enIdle = formatStatusBar({ ...baseMetrics, activeBots: 0 }, 'en')
+  assert.equal(enIdle.text, 'Bot Graph')
+  assert.equal(enIdle.tone, 'neutral')
 })
 
 test('status bar command opens fullscreen graph via ~ home anchor (editor.open + workspace.open) without bot-task-graph-view', async () => {
@@ -282,10 +296,20 @@ test('status bar command opens fullscreen graph via ~ home anchor (editor.open +
     assertNoUndefined(overview, 'overview')
     assertNoUndefined(snap, 'snapshot')
 
-    // 4. Theme preference persistence via storage:own
-    const pref = await worker.request('graph.setPreference', { themeOverride: 'dark' })
+    // 4. Theme & language preference persistence via storage:own + reactive statusBar update
+    const pref = await worker.request('graph.setPreference', {
+      themeOverride: 'dark',
+      language: 'en',
+      resolvedLocale: 'en'
+    })
     assert.equal(pref.themeOverride, 'dark')
+    assert.equal(pref.language, 'en')
     assert.equal(host.data().storage['pref.themeOverride'], 'dark')
+    assert.equal(host.data().storage['pref.language'], 'en')
+    const statusCalls = host.callsOf('statusBar.update') as Array<{ text?: string; tone?: string }>
+    const latestStatus = statusCalls[statusCalls.length - 1]
+    assert.ok(latestStatus?.text?.startsWith('Bot Graph · 1 Needs you'))
+    assert.equal(latestStatus?.tone, 'warning')
 
     // 5. openFullGraph RPC stores focus intent consumed by canvas
     const opened = await worker.request('graph.openFullGraph', {

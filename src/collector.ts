@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
 import type { SourceStatus } from './protocol.ts'
 import { getFilesFingerprint, querySqliteReadOnly, type SqliteReadOptions } from './sqlite-reader.ts'
 
@@ -190,18 +190,50 @@ export interface CollectedData {
   sourceStatus: SourceStatus
 }
 
-export function resolveDefaultPaths(overrides?: Partial<CollectorPaths>): CollectorPaths {
-  const home = homedir()
-  const envBots = process.env.ORCA_BOT_GRAPH_BOTS_DIR
-  const envData = process.env.ORCA_BOT_GRAPH_DATA_DIR
-  const dataDir = envData || join(home, 'Library', 'Application Support', 'orca')
+export interface ResolvePathsRuntime {
+  platform?: NodeJS.Platform
+  homeDir?: string
+  env?: NodeJS.ProcessEnv
+}
+
+export function resolveDefaultDataDir(runtime?: ResolvePathsRuntime): string {
+  const platform = runtime?.platform ?? process.platform
+  const env = runtime?.env ?? process.env
+  const home = runtime?.homeDir ?? homedir()
+  const pathJoin = platform === 'win32' ? win32.join : platform === process.platform ? join : posix.join
+
+  const envData = env.ORCA_BOT_GRAPH_DATA_DIR?.trim()
+  if (envData) return envData
+
+  if (platform === 'darwin') {
+    return pathJoin(home, 'Library', 'Application Support', 'orca')
+  }
+  if (platform === 'win32') {
+    const appData = env.APPDATA?.trim()
+    return appData ? pathJoin(appData, 'orca') : pathJoin(home, 'AppData', 'Roaming', 'orca')
+  }
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim()
+  return xdgConfig ? pathJoin(xdgConfig, 'orca') : pathJoin(home, '.config', 'orca')
+}
+
+export function resolveDefaultPaths(
+  overrides?: Partial<CollectorPaths>,
+  runtime?: ResolvePathsRuntime
+): CollectorPaths {
+  const platform = runtime?.platform ?? process.platform
+  const env = runtime?.env ?? process.env
+  const home = runtime?.homeDir ?? homedir()
+  const pathJoin = platform === 'win32' ? win32.join : platform === process.platform ? join : posix.join
+
+  const envBots = env.ORCA_BOT_GRAPH_BOTS_DIR?.trim()
+  const dataDir = resolveDefaultDataDir({ platform, homeDir: home, env })
 
   return {
-    botsDir: overrides?.botsDir ?? envBots ?? join(home, '.orca', 'bots'),
-    botItemsDb: overrides?.botItemsDb ?? join(dataDir, 'bot-items.sqlite'),
-    orchestrationDb: overrides?.orchestrationDb ?? join(dataDir, 'orchestration.db'),
-    botWorkDb: overrides?.botWorkDb ?? join(dataDir, 'bot-work.sqlite'),
-    agentSessionsDb: overrides?.agentSessionsDb ?? join(dataDir, 'agent-session-domain.db')
+    botsDir: overrides?.botsDir ?? (envBots || pathJoin(home, '.orca', 'bots')),
+    botItemsDb: overrides?.botItemsDb ?? pathJoin(dataDir, 'bot-items.sqlite'),
+    orchestrationDb: overrides?.orchestrationDb ?? pathJoin(dataDir, 'orchestration.db'),
+    botWorkDb: overrides?.botWorkDb ?? pathJoin(dataDir, 'bot-work.sqlite'),
+    agentSessionsDb: overrides?.agentSessionsDb ?? pathJoin(dataDir, 'agent-session-domain.db')
   }
 }
 
@@ -645,7 +677,7 @@ export function extractItemQaPairs(
 }
 
 function normalizePath(p: string): string {
-  return resolve(p).replace(/\/+$/, '')
+  return resolve(p).replace(/[/\\]+$/, '')
 }
 
 function scanBots(botsDir: string, workspaces: readonly WorkspaceHint[]): { bots: RawBot[]; ok: boolean; warning?: string } {

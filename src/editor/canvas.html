@@ -20,8 +20,8 @@
               <path d="M8 6.5h8M5.5 9v3a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V9M12 14v1"></path>
             </svg>
           </span>
-          <h1 class="brand-title">Bot 任务图谱</h1>
-          <span class="stats-pill" title="当前筛选下的活跃 Bot 与可见任务统计">
+          <h1 id="brand-title" class="brand-title">Bot 任务图谱</h1>
+          <span id="stats-pill" class="stats-pill" title="当前筛选下的活跃 Bot 与可见任务统计">
             <span class="live-dot"></span>
             <span id="topbar-stats-text">加载中…</span>
           </span>
@@ -51,7 +51,7 @@
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
                 </svg>
-                <span>筛选</span>
+                <span id="filter-btn-label">筛选</span>
                 <span id="filter-count-badge" class="filter-count-badge" hidden>0</span>
               </button>
               <button
@@ -76,30 +76,30 @@
               hidden
             >
               <div class="filter-pop-head">
-                <span class="filter-pop-title">筛选条件</span>
-                <span class="filter-pop-sub">多维组合 AND 过滤</span>
+                <span id="filter-pop-title" class="filter-pop-title">筛选条件</span>
+                <span id="filter-pop-sub" class="filter-pop-sub">多维组合 AND 过滤</span>
               </div>
 
               <div class="filter-group">
                 <div class="filter-group-head">
-                  <span class="filter-group-label">任务状态</span>
-                  <span class="filter-group-note">多选，空选为全部</span>
+                  <span id="filter-group-status-label" class="filter-group-label">任务状态</span>
+                  <span id="filter-group-status-note" class="filter-group-note">多选，空选为全部</span>
                 </div>
                 <div id="filter-status-chips" class="filter-chips" role="group" aria-label="任务状态筛选"></div>
               </div>
 
               <div class="filter-group">
                 <div class="filter-group-head">
-                  <span class="filter-group-label">指定 Bot</span>
-                  <span class="filter-group-note">多选，空选为全部</span>
+                  <span id="filter-group-bots-label" class="filter-group-label">指定 Bot</span>
+                  <span id="filter-group-bots-note" class="filter-group-note">多选，空选为全部</span>
                 </div>
                 <div id="filter-bot-chips" class="filter-chips filter-bot-chips" role="group" aria-label="指定 Bot 筛选"></div>
               </div>
 
               <div class="filter-group">
                 <div class="filter-group-head">
-                  <span class="filter-group-label">特征快筛</span>
-                  <span class="filter-group-note">多选叠加</span>
+                  <span id="filter-group-features-label" class="filter-group-label">特征快筛</span>
+                  <span id="filter-group-features-note" class="filter-group-note">多选叠加</span>
                 </div>
                 <div id="filter-feature-chips" class="filter-chips" role="group" aria-label="特征快筛"></div>
               </div>
@@ -109,8 +109,8 @@
               <div class="filter-toggle-group">
                 <div class="display-toggle-row">
                   <div class="filter-toggle-copy">
-                    <span class="display-toggle-label">隐藏空闲 Bot</span>
-                    <span class="filter-toggle-hint">不显示当前筛选下 0 任务的空闲 Bot</span>
+                    <span id="filter-hide-idle-label" class="display-toggle-label">隐藏空闲 Bot</span>
+                    <span id="filter-hide-idle-hint" class="filter-toggle-hint">不显示当前筛选下 0 任务的空闲 Bot</span>
                   </div>
                   <button
                     id="btn-toggle-hide-idle"
@@ -153,11 +153,11 @@
         </div>
 
         <div class="topbar-right">
-          <div class="zoom-group" aria-label="画布缩放控制">
+          <div id="zoom-group" class="zoom-group" aria-label="画布缩放控制">
             <button id="btn-zoom-out" class="icon-btn compact" type="button" title="缩小">−</button>
             <button id="btn-zoom-reset" class="zoom-label-btn" type="button" title="重置为 100%">100%</button>
             <button id="btn-zoom-in" class="icon-btn compact" type="button" title="放大">+</button>
-            <button id="btn-fit-view" class="ghost-btn fit-btn" type="button" title="适配含空闲 Bot 在内的完整全景图 (双击空白处)">适配全图</button>
+            <button id="btn-fit-view" class="ghost-btn fit-btn" type="button" title="适配含空闲 Bot 在内的完整全景图 (F / 0 / 双击空白处)">适配全图</button>
           </div>
 
           <div id="display-settings-anchor" class="display-settings-anchor">
@@ -165,7 +165,7 @@
               id="btn-display-settings"
               class="ghost-btn display-btn"
               type="button"
-              title="画布显示设置（跨 Bot 协作线与链路展开控制）"
+              title="画布显示、语言与导出设置"
               aria-haspopup="dialog"
               aria-expanded="false"
               aria-controls="display-settings-popover"
@@ -178,7 +178,7 @@
                 <line x1="4" y1="18" x2="20" y2="18"></line>
                 <circle cx="11" cy="18" r="2" fill="var(--btg-bg)"></circle>
               </svg>
-              <span>显示</span>
+              <span id="display-btn-label">显示</span>
             </button>
             <div
               id="display-settings-popover"
@@ -188,12 +188,12 @@
               hidden
             >
               <div class="display-pop-head">
-                <span class="display-pop-title">显示设置</span>
+                <span id="display-pop-title" class="display-pop-title">显示设置</span>
                 <button id="btn-reset-display-prefs" class="display-reset-btn" type="button" hidden>恢复默认</button>
               </div>
               <div class="display-group display-toggle-group">
                 <div class="display-toggle-row">
-                  <span class="display-toggle-label">跨 Bot 协作线</span>
+                  <span id="display-cross-bot-label" class="display-toggle-label">跨 Bot 协作线</span>
                   <button
                     id="btn-toggle-cross-bot"
                     class="display-switch active"
@@ -208,9 +208,40 @@
                 <div id="cross-bot-hint" class="display-group-hint">在最左列外廊绘制 Bot 间派发、回传与问询连线</div>
               </div>
               <div class="display-divider"></div>
+              <div class="display-group display-lang-group">
+                <div class="display-toggle-row">
+                  <span id="display-lang-label" class="display-toggle-label">语言 / Language</span>
+                  <div id="language-segment" class="lang-seg" role="radiogroup" aria-label="语言 / Language">
+                    <button class="lang-btn active" type="button" role="radio" aria-checked="true" data-lang="auto">自动</button>
+                    <button class="lang-btn" type="button" role="radio" aria-checked="false" data-lang="zh-CN">中文</button>
+                    <button class="lang-btn" type="button" role="radio" aria-checked="false" data-lang="en">EN</button>
+                  </div>
+                </div>
+              </div>
+              <div class="display-divider"></div>
               <div class="display-quick-actions">
                 <button id="btn-keep-single-expanded" class="display-action-btn" type="button">仅保留单条展开</button>
                 <button id="btn-collapse-all-chains" class="display-action-btn" type="button">全部收起链路</button>
+              </div>
+              <div class="display-divider"></div>
+              <div class="display-export-actions">
+                <button id="btn-export-png" class="display-action-btn export-btn" type="button">
+                  <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                    <polyline points="21 15 16 10 5 21"></polyline>
+                  </svg>
+                  <span id="export-png-label">导出图谱 PNG</span>
+                </button>
+                <button id="btn-export-md" class="display-action-btn export-btn" type="button">
+                  <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="16" y1="13" x2="8" y2="13"></line>
+                    <line x1="16" y1="17" x2="8" y2="17"></line>
+                  </svg>
+                  <span id="export-md-label">导出复盘 MD</span>
+                </button>
               </div>
             </div>
           </div>
@@ -227,7 +258,7 @@
       </header>
 
       <!-- ==================== 100% FULL-WIDTH 2D CANVAS + OVERLAY RIGHT INSPECTOR ==================== -->
-      <div class="workspace-body">
+      <div id="workspace-body" class="workspace-body">
         <main id="viewport" class="viewport">
           <div id="stage" class="stage">
             <div id="lanes-layer" class="lanes-layer"></div>
@@ -249,6 +280,22 @@
 
           <!-- Minimalist Floating Legend with `?` Term Explanations -->
           <div id="legend-bar" class="legend-bar" aria-label="图例与名词说明"></div>
+
+          <!-- Auto Show/Hide Eagle-Eye Minimap (bottom-right, clear of legend & drawer) -->
+          <div id="minimap" class="minimap is-auto-hidden" aria-label="画布鹰眼小地图">
+            <div class="minimap-head">
+              <span id="minimap-title" class="minimap-title">鹰眼导航</span>
+              <button id="btn-minimap-toggle" class="minimap-toggle-btn" type="button" title="收起小地图" aria-label="收起小地图" aria-expanded="true">
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <path d="M3.5 8h9"></path>
+                </svg>
+              </button>
+            </div>
+            <div id="minimap-body" class="minimap-body"></div>
+          </div>
+
+          <!-- Restrained Floating Toast Feedback -->
+          <div id="btg-toast" class="btg-toast" role="status" aria-live="polite" aria-hidden="true"></div>
         </main>
 
         <!-- Right On-Demand Overlay Inspector Drawer (collapsed by default, zero canvas reflow!) -->
@@ -278,6 +325,9 @@
 
     <!-- Global Fixed Body-Mounted Q&A Hover Overview Card (Zero Clipping!) -->
     <div id="btg-qa-popover" class="btg-qa-popover" role="tooltip" aria-hidden="true"></div>
+
+    <!-- Global Fixed Body-Mounted Cross-Bot Collaboration Summary Popover (Zero Clipping!) -->
+    <div id="btg-cross-popover" class="btg-cross-popover" role="tooltip" aria-hidden="true"></div>
 
     <script type="module" src="./canvas.ts"></script>
   </body>

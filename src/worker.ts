@@ -17,14 +17,18 @@ import type {
   GlobalMetrics,
   GraphSnapshot,
   GraphUpdatedEvent,
+  LanguagePref,
   NavigateResult,
   OpenFullGraphResult,
   OverviewPayload,
+  ResolvedLocale,
   ThemeOverride,
   TimeRange
 } from './protocol.ts'
+import { normalizeLanguagePref, PREF_LANGUAGE_STORAGE_KEY } from './shared/i18n.ts'
 
 const PREF_THEME_OVERRIDE_KEY = 'pref.themeOverride'
+const PREF_LANGUAGE_KEY = PREF_LANGUAGE_STORAGE_KEY
 const STATUS_BAR_ID = 'graph-status'
 const ANCHOR_MARKER_CONTENT = `${JSON.stringify({ kind: 'bot-task-graph', version: 1, mode: 'live' }, null, 2)}\n`
 const DEBOUNCE_MS = 600
@@ -52,7 +56,7 @@ export interface AnchorChoice {
 }
 
 function normPath(p: string): string {
-  return resolve(p).replace(/\/+$/, '') || '/'
+  return resolve(p).replace(/[/\\]+$/, '') || '/'
 }
 
 function resolveDefaultPluginDir(): string | undefined {
@@ -221,19 +225,37 @@ function ensureAnchorFile(workspacePath: string, relativePath: string): EnsureAn
   }
 }
 
-export function formatStatusBar(metrics: GlobalMetrics): {
+export function formatStatusBar(
+  metrics: GlobalMetrics,
+  locale: ResolvedLocale = 'zh-CN'
+): {
   text: string
   tone: 'neutral' | 'accent' | 'warning'
   tooltip: string
 } {
-  const parts: string[] = []
-  if (metrics.working > 0) parts.push(`${metrics.working}进行中`)
-  if (metrics.needsYou > 0) parts.push(`${metrics.needsYou}待拍板`)
-  if (metrics.waiting > 0 && parts.length < 2) parts.push(`${metrics.waiting}等待`)
-
-  const text = parts.length > 0 ? `Bot 图谱 · ${parts.join(' · ')}` : 'Bot 图谱'
   const tone: 'neutral' | 'accent' | 'warning' =
     metrics.needsYou > 0 ? 'warning' : metrics.working > 0 ? 'accent' : 'neutral'
+
+  if (locale === 'en') {
+    const parts: string[] = []
+    if (metrics.needsYou > 0) parts.push(`${metrics.needsYou} Needs you`)
+    if (metrics.working > 0) parts.push(`${metrics.working} Running`)
+    if (metrics.waiting > 0 && parts.length === 0) parts.push(`${metrics.waiting} Waiting`)
+    const text = parts.length > 0 ? `Bot Graph · ${parts.join(' · ')}` : 'Bot Graph'
+    const tooltip = [
+      `Bot Task Graph (${metrics.activeBots}/${metrics.botCount} active)`,
+      `Running: ${metrics.working} · Needs you: ${metrics.needsYou} · Waiting: ${metrics.waiting} · Done (24h): ${metrics.done24h}`,
+      'Click to open full-canvas Bot Task Graph (Mod+Shift+B)'
+    ].join('\n')
+    return { text, tone, tooltip }
+  }
+
+  const parts: string[] = []
+  if (metrics.needsYou > 0) parts.push(`${metrics.needsYou} 待拍板`)
+  if (metrics.working > 0) parts.push(`${metrics.working} 运行中`)
+  if (metrics.waiting > 0 && parts.length === 0) parts.push(`${metrics.waiting} 等待中`)
+
+  const text = parts.length > 0 ? `Bot 图谱 · ${parts.join(' · ')}` : 'Bot 图谱'
   const tooltip = [
     `Bot 任务图谱 (${metrics.activeBots}/${metrics.botCount} 活跃)`,
     `运行中: ${metrics.working} · 待拍板: ${metrics.needsYou} · 等待中: ${metrics.waiting} · 近24h完成: ${metrics.done24h}`,
@@ -268,6 +290,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let cachedOverviewSnapshot: GraphSnapshot | null = null
   let pendingFocus: { intent: FocusIntent; at: number } | null = null
   let refreshInFlight: Promise<GraphSnapshot> | null = null
+  let lastAutoLocale: ResolvedLocale = 'zh-CN'
 
   const getPaths = (): CollectorPaths => resolveDefaultPaths()
 
@@ -314,9 +337,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  async function readLanguagePref(): Promise<LanguagePref> {
+    try {
+      return normalizeLanguagePref(await orca.storage.get(PREF_LANGUAGE_KEY))
+    } catch {
+      return 'auto'
+    }
+  }
+
+  async function resolveStatusBarLocale(): Promise<ResolvedLocale> {
+    const pref = await readLanguagePref()
+    if (pref === 'zh-CN' || pref === 'en') return pref
+    return lastAutoLocale
+  }
+
   async function updateStatusBar(metrics: GlobalMetrics): Promise<void> {
     if (!orca.host.has('statusBar.update')) return
-    const bar = formatStatusBar(metrics)
+    const locale = await resolveStatusBarLocale()
+    const bar = formatStatusBar(metrics, locale)
     try {
       await orca.host.call('statusBar.update', {
         id: STATUS_BAR_ID,
@@ -573,6 +611,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.handle('graph.getOverview', async (input) => {
       const snap = await collectAndCache(Boolean(input?.forceRefresh), false)
       const themeOverride = await readThemeOverridePref()
+      const language = await readLanguagePref()
       const payload: OverviewPayload = {
         revision: snap.revision,
         generatedAt: snap.generatedAt,
@@ -580,6 +619,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         bots: snap.bots,
         attention: snap.attention,
         themeOverride,
+        language,
         sourceWarnings: snap.sourceStatus.warnings
       }
       return toPlainJson(payload)
@@ -591,11 +631,27 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     orca.panels.handle('graph.setPreference', async (input) => {
       let themeOverride = await readThemeOverridePref()
+      let language = await readLanguagePref()
       if (input?.themeOverride === 'auto' || input?.themeOverride === 'dark' || input?.themeOverride === 'light') {
         themeOverride = input.themeOverride
         await orca.storage.set(PREF_THEME_OVERRIDE_KEY, themeOverride)
       }
-      return { themeOverride }
+      let localeChanged = false
+      if (input?.language === 'auto' || input?.language === 'zh-CN' || input?.language === 'en') {
+        language = input.language
+        await orca.storage.set(PREF_LANGUAGE_KEY, language)
+        localeChanged = true
+      }
+      if (input?.resolvedLocale === 'zh-CN' || input?.resolvedLocale === 'en') {
+        if (lastAutoLocale !== input.resolvedLocale) {
+          lastAutoLocale = input.resolvedLocale
+          localeChanged = true
+        }
+      }
+      if (localeChanged && cachedOverviewSnapshot) {
+        await updateStatusBar(cachedOverviewSnapshot.metrics)
+      }
+      return { themeOverride, language }
     }),
 
     orca.panels.handle('graph.consumeFocusIntent', async () => {
@@ -662,6 +718,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       scheduleDebouncedRefresh()
     })
   )
+
+  if (typeof orca.storage.onDidChange === 'function') {
+    runtime.disposables.push(
+      orca.storage.onDidChange((change) => {
+        if (change.key === PREF_LANGUAGE_KEY && cachedOverviewSnapshot && !runtime.disposed) {
+          void updateStatusBar(cachedOverviewSnapshot.metrics)
+        }
+      })
+    )
+  }
 
   // Lightweight 5s SQLite mtime/WAL fingerprint check
   runtime.pollTimer = setInterval(() => {

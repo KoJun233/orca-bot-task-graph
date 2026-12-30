@@ -1,0 +1,483 @@
+export type LanguagePref = 'auto' | 'zh-CN' | 'en'
+export type ResolvedLocale = 'zh-CN' | 'en'
+
+export const PREF_LANGUAGE_STORAGE_KEY = 'pref.language'
+export const LOCAL_LANGUAGE_STORAGE_KEY = 'btg.language.v1'
+
+export function normalizeLanguagePref(raw: unknown): LanguagePref {
+  if (raw === 'zh-CN' || raw === 'en' || raw === 'auto') return raw
+  return 'auto'
+}
+
+export function resolveLocale(pref: LanguagePref, hostLocale?: string | null): ResolvedLocale {
+  if (pref === 'zh-CN' || pref === 'en') return pref
+  const normalized = (hostLocale ?? '').trim().toLowerCase()
+  return normalized.startsWith('zh') ? 'zh-CN' : 'en'
+}
+
+export const I18N_MESSAGES = {
+  'zh-CN': {
+    // Document & Topbar
+    appTitle: 'Bot 任务图谱',
+    statsPillTitle: '当前筛选下的活跃 Bot 与可见任务统计',
+    loading: '加载中…',
+    offlineMode: '离线模式',
+    bootFailed: '启动失败',
+    bootFailedTitle: '编辑器启动失败',
+    workerUnreachableTitle: '无法连接插件 Worker',
+
+    // Time ranges
+    timeRangeAria: '时间范围',
+    range_active_24h: '活跃+24h',
+    range_active: '仅活跃',
+    range_today: '今天',
+    range_7d: '近7天',
+    range_30d: '近30天',
+    range_all: '全部',
+
+    // Composite filter
+    filterButton: '筛选',
+    filterButtonTitle: '按任务状态、指定 Bot、特征快筛与空闲显示组合筛选',
+    filterQuickResetTitle: '重置全部筛选条件',
+    filterPopoverAria: '复合筛选',
+    filterPopoverTitle: '筛选条件',
+    filterPopoverSub: '多维组合 AND 过滤',
+    filterGroupStatus: '任务状态',
+    filterGroupBots: '指定 Bot',
+    filterGroupFeatures: '特征快筛',
+    filterNoteMultiAll: '多选，空选为全部',
+    filterNoteStack: '多选叠加',
+    filterNoLocalBots: '暂无本地 Bot',
+    filterHideIdleLabel: '隐藏空闲 Bot',
+    filterHideIdleHint: '不显示当前筛选下 0 任务的空闲 Bot',
+    filterHideIdleAria: '切换隐藏空闲 Bot',
+    filterResetAll: '重置全部筛选',
+    filterFeature_has_mr: '含 MR/PR 产出',
+    filterFeature_has_cross_bot: '含跨 Bot 协作',
+    filterFeature_has_qa: '含问答拍板',
+
+    // Search
+    searchPlaceholder: '搜索 Bot / #号 / 标题 / 问答…',
+    searchClear: '清除搜索',
+
+    // Zoom & topbar right
+    zoomGroupAria: '画布缩放控制',
+    zoomOutTitle: '缩小',
+    zoomResetTitle: '重置为 100%',
+    zoomInTitle: '放大',
+    fitView: '适配全图',
+    fitViewTitle: '适配含空闲 Bot 在内的完整全景图 (F / 0 / 双击空白处)',
+    refreshTitle: '手动刷新本地数据',
+
+    // Display settings
+    displayButton: '显示',
+    displayButtonTitle: '画布显示、语言与导出设置',
+    displayPopoverAria: '画布显示设置',
+    displayPopoverTitle: '显示设置',
+    displayReset: '恢复默认',
+    displayCrossBotLabel: '跨 Bot 协作线',
+    displayCrossBotAria: '切换跨 Bot 协作线显示',
+    displayCrossBotHintOn: '在最左列外廊绘制 Bot 间派发、回传与问询连线',
+    displayCrossBotHintOff: '已隐藏最左列外廊的跨 Bot 协作连线',
+    displayLanguageLabel: '语言 / Language',
+    displayLanguageAuto: '自动',
+    displayLanguageZh: '中文',
+    displayLanguageEn: 'EN',
+    displayKeepSingle: '仅保留单条展开',
+    displayCollapseAll: '全部收起链路',
+    displayExportPng: '导出图谱 PNG',
+    displayExportMd: '导出复盘 MD',
+
+    // Legend & Minimap
+    legendAria: '图例与名词说明',
+    minimapAria: '画布鹰眼小地图',
+    minimapTitle: '鹰眼导航',
+    minimapHideTitle: '收起小地图',
+    minimapShowTitle: '展开小地图',
+
+    // Canvas cards & badges
+    idleBadge: '空闲',
+    botExpandTasksTitle: '展开任务列',
+    botCollapseTasksTitle: '收起任务列',
+    sessionBadge: '会话',
+    taskDetailBtn: '详情',
+    taskDetailTitle: '查看该任务完整详情',
+    taskExpandedBtn: '已展开',
+    taskExpandTitle: '原地展开该任务右侧执行链路',
+    taskCollapseTitle: '收起该任务右侧执行链路',
+    workerContainerDefaultTitle: 'Worker 执行容器',
+    workerContainerHeadTitle: '查看该 Worker 容器汇总与工作区跳转',
+    stepLiveTag: '当前',
+    currentTagActive: '当前',
+    mrMiniBadge: 'MR',
+    cardOpenBrowser: '打开',
+    cardOpenBrowserTitle: '在外部浏览器打开链接',
+
+    // Empty states
+    emptyNoBotsTitle: '本机暂无可展示的 Bot 数据',
+    emptyNoBotsDesc: '可切换至「近7天」或「全部」，或点击右上角刷新重试。',
+    emptySwitchAll: '切换至全部',
+    emptyClearFilters: '清除筛选条件',
+    emptyFilterOnlyTitle: '当前筛选条件下暂无匹配任务',
+    emptyFilterOnlyDesc: '可调整状态、Bot、特征快筛或「隐藏空闲 Bot」开关，或一键清除筛选条件恢复视图。',
+    emptySearchOnlyDesc: '支持搜索 Bot 名称、#任务号、标题、Worker、问答内容及 MR/PR 链接，可清除搜索或切换更大时间范围。',
+    emptySearchAndFilterDesc: '可一键清除筛选条件与搜索关键字，或放宽时间范围查看完整任务图谱。',
+
+    // Inspector drawer
+    inspectorDefaultKind: '节点详情',
+    inspectorCloseTitle: '关闭详情 (Esc)',
+    inspectorBotKind: 'Bot 节点',
+    inspectorWorkerContainerKind: 'Worker 容器',
+    inspectorOpenBotWorkspace: '跳转到 Bot 工作区',
+    inspectorViewAllHistory: '查看全部历史任务',
+    inspectorOpenWorkspace: '跳转到工作区',
+    inspectorFocusTerminal: '聚焦终端',
+    inspectorMetaAgent: 'Agent 引擎',
+    inspectorMetaRunNeedsYou: '运行 / 待拍板',
+    inspectorMetaWaiting: '等待中',
+    inspectorMetaDone24h: '近 24h 完成',
+    inspectorMetaQaStatus: '拍板状态',
+    inspectorMetaQaRounds: '问答轮次',
+    inspectorMetaAskedAt: '提问时间',
+    inspectorMetaLastReply: '最近回复',
+    inspectorMetaStatus: '当前状态',
+    inspectorMetaIterations: '迭代轮次',
+    inspectorMetaLastActive: '最近活跃',
+    inspectorMetaWaitDuration: '等待时长',
+    inspectorMetaResponseDuration: '响应耗时',
+    inspectorMetaTotalDuration: '累计执行耗时',
+    inspectorMetaDuration: '执行耗时',
+    inspectorMetaModelAgent: '模型 / Agent',
+    inspectorMetaTaskNumber: '任务单号',
+    inspectorMetaLatestDispatch: '最新 Dispatch ID',
+    inspectorMetaDispatch: 'Dispatch ID',
+    inspectorMetaTargetBot: '目标 Bot',
+    inspectorMetaTokens: 'Token 消耗',
+    inspectorDoneMeans: '完成标准 (Done Means)',
+    inspectorDescription: '任务描述',
+    inspectorQaHeading: '决策问答记录（Q&A）',
+    inspectorQaRoundSingle: '决策问答',
+    inspectorQaContextSummary: '背景上下文',
+    inspectorQaAskTag: '问',
+    inspectorQaAskRole: 'Bot 提问',
+    inspectorQaAnswerTag: '答',
+    inspectorQaAnswerRole: '你的回复',
+    inspectorQaPending: '等待你的决策回复…',
+    inspectorQaDecided: '已拍板',
+    inspectorSummaryHeading: '进展摘要 / 上下文',
+    inspectorLinksHeading: 'PR / MR 与外部链接',
+    inspectorOpenInBrowser: '浏览器打开',
+    inspectorUpstreamHeading: '唤醒来源 / 上游节点',
+    inspectorDownstreamHeading: '唤醒的子节点 / 下游流转',
+    inspectorTriggerReplyLabel: '触发回复：',
+    inspectorTimelineHeading: '完整进展时间线',
+    inspectorExpandPeerTask: '展开对方任务',
+
+    // Q&A Hover Popover
+    qaCompactPending: '待拍板',
+    qaCompactAnswered: '问答',
+    qaPopoverPendingWait: '等待主人拍板',
+    qaPopoverFallbackDone: '已完成拍板',
+    qaPopoverFallbackPrompt: '等待确认决策',
+    qaPopoverFooter: '点击查看完整问答详情',
+
+    // Cross-Bot Corridor Hover Popover
+    crossPopoverHint: '点击聚焦关联任务',
+    crossPopoverTasksLabel: '关联任务',
+
+    // Feedback & Toast
+    toastExternalOpened: '已在外部浏览器打开链接',
+    toastExternalCancelled: '已取消打开外部链接',
+    toastExternalUnavailable: '当前环境不支持打开外部浏览器',
+    toastExternalDesktopOnly: '仅桌面端支持打开外部浏览器',
+    toastExternalInvalidUrl: '仅支持打开 http:// 或 https:// 链接',
+    toastExternalFailed: '打开外部链接失败',
+    toastExportPngSaved: '已导出高清图谱 PNG',
+    toastExportMdSaved: '已导出复盘 Markdown',
+    toastExportCancelled: '已取消导出',
+    toastExportUnavailable: '仅桌面端支持本地文件保存',
+    toastExportNoGraph: '当前画布暂无可导出内容',
+    toastExportFailed: '导出失败',
+    toastNoAttentionTask: '当前视图下没有待拍板或运行中的任务',
+    toastFocusedTerminal: '已聚焦目标终端',
+    toastSwitchedWorkspace: '已切换至目标工作区',
+    toastNavigateFailed: '跳转失败',
+
+    // Glossary aria
+    glossaryAriaPrefix: '名词解释：'
+  },
+  en: {
+    // Document & Topbar
+    appTitle: 'Bot Task Graph',
+    statsPillTitle: 'Active Bots and visible tasks under current filters',
+    loading: 'Loading…',
+    offlineMode: 'Offline',
+    bootFailed: 'Boot failed',
+    bootFailedTitle: 'Editor failed to start',
+    workerUnreachableTitle: 'Unable to reach plugin Worker',
+
+    // Time ranges
+    timeRangeAria: 'Time range',
+    range_active_24h: 'Active+24h',
+    range_active: 'Active',
+    range_today: 'Today',
+    range_7d: '7d',
+    range_30d: '30d',
+    range_all: 'All',
+
+    // Composite filter
+    filterButton: 'Filter',
+    filterButtonTitle: 'Filter by task status, Bot, attributes, and idle visibility',
+    filterQuickResetTitle: 'Reset all filters',
+    filterPopoverAria: 'Composite filters',
+    filterPopoverTitle: 'Filters',
+    filterPopoverSub: 'Combined AND facets',
+    filterGroupStatus: 'Status',
+    filterGroupBots: 'Bots',
+    filterGroupFeatures: 'Attributes',
+    filterNoteMultiAll: 'Multi-select, empty = all',
+    filterNoteStack: 'Stack multiple',
+    filterNoLocalBots: 'No local Bots found',
+    filterHideIdleLabel: 'Hide idle Bots',
+    filterHideIdleHint: 'Hide Bots with 0 tasks under current filters',
+    filterHideIdleAria: 'Toggle hide idle Bots',
+    filterResetAll: 'Reset filters',
+    filterFeature_has_mr: 'Has PR / MR',
+    filterFeature_has_cross_bot: 'Cross-Bot',
+    filterFeature_has_qa: 'Has Q&A',
+
+    // Search
+    searchPlaceholder: 'Search Bot / #id / title / Q&A…',
+    searchClear: 'Clear search',
+
+    // Zoom & topbar right
+    zoomGroupAria: 'Canvas zoom controls',
+    zoomOutTitle: 'Zoom out',
+    zoomResetTitle: 'Reset to 100%',
+    zoomInTitle: 'Zoom in',
+    fitView: 'Fit all',
+    fitViewTitle: 'Fit full panorama including idle Bots (F / 0 / double-click canvas)',
+    refreshTitle: 'Refresh local data',
+
+    // Display settings
+    displayButton: 'Display',
+    displayButtonTitle: 'Display, language & export settings',
+    displayPopoverAria: 'Display settings',
+    displayPopoverTitle: 'Display Settings',
+    displayReset: 'Reset',
+    displayCrossBotLabel: 'Cross-Bot arcs',
+    displayCrossBotAria: 'Toggle cross-Bot collaboration arcs',
+    displayCrossBotHintOn: 'Show handoff, sync-back & question arcs in the left corridor',
+    displayCrossBotHintOff: 'Left-corridor cross-Bot collaboration arcs hidden',
+    displayLanguageLabel: '语言 / Language',
+    displayLanguageAuto: 'Auto',
+    displayLanguageZh: '中文',
+    displayLanguageEn: 'EN',
+    displayKeepSingle: 'Keep single chain',
+    displayCollapseAll: 'Collapse all',
+    displayExportPng: 'Export PNG',
+    displayExportMd: 'Export Markdown',
+
+    // Legend & Minimap
+    legendAria: 'Legend and terminology',
+    minimapAria: 'Canvas minimap',
+    minimapTitle: 'Minimap',
+    minimapHideTitle: 'Collapse minimap',
+    minimapShowTitle: 'Expand minimap',
+
+    // Canvas cards & badges
+    idleBadge: 'Idle',
+    botExpandTasksTitle: 'Expand task column',
+    botCollapseTasksTitle: 'Collapse task column',
+    sessionBadge: 'Session',
+    taskDetailBtn: 'Details',
+    taskDetailTitle: 'View full task details',
+    taskExpandedBtn: 'Expanded',
+    taskExpandTitle: 'Expand execution chain in place',
+    taskCollapseTitle: 'Collapse execution chain',
+    workerContainerDefaultTitle: 'Worker Container',
+    workerContainerHeadTitle: 'View Worker container summary & open workspace',
+    stepLiveTag: 'Live',
+    currentTagActive: 'Active',
+    mrMiniBadge: 'PR',
+    cardOpenBrowser: 'Open',
+    cardOpenBrowserTitle: 'Open link in external browser',
+
+    // Empty states
+    emptyNoBotsTitle: 'No local Bot data in this range',
+    emptyNoBotsDesc: 'Switch to 7d or All, or click Refresh in the top-right to retry.',
+    emptySwitchAll: 'Show all',
+    emptyClearFilters: 'Clear filters',
+    emptyFilterOnlyTitle: 'No tasks match current filters',
+    emptyFilterOnlyDesc: 'Adjust status, Bot, attribute chips or Hide idle Bots, or reset filters to restore the view.',
+    emptySearchOnlyDesc: 'Search supports Bot name, #number, title, Worker, Q&A transcripts, and PR/MR links.',
+    emptySearchAndFilterDesc: 'Clear active filters and search keywords, or widen the time range to inspect all tasks.',
+
+    // Inspector drawer
+    inspectorDefaultKind: 'Node Details',
+    inspectorCloseTitle: 'Close inspector (Esc)',
+    inspectorBotKind: 'Bot',
+    inspectorWorkerContainerKind: 'Worker Container',
+    inspectorOpenBotWorkspace: 'Open Bot Workspace',
+    inspectorViewAllHistory: 'View All History',
+    inspectorOpenWorkspace: 'Open Workspace',
+    inspectorFocusTerminal: 'Focus Terminal',
+    inspectorMetaAgent: 'Agent Engine',
+    inspectorMetaRunNeedsYou: 'Running / Needs you',
+    inspectorMetaWaiting: 'Waiting',
+    inspectorMetaDone24h: 'Done (24h)',
+    inspectorMetaQaStatus: 'Decision Status',
+    inspectorMetaQaRounds: 'Q&A Rounds',
+    inspectorMetaAskedAt: 'Asked At',
+    inspectorMetaLastReply: 'Last Reply',
+    inspectorMetaStatus: 'Status',
+    inspectorMetaIterations: 'Iterations',
+    inspectorMetaLastActive: 'Last Active',
+    inspectorMetaWaitDuration: 'Waiting Time',
+    inspectorMetaResponseDuration: 'Response Time',
+    inspectorMetaTotalDuration: 'Total Duration',
+    inspectorMetaDuration: 'Duration',
+    inspectorMetaModelAgent: 'Model / Agent',
+    inspectorMetaTaskNumber: 'Task ID',
+    inspectorMetaLatestDispatch: 'Latest Dispatch ID',
+    inspectorMetaDispatch: 'Dispatch ID',
+    inspectorMetaTargetBot: 'Target Bot',
+    inspectorMetaTokens: 'Token Usage',
+    inspectorDoneMeans: 'Done Means',
+    inspectorDescription: 'Description',
+    inspectorQaHeading: 'Decision Q&A',
+    inspectorQaRoundSingle: 'Decision Q&A',
+    inspectorQaContextSummary: 'Context',
+    inspectorQaAskTag: 'Q',
+    inspectorQaAskRole: 'Bot asked',
+    inspectorQaAnswerTag: 'A',
+    inspectorQaAnswerRole: 'Your reply',
+    inspectorQaPending: 'Waiting for your decision…',
+    inspectorQaDecided: 'Decided',
+    inspectorSummaryHeading: 'Summary & Context',
+    inspectorLinksHeading: 'PR / MR & External Links',
+    inspectorOpenInBrowser: 'Open in Browser',
+    inspectorUpstreamHeading: 'Upstream / Triggered By',
+    inspectorDownstreamHeading: 'Downstream / Spawned',
+    inspectorTriggerReplyLabel: 'Triggered by reply: ',
+    inspectorTimelineHeading: 'Timeline',
+    inspectorExpandPeerTask: 'Expand Peer Task',
+
+    // Q&A Hover Popover
+    qaCompactPending: 'Needs you',
+    qaCompactAnswered: 'Q&A',
+    qaPopoverPendingWait: 'Waiting for your decision',
+    qaPopoverFallbackDone: 'Decision recorded',
+    qaPopoverFallbackPrompt: 'Awaiting confirmation',
+    qaPopoverFooter: 'Click to view full Q&A details',
+
+    // Cross-Bot Corridor Hover Popover
+    crossPopoverHint: 'Click to focus related task',
+    crossPopoverTasksLabel: 'Related tasks',
+
+    // Feedback & Toast
+    toastExternalOpened: 'Opened link in external browser',
+    toastExternalCancelled: 'Opening external link cancelled',
+    toastExternalUnavailable: 'External browser confirmation unavailable',
+    toastExternalDesktopOnly: 'Opening external browser requires Orca Desktop',
+    toastExternalInvalidUrl: 'Only http:// and https:// URLs are allowed',
+    toastExternalFailed: 'Failed to open external link',
+    toastExportPngSaved: 'Exported 2× PNG graph',
+    toastExportMdSaved: 'Exported Markdown review',
+    toastExportCancelled: 'Export cancelled',
+    toastExportUnavailable: 'Saving local files requires Orca Desktop',
+    toastExportNoGraph: 'Nothing visible on the canvas to export',
+    toastExportFailed: 'Export failed',
+    toastNoAttentionTask: 'No pending decisions or running tasks in view',
+    toastFocusedTerminal: 'Focused target terminal',
+    toastSwitchedWorkspace: 'Switched to target workspace',
+    toastNavigateFailed: 'Navigation failed',
+
+    // Glossary aria
+    glossaryAriaPrefix: 'Glossary: '
+  }
+} as const satisfies Record<ResolvedLocale, Record<string, string>>
+
+export type I18nKey = keyof (typeof I18N_MESSAGES)['zh-CN']
+
+export function t(locale: ResolvedLocale, key: I18nKey): string {
+  return I18N_MESSAGES[locale][key]
+}
+
+export function pluralEn(count: number, singular: string, plural = `${singular}s`): string {
+  return count === 1 ? singular : plural
+}
+
+export function formatTopbarStats(
+  locale: ResolvedLocale,
+  params: {
+    hasFacetOrSearch: boolean
+    visibleTaskCount: number
+    taskedBotCount: number
+    totalBotCount: number
+    activeBotCount: number
+  }
+): string {
+  const { hasFacetOrSearch, visibleTaskCount, taskedBotCount, totalBotCount, activeBotCount } = params
+  if (hasFacetOrSearch) {
+    const botHitCnt = visibleTaskCount > 0 ? taskedBotCount : totalBotCount
+    return locale === 'en'
+      ? `${visibleTaskCount} ${pluralEn(visibleTaskCount, 'match', 'matches')} · ${botHitCnt} ${pluralEn(botHitCnt, 'Bot')}`
+      : `命中 ${visibleTaskCount} 任务 · ${botHitCnt} Bot`
+  }
+  if (locale === 'en') {
+    const botLabel =
+      activeBotCount > 0
+        ? `${activeBotCount} active ${pluralEn(activeBotCount, 'Bot')}`
+        : `${totalBotCount} ${pluralEn(totalBotCount, 'Bot')}`
+    return `${botLabel} · ${visibleTaskCount} ${pluralEn(visibleTaskCount, 'task')}`
+  }
+  const botLabel = activeBotCount > 0 ? `${activeBotCount} 活跃 Bot` : `${totalBotCount} Bot`
+  return `${botLabel} · ${visibleTaskCount} 任务`
+}
+
+export function formatFilterHitSummary(
+  locale: ResolvedLocale,
+  params: { visibleTaskCount: number; taskedBotCount: number; totalBotCount: number }
+): string {
+  const { visibleTaskCount, taskedBotCount, totalBotCount } = params
+  if (visibleTaskCount > 0) {
+    return locale === 'en'
+      ? `${visibleTaskCount} ${pluralEn(visibleTaskCount, 'task')} · ${taskedBotCount} ${pluralEn(taskedBotCount, 'Bot')}`
+      : `命中 ${visibleTaskCount} 条任务 · ${taskedBotCount} 个 Bot`
+  }
+  if (totalBotCount > 0) {
+    return locale === 'en'
+      ? `0 tasks · ${totalBotCount} idle ${pluralEn(totalBotCount, 'Bot')}`
+      : `命中 0 条任务 · ${totalBotCount} 个空闲 Bot`
+  }
+  return locale === 'en' ? '0 tasks · 0 Bots' : '命中 0 条任务 · 0 个 Bot'
+}
+
+export function formatIdleDividerLabel(
+  locale: ResolvedLocale,
+  count: number,
+  hasFilters: boolean
+): string {
+  if (locale === 'en') {
+    return hasFilters
+      ? `Idle Bots under filter (${count})`
+      : `Idle Bots in range (${count})`
+  }
+  return hasFilters ? `当前筛选下空闲 Bot (${count})` : `当前范围内空闲 Bot (${count})`
+}
+
+export function formatEmptyQueryTitle(
+  locale: ResolvedLocale,
+  query: string,
+  hasFilters: boolean
+): string {
+  if (locale === 'en') {
+    return hasFilters
+      ? `No tasks match "${query}" with active filters`
+      : `No tasks or Bots match "${query}"`
+  }
+  return hasFilters
+    ? `未找到同时匹配「${query}」与当前筛选的任务`
+    : `未找到匹配「${query}」的任务或 Bot`
+}

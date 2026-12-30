@@ -1,5 +1,7 @@
 export type TimeRange = 'active_24h' | 'active' | 'today' | '7d' | '30d' | 'all'
 export type ThemeOverride = 'auto' | 'dark' | 'light'
+export type LanguagePref = 'auto' | 'zh-CN' | 'en'
+export type ResolvedLocale = 'zh-CN' | 'en'
 export type CanvasViewMode = 'task' | 'topology'
 export type WorkerGroupingMode = 'grouped' | 'flat'
 export type SpineWrapMode = 'none' | 'decision' | 'viewport'
@@ -320,6 +322,7 @@ export interface OverviewPayload {
   bots: BotSummary[]
   attention: AttentionTask[]
   themeOverride: ThemeOverride
+  language?: LanguagePref
   sourceWarnings: string[]
 }
 
@@ -398,8 +401,12 @@ declare module 'orca' {
       output: OpenFullGraphResult
     }
     'graph.setPreference': {
-      input: { themeOverride?: ThemeOverride }
-      output: { themeOverride: ThemeOverride }
+      input: {
+        themeOverride?: ThemeOverride
+        language?: LanguagePref
+        resolvedLocale?: ResolvedLocale
+      }
+      output: { themeOverride: ThemeOverride; language: LanguagePref }
     }
     'graph.navigate': {
       input: { kind: 'workspace' | 'terminal'; workspaceId?: string; terminalId?: string }

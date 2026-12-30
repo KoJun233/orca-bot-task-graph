@@ -366,6 +366,10 @@ summary:focus-visible {
   animation: btg-dot-pulse 2.2s ease-out infinite;
 }
 
+.status-dot.pulse-amber {
+  animation: btg-dot-pulse-amber 2.4s ease-out infinite;
+}
+
 @keyframes btg-dot-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 58%, transparent);
@@ -375,6 +379,63 @@ summary:focus-visible {
   }
   100% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-working) 0%, transparent);
+  }
+}
+
+@keyframes btg-dot-pulse-amber {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-needs-you) 60%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6.5px color-mix(in srgb, var(--st-needs-you) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-needs-you) 0%, transparent);
+  }
+}
+
+@keyframes btg-fly-pulse {
+  0% {
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--st-needs-you) 56%, transparent),
+      var(--btg-shadow-md);
+  }
+  45% {
+    box-shadow:
+      0 0 0 9px color-mix(in srgb, var(--st-needs-you) 14%, transparent),
+      var(--btg-shadow-lg);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--st-needs-you) 0%, transparent),
+      var(--btg-shadow-sm);
+  }
+}
+
+@keyframes btg-fly-pulse-working {
+  0% {
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--st-working) 56%, transparent),
+      var(--btg-shadow-md);
+  }
+  45% {
+    box-shadow:
+      0 0 0 9px color-mix(in srgb, var(--st-working) 14%, transparent),
+      var(--btg-shadow-lg);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--st-working) 0%, transparent),
+      var(--btg-shadow-sm);
+  }
+}
+
+@keyframes btg-edge-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

@@ -1,5 +1,6 @@
 import type {
   BotGraphDocument,
+  CrossBotRelationKind,
   FilterFeatureKey,
   FilterStatusKey,
   FocusIntent,
@@ -7,6 +8,8 @@ import type {
   GraphFilterState,
   GraphNode,
   GraphSnapshot,
+  LanguagePref,
+  ResolvedLocale,
   TaskGraph,
   TimeRange,
   WorkerContainerItem
@@ -34,14 +37,30 @@ import {
   formatDuration,
   formatRelativeTime,
   isHttpUrl,
+  localizeActorLabel,
+  localizeEdgeLabel,
+  localizeTimelineSummary,
   nodeKindLabel,
-  statusLabel
+  statusLabel,
+  validateExternalHttpUrl
 } from '../shared/format.ts'
 import {
   crossRelationToGlossaryTerm,
   edgeKindToGlossaryTerm,
   nodeToGlossaryTerm
 } from '../shared/glossary.ts'
+import {
+  formatEmptyQueryTitle,
+  formatFilterHitSummary,
+  formatIdleDividerLabel,
+  formatTopbarStats,
+  LOCAL_LANGUAGE_STORAGE_KEY,
+  normalizeLanguagePref,
+  pluralEn,
+  PREF_LANGUAGE_STORAGE_KEY,
+  resolveLocale,
+  t
+} from '../shared/i18n.ts'
 import { startDocumentSession } from './sync.ts'
 import {
   DEFAULT_DISPLAY_PREFS,
@@ -50,6 +69,11 @@ import {
   saveDisplayPrefs,
   type DisplayPrefs
 } from './display-prefs.ts'
+import {
+  buildExportFilename,
+  buildReviewMarkdown,
+  renderGraphToPngArrayBuffer
+} from './export.ts'
 import {
   countActiveFilters,
   createDefaultFilterState,
@@ -61,7 +85,18 @@ import {
   pruneFilterBotIds,
   saveFilterState
 } from './filter-state.ts'
+import {
+  computeMinimapGeometry,
+  minimapPointToCamera,
+  renderMinimapSvg,
+  type MinimapGeometry
+} from './minimap.ts'
 import { createQaPopoverController, formatQaCompactLabel } from './qa-popover.ts'
+import {
+  classifyCanvasShortcut,
+  computeCenterFlyCamera,
+  pickNextAttentionTask
+} from './shortcuts.ts'
 import {
   createTooltipController,
   renderHelpDot,
@@ -70,6 +105,8 @@ import {
 } from './tooltip-ui.ts'
 
 // ==================== DOM References ====================
+const brandTitleEl = document.getElementById('brand-title') as HTMLElement
+const statsPillEl = document.getElementById('stats-pill') as HTMLElement
 const topbarStatsTextEl = document.getElementById('topbar-stats-text') as HTMLElement
 const rangeSegmentEl = document.getElementById('range-segment') as HTMLElement
 const searchInput = document.getElementById('search-input') as HTMLInputElement
@@ -78,9 +115,20 @@ const btnClearSearch = document.getElementById('btn-clear-search') as HTMLButton
 // Topbar Multi-Facet Filter Popover DOM
 const filterAnchorEl = document.getElementById('filter-anchor') as HTMLElement
 const btnFilter = document.getElementById('btn-filter') as HTMLButtonElement
+const filterBtnLabelEl = document.getElementById('filter-btn-label') as HTMLElement
 const filterCountBadgeEl = document.getElementById('filter-count-badge') as HTMLElement
 const btnQuickResetFilters = document.getElementById('btn-quick-reset-filters') as HTMLButtonElement
 const filterPopoverEl = document.getElementById('filter-popover') as HTMLElement
+const filterPopTitleEl = document.getElementById('filter-pop-title') as HTMLElement
+const filterPopSubEl = document.getElementById('filter-pop-sub') as HTMLElement
+const filterGroupStatusLabelEl = document.getElementById('filter-group-status-label') as HTMLElement
+const filterGroupStatusNoteEl = document.getElementById('filter-group-status-note') as HTMLElement
+const filterGroupBotsLabelEl = document.getElementById('filter-group-bots-label') as HTMLElement
+const filterGroupBotsNoteEl = document.getElementById('filter-group-bots-note') as HTMLElement
+const filterGroupFeaturesLabelEl = document.getElementById('filter-group-features-label') as HTMLElement
+const filterGroupFeaturesNoteEl = document.getElementById('filter-group-features-note') as HTMLElement
+const filterHideIdleLabelEl = document.getElementById('filter-hide-idle-label') as HTMLElement
+const filterHideIdleHintEl = document.getElementById('filter-hide-idle-hint') as HTMLElement
 const filterStatusChipsEl = document.getElementById('filter-status-chips') as HTMLElement
 const filterBotChipsEl = document.getElementById('filter-bot-chips') as HTMLElement
 const filterFeatureChipsEl = document.getElementById('filter-feature-chips') as HTMLElement
@@ -88,23 +136,32 @@ const btnToggleHideIdle = document.getElementById('btn-toggle-hide-idle') as HTM
 const filterHitSummaryEl = document.getElementById('filter-hit-summary') as HTMLElement
 const btnResetAllFilters = document.getElementById('btn-reset-all-filters') as HTMLButtonElement
 
+const zoomGroupEl = document.getElementById('zoom-group') as HTMLElement
 const btnZoomOut = document.getElementById('btn-zoom-out') as HTMLButtonElement
 const btnZoomReset = document.getElementById('btn-zoom-reset') as HTMLButtonElement
 const btnZoomIn = document.getElementById('btn-zoom-in') as HTMLButtonElement
 const btnFitView = document.getElementById('btn-fit-view') as HTMLButtonElement
 const btnRefresh = document.getElementById('btn-refresh') as HTMLButtonElement
 
-// Topbar Display Settings DOM (simplified: cross-Bot toggle + 2 expand quick actions)
+// Topbar Display Settings DOM (cross-Bot toggle + Language 3-way switch + expand actions + export)
 const displaySettingsAnchorEl = document.getElementById('display-settings-anchor') as HTMLElement
 const btnDisplaySettings = document.getElementById('btn-display-settings') as HTMLButtonElement
+const displayBtnLabelEl = document.getElementById('display-btn-label') as HTMLElement
 const displaySettingsPopoverEl = document.getElementById('display-settings-popover') as HTMLElement
+const displayPopTitleEl = document.getElementById('display-pop-title') as HTMLElement
 const btnResetDisplayPrefs = document.getElementById('btn-reset-display-prefs') as HTMLButtonElement
+const displayCrossBotLabelEl = document.getElementById('display-cross-bot-label') as HTMLElement
 const btnToggleCrossBot = document.getElementById('btn-toggle-cross-bot') as HTMLButtonElement
 const crossBotHintEl = document.getElementById('cross-bot-hint') as HTMLElement
+const displayLangLabelEl = document.getElementById('display-lang-label') as HTMLElement
+const languageSegmentEl = document.getElementById('language-segment') as HTMLElement
 const btnKeepSingleExpanded = document.getElementById('btn-keep-single-expanded') as HTMLButtonElement
 const btnCollapseAllChains = document.getElementById('btn-collapse-all-chains') as HTMLButtonElement
+const exportPngLabelEl = document.getElementById('export-png-label') as HTMLElement
+const exportMdLabelEl = document.getElementById('export-md-label') as HTMLElement
 
 // Full-Width 2D Canvas DOM
+const workspaceBodyEl = document.getElementById('workspace-body') as HTMLElement
 const viewportEl = document.getElementById('viewport') as HTMLElement
 const stageEl = document.getElementById('stage') as HTMLElement
 const lanesLayer = document.getElementById('lanes-layer') as HTMLElement
@@ -117,6 +174,13 @@ const canvasEmptyDescEl = document.getElementById('canvas-empty-desc') as HTMLEl
 const btnEmptyAction = document.getElementById('btn-empty-action') as HTMLButtonElement
 const legendBarEl = document.getElementById('legend-bar') as HTMLElement
 
+// Auto Show/Hide Eagle-Eye Minimap & Toast DOM
+const minimapEl = document.getElementById('minimap') as HTMLElement
+const minimapTitleEl = document.getElementById('minimap-title') as HTMLElement
+const btnMinimapToggle = document.getElementById('btn-minimap-toggle') as HTMLButtonElement
+const minimapBodyEl = document.getElementById('minimap-body') as HTMLElement
+const toastEl = document.getElementById('btg-toast') as HTMLElement
+
 // Right Overlay Inspector Drawer DOM
 const inspectorEl = document.getElementById('inspector') as HTMLElement
 const inspKindWrapEl = document.getElementById('insp-kind-wrap') as HTMLElement
@@ -124,32 +188,59 @@ const inspStatusEl = document.getElementById('insp-status') as HTMLElement
 const btnCloseInspector = document.getElementById('btn-close-inspector') as HTMLButtonElement
 const inspectorBodyEl = document.getElementById('inspector-body') as HTMLElement
 
-// Global Fixed Tooltip & Q&A Overview Popover DOM (body-mounted, zero clipping)
+// Global Fixed Body-Mounted Overlays (Zero Clipping!)
 const tooltipEl = document.getElementById('btg-tooltip') as HTMLElement
 const tooltipDotEl = document.getElementById('btg-tooltip-dot') as HTMLElement
 const tooltipTitleEl = document.getElementById('btg-tooltip-title') as HTMLElement
 const tooltipBodyEl = document.getElementById('btg-tooltip-body') as HTMLElement
 const qaPopoverEl = document.getElementById('btg-qa-popover') as HTMLElement
+const crossPopoverEl = document.getElementById('btg-cross-popover') as HTMLElement
 
 // ==================== Application State ====================
 const INSPECTOR_WIDTH = 356
+
+function loadLocalLanguagePref(): LanguagePref {
+  try {
+    if (typeof localStorage === 'undefined') return 'auto'
+    return normalizeLanguagePref(localStorage.getItem(LOCAL_LANGUAGE_STORAGE_KEY))
+  } catch {
+    return 'auto'
+  }
+}
+
+function saveLocalLanguagePref(pref: LanguagePref): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LOCAL_LANGUAGE_STORAGE_KEY, pref)
+    }
+  } catch {
+    // ignore restricted storage
+  }
+}
 
 let snapshot: GraphSnapshot | null = null
 let activeRange: TimeRange = 'active_24h'
 let searchQuery = ''
 let filterState: GraphFilterState = loadFilterState()
+let languagePref: LanguagePref = loadLocalLanguagePref()
 let expandedTaskIds = new Set<string>()
 let autoExpandedTaskId: string | null = null
 let userCollapsedAll = false
 let lastInteractedTaskId: string | null = null
+let lastAttentionTaskId: string | null = null
 let collapsedBotIds = new Set<string>()
 let selectedNodeId: string | null = null
 let hoveredNodeId: string | null = null
+let hoveredCrossEdgeId: string | null = null
 let isSnapshotMode = false
 let currentUnifiedGraph: UnifiedCanvasGraph | null = null
 let displayPrefs: DisplayPrefs = loadDisplayPrefs()
 let displayPopoverOpen = false
 let filterPopoverOpen = false
+let minimapCollapsed = false
+let lastMinimapGeom: MinimapGeometry | null = null
+let isMinimapDragging = false
+let minimapDragMoved = false
 
 // Camera Pan & Zoom State
 let tx = 48
@@ -167,8 +258,32 @@ let panOriginTy = 0
 let lastViewportW = 0
 let lastViewportH = 0
 let cameraTimer: ReturnType<typeof setTimeout> | undefined
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+let flyHighlightTimer: ReturnType<typeof setTimeout> | undefined
 
-// Global Fixed Tooltip Controller (body-mounted, zero clipping, handles HTML edge pills & all `?` dots)
+function getHostLocale(): string {
+  if (typeof orca !== 'undefined' && typeof orca.locale === 'string' && orca.locale.trim()) {
+    return orca.locale
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
+    return navigator.language
+  }
+  return ''
+}
+
+function getLocale(): ResolvedLocale {
+  return resolveLocale(languagePref, getHostLocale())
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+// Global Fixed Tooltip Controller (body-mounted, zero clipping, localized dynamically)
 const tooltip = createTooltipController({
   doc: document,
   win: window,
@@ -176,6 +291,7 @@ const tooltip = createTooltipController({
   tooltipDotEl,
   tooltipTitleEl,
   tooltipBodyEl,
+  getLocale,
   getSearchContainers: () => [edgeLabelsLayer, nodesLayer, legendBarEl],
   stopPointerDownContainers: [edgeLabelsLayer, nodesLayer, legendBarEl, inspectorEl]
 })
@@ -184,38 +300,224 @@ const tooltip = createTooltipController({
 const qaPopover = createQaPopoverController({
   win: window,
   popoverEl: qaPopoverEl,
+  getLocale,
   getCanvasLeftBound: () => viewportEl.getBoundingClientRect().left,
   onBeforeShow: () => {
     tooltip.hide(false)
+    hideCrossPopover()
   }
 })
 
-// ==================== Helpers, Filter Popover, Display Settings & Camera ====================
+// ==================== Toast, External Links & Static i18n ====================
 
-const FILTER_STATUS_META: Record<FilterStatusKey, { label: string }> = {
-  working: { label: '运行中' },
-  needs_you: { label: '待拍板' },
-  waiting: { label: '等待中' },
-  done: { label: '已完成' }
+function showToast(message: string, tone: 'neutral' | 'success' | 'warning' | 'error' = 'neutral'): void {
+  if (toastTimer) {
+    clearTimeout(toastTimer)
+    toastTimer = undefined
+  }
+  toastEl.textContent = message
+  toastEl.dataset.tone = tone
+  toastEl.setAttribute('aria-hidden', 'false')
+  toastEl.classList.add('visible')
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove('visible')
+    toastEl.setAttribute('aria-hidden', 'true')
+    toastTimer = undefined
+  }, 2600)
 }
 
-const FILTER_FEATURE_META: Record<FilterFeatureKey, { label: string; iconSvg: string }> = {
-  has_mr: {
-    label: '含 MR/PR 产出',
-    iconSvg:
-      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
-  },
-  has_cross_bot: {
-    label: '含跨 Bot 协作',
-    iconSvg:
-      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8L22 12L18 16"/><path d="M2 12H22"/><circle cx="6" cy="12" r="2.5"/></svg>'
-  },
-  has_qa: {
-    label: '含问答拍板',
-    iconSvg:
-      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>'
+function externalLinkIconSvg(size = 11.5): string {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`
+}
+
+async function openExternalUrl(rawUrl: string): Promise<void> {
+  const locale = getLocale()
+  const fb = document.getElementById('insp-feedback')
+  const showFb = (msg: string, tone: 'neutral' | 'success' | 'warning' | 'error') => {
+    showToast(msg, tone)
+    if (fb) {
+      fb.hidden = false
+      fb.textContent = msg
+    }
+  }
+
+  const check = validateExternalHttpUrl(rawUrl)
+  if (!check.ok) {
+    showFb(t(locale, 'toastExternalInvalidUrl'), 'error')
+    return
+  }
+
+  if (typeof orca === 'undefined' || !orca.shell?.openExternal) {
+    showFb(t(locale, 'toastExternalDesktopOnly'), 'warning')
+    return
+  }
+
+  try {
+    const res = await orca.shell.openExternal(check.url)
+    if (res.opened) {
+      showFb(t(locale, 'toastExternalOpened'), 'success')
+    } else {
+      showFb(
+        res.reason === 'cancelled'
+          ? t(locale, 'toastExternalCancelled')
+          : t(locale, 'toastExternalUnavailable'),
+        'warning'
+      )
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    showFb(`${t(locale, 'toastExternalFailed')}: ${detail}`, 'error')
   }
 }
+
+const FILTER_FEATURE_ICONS: Record<FilterFeatureKey, string> = {
+  has_mr:
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+  has_cross_bot:
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8L22 12L18 16"/><path d="M2 12H22"/><circle cx="6" cy="12" r="2.5"/></svg>',
+  has_qa:
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>'
+}
+
+function syncLanguageSegmentUi(): void {
+  const locale = getLocale()
+  for (const btn of languageSegmentEl.querySelectorAll<HTMLButtonElement>('.lang-btn')) {
+    const val = btn.dataset.lang as LanguagePref | undefined
+    const isAct = val === languagePref
+    btn.classList.toggle('active', isAct)
+    btn.setAttribute('aria-checked', String(isAct))
+    if (val === 'auto') btn.textContent = t(locale, 'displayLanguageAuto')
+    else if (val === 'zh-CN') btn.textContent = t(locale, 'displayLanguageZh')
+    else if (val === 'en') btn.textContent = t(locale, 'displayLanguageEn')
+  }
+}
+
+function syncMinimapToggleButtonUi(): void {
+  const locale = getLocale()
+  minimapTitleEl.textContent = t(locale, 'minimapTitle')
+  const tip = minimapCollapsed ? t(locale, 'minimapShowTitle') : t(locale, 'minimapHideTitle')
+  btnMinimapToggle.title = tip
+  btnMinimapToggle.setAttribute('aria-label', tip)
+  btnMinimapToggle.setAttribute('aria-expanded', String(!minimapCollapsed))
+  btnMinimapToggle.innerHTML = minimapCollapsed
+    ? `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>`
+    : `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"></path></svg>`
+}
+
+function applyLocaleUi(): void {
+  const locale = getLocale()
+  document.documentElement.lang = locale
+  document.title = t(locale, 'appTitle')
+
+  // Topbar Left
+  brandTitleEl.textContent = t(locale, 'appTitle')
+  statsPillEl.title = t(locale, 'statsPillTitle')
+  if (!snapshot) {
+    topbarStatsTextEl.textContent = t(locale, 'loading')
+  }
+
+  // Time Range Buttons
+  rangeSegmentEl.setAttribute('aria-label', t(locale, 'timeRangeAria'))
+  for (const btn of rangeSegmentEl.querySelectorAll<HTMLButtonElement>('.range-btn')) {
+    const r = btn.dataset.range as TimeRange | undefined
+    if (r) {
+      btn.textContent = t(locale, `range_${r}`)
+    }
+  }
+
+  // Composite Filter Trigger & Popover
+  btnFilter.title = t(locale, 'filterButtonTitle')
+  filterBtnLabelEl.textContent = t(locale, 'filterButton')
+  btnQuickResetFilters.title = t(locale, 'filterQuickResetTitle')
+  btnQuickResetFilters.setAttribute('aria-label', t(locale, 'filterQuickResetTitle'))
+  filterPopoverEl.setAttribute('aria-label', t(locale, 'filterPopoverAria'))
+  filterPopTitleEl.textContent = t(locale, 'filterPopoverTitle')
+  filterPopSubEl.textContent = t(locale, 'filterPopoverSub')
+  filterGroupStatusLabelEl.textContent = t(locale, 'filterGroupStatus')
+  filterGroupStatusNoteEl.textContent = t(locale, 'filterNoteMultiAll')
+  filterGroupBotsLabelEl.textContent = t(locale, 'filterGroupBots')
+  filterGroupBotsNoteEl.textContent = t(locale, 'filterNoteMultiAll')
+  filterGroupFeaturesLabelEl.textContent = t(locale, 'filterGroupFeatures')
+  filterGroupFeaturesNoteEl.textContent = t(locale, 'filterNoteStack')
+  filterHideIdleLabelEl.textContent = t(locale, 'filterHideIdleLabel')
+  filterHideIdleHintEl.textContent = t(locale, 'filterHideIdleHint')
+  btnToggleHideIdle.setAttribute('aria-label', t(locale, 'filterHideIdleAria'))
+  btnResetAllFilters.textContent = t(locale, 'filterResetAll')
+
+  // Search Input
+  searchInput.placeholder = t(locale, 'searchPlaceholder')
+  btnClearSearch.title = t(locale, 'searchClear')
+  btnClearSearch.setAttribute('aria-label', t(locale, 'searchClear'))
+
+  // Zoom & Topbar Right
+  zoomGroupEl.setAttribute('aria-label', t(locale, 'zoomGroupAria'))
+  btnZoomOut.title = t(locale, 'zoomOutTitle')
+  btnZoomReset.title = t(locale, 'zoomResetTitle')
+  btnZoomIn.title = t(locale, 'zoomInTitle')
+  btnFitView.textContent = t(locale, 'fitView')
+  btnFitView.title = t(locale, 'fitViewTitle')
+  btnRefresh.title = t(locale, 'refreshTitle')
+  btnRefresh.setAttribute('aria-label', t(locale, 'refreshTitle'))
+
+  // Display Settings Popover
+  btnDisplaySettings.title = t(locale, 'displayButtonTitle')
+  displayBtnLabelEl.textContent = t(locale, 'displayButton')
+  displaySettingsPopoverEl.setAttribute('aria-label', t(locale, 'displayPopoverAria'))
+  displayPopTitleEl.textContent = t(locale, 'displayPopoverTitle')
+  btnResetDisplayPrefs.textContent = t(locale, 'displayReset')
+  displayCrossBotLabelEl.textContent = t(locale, 'displayCrossBotLabel')
+  btnToggleCrossBot.setAttribute('aria-label', t(locale, 'displayCrossBotAria'))
+  displayLangLabelEl.textContent = t(locale, 'displayLanguageLabel')
+  btnKeepSingleExpanded.textContent = t(locale, 'displayKeepSingle')
+  btnCollapseAllChains.textContent = t(locale, 'displayCollapseAll')
+  exportPngLabelEl.textContent = t(locale, 'displayExportPng')
+  exportMdLabelEl.textContent = t(locale, 'displayExportMd')
+
+  // Legend, Minimap & Inspector chrome
+  legendBarEl.setAttribute('aria-label', t(locale, 'legendAria'))
+  minimapEl.setAttribute('aria-label', t(locale, 'minimapAria'))
+  btnCloseInspector.title = t(locale, 'inspectorCloseTitle')
+  syncLanguageSegmentUi()
+  syncMinimapToggleButtonUi()
+  syncDisplaySettingsUi()
+  syncFilterUi()
+}
+
+async function setLanguagePref(next: LanguagePref): Promise<void> {
+  const normalized = normalizeLanguagePref(next)
+  if (normalized === languagePref) return
+  languagePref = normalized
+  saveLocalLanguagePref(normalized)
+
+  // Persist to plugin's storage:own and update worker status bar locale
+  if (typeof orca !== 'undefined') {
+    try {
+      if (orca.storage?.set) {
+        await orca.storage.set(PREF_LANGUAGE_STORAGE_KEY, normalized)
+      }
+    } catch {
+      // ignore if storage unavailable in headless/snapshot mode
+    }
+    if (!isSnapshotMode && orca.plugin?.request) {
+      void orca.plugin
+        .request('graph.setPreference', {
+          language: normalized,
+          resolvedLocale: getLocale()
+        })
+        .catch(() => {
+          // ignore if worker unavailable
+        })
+    }
+  }
+
+  tooltip.hide(true)
+  qaPopover.hide()
+  hideCrossPopover()
+  applyLocaleUi()
+  renderUnifiedCanvas()
+}
+
+// ==================== Helpers, Filter Popover, Display Settings & Camera ====================
 
 function getEffectiveExpandedSet(): Set<string> {
   const out = new Set<string>(expandedTaskIds)
@@ -226,11 +528,12 @@ function getEffectiveExpandedSet(): Set<string> {
 }
 
 function syncDisplaySettingsUi(): void {
+  const locale = getLocale()
   btnToggleCrossBot.classList.toggle('active', displayPrefs.showCrossBotLines)
   btnToggleCrossBot.setAttribute('aria-checked', String(displayPrefs.showCrossBotLines))
   crossBotHintEl.textContent = displayPrefs.showCrossBotLines
-    ? '在最左列外廊绘制 Bot 间派发、回传与问询连线'
-    : '已隐藏最左列外廊的跨 Bot 协作连线'
+    ? t(locale, 'displayCrossBotHintOn')
+    : t(locale, 'displayCrossBotHintOff')
 
   const expandedCnt = currentUnifiedGraph?.expandedTaskIds.length ?? expandedTaskIds.size
   btnKeepSingleExpanded.disabled = expandedCnt <= 1
@@ -241,6 +544,7 @@ function syncDisplaySettingsUi(): void {
 }
 
 function syncFilterUi(): void {
+  const locale = getLocale()
   const activeCount = countActiveFilters(filterState)
   btnFilter.classList.toggle('has-filters', activeCount > 0)
   filterCountBadgeEl.hidden = activeCount === 0
@@ -264,7 +568,7 @@ function syncFilterUi(): void {
               data-filter-status="${escapeHtml(statusKey)}"
               aria-pressed="${String(isAct)}">
         <span class="status-dot" data-status="${escapeHtml(statusKey)}"></span>
-        <span class="filter-chip-label">${escapeHtml(FILTER_STATUS_META[statusKey].label)}</span>
+        <span class="filter-chip-label">${escapeHtml(statusLabel(statusKey, locale))}</span>
         <span class="filter-chip-count">${count}</span>
       </button>
     `
@@ -292,13 +596,12 @@ function syncFilterUi(): void {
       })
       .join('')
   } else {
-    filterBotChipsEl.innerHTML = '<span class="filter-group-note">暂无本地 Bot</span>'
+    filterBotChipsEl.innerHTML = `<span class="filter-group-note">${escapeHtml(t(locale, 'filterNoLocalBots'))}</span>`
   }
 
   filterFeatureChipsEl.innerHTML = FILTER_FEATURE_KEYS.map((featKey) => {
     const isAct = filterState.features.includes(featKey)
     const count = counts?.features[featKey] ?? 0
-    const meta = FILTER_FEATURE_META[featKey]
     const cls = ['filter-chip', isAct ? 'active' : '', count === 0 ? 'is-zero' : '']
       .filter(Boolean)
       .join(' ')
@@ -307,23 +610,21 @@ function syncFilterUi(): void {
               class="${cls}"
               data-filter-feature="${escapeHtml(featKey)}"
               aria-pressed="${String(isAct)}">
-        <span class="filter-chip-icon" aria-hidden="true">${meta.iconSvg}</span>
-        <span class="filter-chip-label">${escapeHtml(meta.label)}</span>
+        <span class="filter-chip-icon" aria-hidden="true">${FILTER_FEATURE_ICONS[featKey]}</span>
+        <span class="filter-chip-label">${escapeHtml(t(locale, `filterFeature_${featKey}`))}</span>
         <span class="filter-chip-count">${count}</span>
       </button>
     `
   }).join('')
 
   if (currentUnifiedGraph) {
-    if (currentUnifiedGraph.visibleTaskCount > 0) {
-      filterHitSummaryEl.textContent = `命中 ${currentUnifiedGraph.visibleTaskCount} 条任务 · ${currentUnifiedGraph.taskedBotCount} 个 Bot`
-    } else if (currentUnifiedGraph.bots.length > 0) {
-      filterHitSummaryEl.textContent = `命中 0 条任务 · ${currentUnifiedGraph.bots.length} 个空闲 Bot`
-    } else {
-      filterHitSummaryEl.textContent = '命中 0 条任务 · 0 个 Bot'
-    }
+    filterHitSummaryEl.textContent = formatFilterHitSummary(locale, {
+      visibleTaskCount: currentUnifiedGraph.visibleTaskCount,
+      taskedBotCount: currentUnifiedGraph.taskedBotCount,
+      totalBotCount: currentUnifiedGraph.bots.length
+    })
   } else {
-    filterHitSummaryEl.textContent = '加载中…'
+    filterHitSummaryEl.textContent = t(locale, 'loading')
   }
 
   btnResetAllFilters.disabled = !hasAnyActiveCriteria(filterState, searchQuery, activeRange)
@@ -337,6 +638,7 @@ function setFilterPopoverOpen(open: boolean): void {
   if (open) {
     if (displayPopoverOpen) setDisplayPopoverOpen(false)
     qaPopover.hide()
+    hideCrossPopover()
     tooltip.hide(false)
     syncFilterUi()
   }
@@ -350,7 +652,9 @@ function setDisplayPopoverOpen(open: boolean): void {
   if (open) {
     if (filterPopoverOpen) setFilterPopoverOpen(false)
     qaPopover.hide()
+    hideCrossPopover()
     tooltip.hide(false)
+    syncLanguageSegmentUi()
     syncDisplaySettingsUi()
   }
 }
@@ -368,7 +672,8 @@ function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
   }
   syncDisplaySettingsUi()
   qaPopover.hide()
-  renderUnifiedCanvas()
+  hideCrossPopover()
+  renderUnifiedCanvas({ animateFlip: true })
   if (!hasManualTransform) {
     requestAnimationFrame(() => fitView('focus', { animate: true }))
   }
@@ -388,9 +693,10 @@ function reconcileExpansionForCurrentFilters(): void {
     workerGrouping: 'grouped',
     qaDisplay: 'compact',
     wrapMode: 'none',
-    showCrossBotLines: displayPrefs.showCrossBotLines
+    showCrossBotLines: displayPrefs.showCrossBotLines,
+    locale: getLocale()
   })
-  const hasVisibleExpanded = probe.tasks.some((t) => expandedTaskIds.has(t.taskId))
+  const hasVisibleExpanded = probe.tasks.some((tItem) => expandedTaskIds.has(tItem.taskId))
   if (hasVisibleExpanded) {
     autoExpandedTaskId = null
     return
@@ -413,6 +719,7 @@ function applyFilterStateChange(next: GraphFilterState, options?: { autoFit?: bo
     saveFilterState(filterState)
   }
   qaPopover.hide()
+  hideCrossPopover()
   reconcileExpansionForCurrentFilters()
   renderUnifiedCanvas()
   if (options?.autoFit !== false) {
@@ -433,6 +740,7 @@ function resetAllFilters(options?: { keepRange?: boolean }): void {
   autoExpandedTaskId = null
   userCollapsedAll = false
   qaPopover.hide()
+  hideCrossPopover()
 
   if (rangeChanged) {
     activeRange = 'active_24h'
@@ -458,8 +766,7 @@ function syncRangeButtons(): void {
   }
 }
 
-syncDisplaySettingsUi()
-syncFilterUi()
+applyLocaleUi()
 
 function findTaskIdForNode(snap: GraphSnapshot, nodeId: string): string | null {
   if (snap.taskGraphs[nodeId]) return nodeId
@@ -490,7 +797,6 @@ function findInspectableNode(
   nodeId: string
 ): ResolvedInspectableNode | null {
   if (!snapshot) return null
-  // 1. Check expanded Col 3+ chain nodes & Worker Container inner items in current unified canvas
   if (graph) {
     for (const cn of graph.chainNodes) {
       if (cn.id === nodeId) {
@@ -510,13 +816,11 @@ function findInspectableNode(
       }
     }
   }
-  // 2. Check Col 2 Task card root node inside snapshot.taskGraphs
   const directTg = snapshot.taskGraphs[nodeId]
   if (directTg) {
     const root = directTg.nodes.find((n) => n.kind === 'item') ?? directTg.nodes[0]
     if (root) return { node: root, taskId: directTg.taskId }
   }
-  // 3. Fallback search across all task graphs in snapshot
   for (const tg of Object.values(snapshot.taskGraphs)) {
     const hit = tg.nodes.find((n) => n.id === nodeId)
     if (hit) return { node: hit, taskId: tg.taskId }
@@ -527,7 +831,7 @@ function findInspectableNode(
 function resolveTopNodeId(graph: UnifiedCanvasGraph | null, nodeId: string | null): string | null {
   if (!graph || !nodeId) return nodeId
   if (graph.bots.some((b) => b.id === nodeId)) return nodeId
-  if (graph.tasks.some((t) => t.id === nodeId)) return nodeId
+  if (graph.tasks.some((tItem) => tItem.id === nodeId)) return nodeId
   for (const cn of graph.chainNodes) {
     if (cn.id === nodeId) return nodeId
     if (cn.node.isWorkerContainer && cn.node.containerItems) {
@@ -545,7 +849,7 @@ function getBoxForNodeId(graph: UnifiedCanvasGraph | null, nodeId: string): FitB
   if (!topId) return null
   const bot = graph.bots.find((b) => b.id === topId)
   if (bot) return bot
-  const task = graph.tasks.find((t) => t.id === topId)
+  const task = graph.tasks.find((tItem) => tItem.id === topId)
   if (task) return task
   const cn = graph.chainNodes.find((c) => c.id === topId)
   if (cn) return cn
@@ -554,7 +858,7 @@ function getBoxForNodeId(graph: UnifiedCanvasGraph | null, nodeId: string): FitB
 
 function getExpandedTaskSubtreeBox(graph: UnifiedCanvasGraph | null, taskId: string): FitBox | null {
   if (!graph) return null
-  const task = graph.tasks.find((t) => t.taskId === taskId)
+  const task = graph.tasks.find((tItem) => tItem.taskId === taskId)
   if (!task) return null
   let minX = task.x
   let minY = task.y
@@ -570,12 +874,82 @@ function getExpandedTaskSubtreeBox(graph: UnifiedCanvasGraph | null, taskId: str
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
 }
 
+function getDrawerInset(): number {
+  return inspectorEl.classList.contains('collapsed') ? 0 : INSPECTOR_WIDTH
+}
+
+// ==================== Auto Show/Hide Eagle-Eye Minimap ====================
+
+function updateMinimap(): void {
+  const g = currentUnifiedGraph
+  if (!g || g.allBoxes.length === 0) {
+    lastMinimapGeom = null
+    minimapEl.classList.add('is-auto-hidden')
+    minimapEl.setAttribute('aria-hidden', 'true')
+    return
+  }
+
+  const rect = viewportEl.getBoundingClientRect()
+  if (rect.width < 160 || rect.height < 140) {
+    lastMinimapGeom = null
+    minimapEl.classList.add('is-auto-hidden')
+    minimapEl.setAttribute('aria-hidden', 'true')
+    return
+  }
+
+  const geom = computeMinimapGeometry(
+    g.allBoxes,
+    rect.width,
+    rect.height,
+    { tx, ty, scale },
+    { drawerInset: getDrawerInset() }
+  )
+  lastMinimapGeom = geom
+
+  if (!geom || !geom.overflows) {
+    minimapEl.classList.add('is-auto-hidden')
+    minimapEl.setAttribute('aria-hidden', 'true')
+    return
+  }
+
+  minimapEl.classList.remove('is-auto-hidden')
+  minimapEl.setAttribute('aria-hidden', 'false')
+  minimapEl.classList.toggle('is-collapsed', minimapCollapsed)
+  if (!minimapCollapsed) {
+    minimapBodyEl.innerHTML = renderMinimapSvg(g, geom)
+  }
+}
+
+function panFromMinimapClientPoint(clientX: number, clientY: number, animate: boolean): void {
+  if (!lastMinimapGeom) return
+  const mapRect = minimapBodyEl.getBoundingClientRect()
+  const vpRect = viewportEl.getBoundingClientRect()
+  if (mapRect.width <= 0 || mapRect.height <= 0 || vpRect.width <= 0 || vpRect.height <= 0) return
+
+  const miniX = ((clientX - mapRect.left) / mapRect.width) * lastMinimapGeom.mapWidth
+  const miniY = ((clientY - mapRect.top) / mapRect.height) * lastMinimapGeom.mapHeight
+  const cam = minimapPointToCamera(
+    miniX,
+    miniY,
+    lastMinimapGeom,
+    vpRect.width,
+    vpRect.height,
+    scale,
+    getDrawerInset()
+  )
+  tx = cam.tx
+  ty = cam.ty
+  hasManualTransform = true
+  applyTransform(animate)
+}
+
 function applyTransform(animate = false): void {
   if (cameraTimer) {
     clearTimeout(cameraTimer)
     cameraTimer = undefined
   }
-  if (animate) {
+  const useAnim = animate && !prefersReducedMotion()
+  if (useAnim) {
     stageEl.classList.add('smooth-camera')
     cameraTimer = setTimeout(() => {
       stageEl.classList.remove('smooth-camera')
@@ -587,8 +961,10 @@ function applyTransform(animate = false): void {
   stageEl.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`
   btnZoomReset.textContent = `${Math.round(scale * 100)}%`
 
+  updateMinimap()
+
   if (tooltip.isPinned()) {
-    if (animate) {
+    if (useAnim) {
       requestAnimationFrame(() => tooltip.repositionPinned())
       setTimeout(() => tooltip.repositionPinned(), 300)
     } else {
@@ -641,10 +1017,44 @@ function zoomAroundPoint(
   applyTransform(animate)
 }
 
+function flyToBox(box: FitBox, highlightNodeId?: string): void {
+  const rect = viewportEl.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
+  const target = computeCenterFlyCamera(box, rect.width, rect.height, scale, {
+    drawerInset: getDrawerInset()
+  })
+  scale = target.scale
+  tx = target.tx
+  ty = target.ty
+  hasManualTransform = true
+  applyTransform(true)
+
+  if (highlightNodeId) {
+    if (flyHighlightTimer) {
+      clearTimeout(flyHighlightTimer)
+      flyHighlightTimer = undefined
+    }
+    for (const prev of nodesLayer.querySelectorAll<HTMLElement>('.btg-fly-target')) {
+      prev.classList.remove('btg-fly-target')
+    }
+    const el = nodesLayer.querySelector<HTMLElement>(
+      `.g-node[data-node-id="${CSS.escape(highlightNodeId)}"]`
+    )
+    if (el) {
+      void el.offsetWidth
+      el.classList.add('btg-fly-target')
+      flyHighlightTimer = setTimeout(() => {
+        el.classList.remove('btg-fly-target')
+        flyHighlightTimer = undefined
+      }, 1250)
+    }
+  }
+}
+
 function panToKeepBoxVisible(box: FitBox): void {
   const rect = viewportEl.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
-  const drawerInset = inspectorEl.classList.contains('collapsed') ? 0 : INSPECTOR_WIDTH
+  const drawerInset = getDrawerInset()
   const visibleW = Math.max(260, rect.width - drawerInset)
   const visibleH = Math.max(200, rect.height - 46)
   const pad = 42
@@ -687,25 +1097,154 @@ function panToKeepBoxVisible(box: FitBox): void {
 // ==================== Floating Legend Bar ====================
 
 function renderLegendBar(): void {
+  const locale = getLocale()
   legendBarEl.innerHTML = `
-    <span class="legend-item"><span class="status-dot" data-status="working"></span>运行中</span>
-    <span class="legend-item"><span class="legend-qa-swatch"></span>问答拍板${renderHelpDot('问答拍板')}</span>
-    <span class="legend-item"><span class="status-dot" data-status="needs_you"></span>当前卡点${renderHelpDot('当前卡点')}</span>
-    <span class="legend-item"><span class="status-dot" data-status="done"></span>MR 产出${renderHelpDot('MR 产出')}</span>
+    <span class="legend-item"><span class="status-dot" data-status="working"></span>${escapeHtml(statusLabel('working', locale))}</span>
+    <span class="legend-item"><span class="legend-qa-swatch"></span>${escapeHtml(nodeKindLabel('qa', undefined, undefined, locale))}${renderHelpDot('问答拍板', '', locale)}</span>
+    <span class="legend-item"><span class="status-dot" data-status="needs_you"></span>${escapeHtml(nodeKindLabel('milestone', 'needs_you', undefined, locale))}${renderHelpDot('当前卡点', '', locale)}</span>
+    <span class="legend-item"><span class="status-dot" data-status="done"></span>${escapeHtml(nodeKindLabel('milestone', 'link', undefined, locale))}${renderHelpDot('MR 产出', '', locale)}</span>
     <span class="legend-sep"></span>
-    <span class="legend-item">Worker${renderHelpDot('Worker')}</span>
-    <span class="legend-item"><span class="edge-line followup"></span>追派${renderHelpDot('追派')}</span>
-    <span class="legend-item"><span class="edge-line retry"></span>返工${renderHelpDot('返工')}</span>
-    <span class="legend-item"><span class="edge-line subworker"></span>子 Worker${renderHelpDot('子 Worker')}</span>
-    <span class="legend-item"><span class="edge-line subagent"></span>Subagent${renderHelpDot('Subagent')}</span>
+    <span class="legend-item">Worker${renderHelpDot('Worker', '', locale)}</span>
+    <span class="legend-item"><span class="edge-line followup"></span>${escapeHtml(edgeKindLabel('follow_up', locale))}${renderHelpDot('追派', '', locale)}</span>
+    <span class="legend-item"><span class="edge-line retry"></span>${escapeHtml(edgeKindLabel('retry', locale))}${renderHelpDot('返工', '', locale)}</span>
+    <span class="legend-item"><span class="edge-line subworker"></span>${escapeHtml(edgeKindLabel('sub_worker', locale))}${renderHelpDot('子 Worker', '', locale)}</span>
+    <span class="legend-item"><span class="edge-line subagent"></span>Subagent${renderHelpDot('Subagent', '', locale)}</span>
     <span class="legend-sep"></span>
-    <span class="legend-item"><span class="edge-line handoff"></span>派发${renderHelpDot('派发')}</span>
-    <span class="legend-item"><span class="edge-line sync"></span>回传同步${renderHelpDot('回传同步')}</span>
-    <span class="legend-item"><span class="edge-line question"></span>问询${renderHelpDot('问询')}</span>
+    <span class="legend-item"><span class="edge-line handoff"></span>${escapeHtml(crossRelationLabel('handoff', locale))}${renderHelpDot('派发', '', locale)}</span>
+    <span class="legend-item"><span class="edge-line sync"></span>${escapeHtml(crossRelationLabel('sync_back', locale))}${renderHelpDot('回传同步', '', locale)}</span>
+    <span class="legend-item"><span class="edge-line question"></span>${escapeHtml(crossRelationLabel('question', locale))}${renderHelpDot('问询', '', locale)}</span>
   `
 }
 
-// ==================== Lineage Highlighting ====================
+// ==================== Cross-Bot Corridor Hover Summary Popover ====================
+
+function hideCrossPopover(): void {
+  crossPopoverEl.classList.remove('visible')
+  crossPopoverEl.setAttribute('aria-hidden', 'true')
+}
+
+function showCrossPopoverForEdge(edge: UnifiedEdge, anchorRect: DOMRect | { left: number; top: number; right: number; bottom: number }): void {
+  const locale = getLocale()
+  const relKind: CrossBotRelationKind =
+    edge.kind === 'cross_bot_handoff'
+      ? 'handoff'
+      : edge.kind === 'cross_bot_sync'
+        ? 'sync_back'
+        : 'question'
+  const relLabel = crossRelationLabel(relKind, locale)
+  const countBadge = edge.count && edge.count > 1 ? ` ×${edge.count}` : ''
+  const fromName = edge.fromBotName ?? edge.from.replace(/^bot:/, '')
+  const toName = edge.toBotName ?? edge.to.replace(/^bot:/, '')
+  const timeText = edge.latestAt
+    ? formatRelativeTime(edge.latestAt, snapshot?.generatedAt, locale)
+    : ''
+
+  const relatedTaskChips: string[] = []
+  if (snapshot && edge.relatedTaskIds && edge.relatedTaskIds.length > 0) {
+    for (const tid of edge.relatedTaskIds.slice(0, 4)) {
+      const tg = snapshot.taskGraphs[tid]
+      if (!tg) continue
+      const chipText = tg.itemNumber ? `#${tg.itemNumber}` : tg.title.slice(0, 14)
+      relatedTaskChips.push(`<span class="cross-pop-task-chip">${escapeHtml(chipText)}</span>`)
+    }
+  }
+
+  crossPopoverEl.dataset.crossKind = relKind
+  crossPopoverEl.innerHTML = `
+    <div class="cross-pop-head">
+      <span class="cross-pop-badge" data-cross-kind="${escapeHtml(relKind)}">${escapeHtml(relLabel + countBadge)}</span>
+      ${timeText ? `<span class="cross-pop-time">${escapeHtml(timeText)}</span>` : ''}
+    </div>
+    <div class="cross-pop-route">
+      <span>${escapeHtml(fromName)}</span>
+      <span class="cross-pop-arrow" aria-hidden="true">→</span>
+      <span>${escapeHtml(toName)}</span>
+    </div>
+    <div class="cross-pop-subject">${escapeHtml(edge.subject ?? relLabel)}</div>
+    <div class="cross-pop-tasks">
+      ${relatedTaskChips.join('')}
+      <span class="cross-pop-hint">${escapeHtml(t(locale, 'crossPopoverHint'))}</span>
+    </div>
+  `
+  crossPopoverEl.setAttribute('aria-hidden', 'false')
+
+  const popRect = crossPopoverEl.getBoundingClientRect()
+  const popW = popRect.width || 312
+  const popH = popRect.height || 128
+  const vw = window.innerWidth || 1280
+  const vh = window.innerHeight || 800
+  const margin = 12
+
+  let left = anchorRect.right + 14
+  if (left + popW > vw - margin) {
+    left = Math.max(margin, anchorRect.left - popW - 14)
+  }
+  const midY = (anchorRect.top + anchorRect.bottom) / 2
+  const top = Math.max(margin + 52, Math.min(vh - popH - margin, midY - popH / 2))
+
+  crossPopoverEl.style.left = `${Math.round(left)}px`
+  crossPopoverEl.style.top = `${Math.round(top)}px`
+  crossPopoverEl.classList.add('visible')
+}
+
+function setHoveredCrossEdge(
+  edgeId: string | null,
+  anchorRect?: DOMRect | { left: number; top: number; right: number; bottom: number }
+): void {
+  if (hoveredCrossEdgeId === edgeId && (!edgeId || !anchorRect)) return
+  hoveredCrossEdgeId = edgeId
+  if (!edgeId || !currentUnifiedGraph) {
+    hideCrossPopover()
+    updateFocusHighlight()
+    return
+  }
+  const edge = currentUnifiedGraph.edges.find(
+    (e) => e.id === edgeId && e.category === 'cross_bot_corridor'
+  )
+  if (!edge) {
+    hoveredCrossEdgeId = null
+    hideCrossPopover()
+    updateFocusHighlight()
+    return
+  }
+  tooltip.hide(false)
+  qaPopover.hide()
+  updateFocusHighlight()
+  if (anchorRect) {
+    showCrossPopoverForEdge(edge, anchorRect)
+  }
+}
+
+// ==================== Lineage & Cross-Bot Spotlight Highlighting ====================
+
+function collectCrossCollabFocus(
+  edge: UnifiedEdge,
+  g: UnifiedCanvasGraph
+): { nodeIds: Set<string>; edgeIds: Set<string> } {
+  const nodeIds = new Set<string>([edge.from, edge.to])
+  const edgeIds = new Set<string>([edge.id])
+  const relatedTasks = new Set<string>(edge.relatedTaskIds ?? [])
+  if (edge.primaryTaskId) relatedTasks.add(edge.primaryTaskId)
+
+  for (const task of g.tasks) {
+    if (relatedTasks.has(task.taskId)) {
+      nodeIds.add(task.id)
+    }
+  }
+  for (const cn of g.chainNodes) {
+    if (relatedTasks.has(cn.taskId)) {
+      nodeIds.add(cn.id)
+    }
+  }
+  for (const e of g.edges) {
+    if (e.category === 'owns' && e.taskId && relatedTasks.has(e.taskId)) {
+      edgeIds.add(e.id)
+    } else if (e.category === 'chain' && e.taskId && relatedTasks.has(e.taskId)) {
+      edgeIds.add(e.id)
+    }
+  }
+  return { nodeIds, edgeIds }
+}
 
 function collectLineage(
   startId: string,
@@ -767,10 +1306,22 @@ function collectLineage(
 
 function updateFocusHighlight(): void {
   const g = currentUnifiedGraph
-  const rawFocusId = hoveredNodeId ?? selectedNodeId
-  const focusId = resolveTopNodeId(g, rawFocusId)
   const selectedTopId = resolveTopNodeId(g, selectedNodeId)
-  const lin = focusId && g ? collectLineage(focusId, g.edges) : null
+
+  let lin: { nodeIds: Set<string>; edgeIds: Set<string> } | null = null
+  if (hoveredCrossEdgeId && g) {
+    const crossEdge = g.edges.find(
+      (e) => e.id === hoveredCrossEdgeId && e.category === 'cross_bot_corridor'
+    )
+    if (crossEdge) {
+      lin = collectCrossCollabFocus(crossEdge, g)
+    }
+  }
+  if (!lin) {
+    const rawFocusId = hoveredNodeId ?? selectedNodeId
+    const focusId = resolveTopNodeId(g, rawFocusId)
+    lin = focusId && g ? collectLineage(focusId, g.edges) : null
+  }
 
   for (const el of nodesLayer.querySelectorAll<HTMLElement>('.g-node')) {
     const id = el.dataset.nodeId ?? ''
@@ -826,8 +1377,8 @@ function updateFocusHighlight(): void {
       for (const b of g.bots) {
         if (lin.nodeIds.has(b.id)) litBotIds.add(b.botId)
       }
-      for (const t of g.tasks) {
-        if (lin.nodeIds.has(t.id)) litBotIds.add(t.botId)
+      for (const tItem of g.tasks) {
+        if (lin.nodeIds.has(tItem.id)) litBotIds.add(tItem.botId)
       }
       for (const cn of g.chainNodes) {
         if (lin.nodeIds.has(cn.id)) litBotIds.add(cn.botId)
@@ -984,7 +1535,7 @@ function buildUnifiedEdgePath(
     }
   }
 
-  // 3. Expanded task execution chain edges (same geometry as v0.3.3 single-task layout!)
+  // 3. Expanded task execution chain edges
   if (edge.wrapCorridorY !== undefined && edge.wrapTurnX !== undefined) {
     const x1 = from.x + from.width
     const y1 = from.y + from.height / 2
@@ -1073,7 +1624,9 @@ function chevronIconSvg(expanded: boolean, size = 12): string {
 }
 
 function renderBotCard(bot: UnifiedBotNode): string {
-  const pulseCls = bot.status === 'working' ? 'pulse' : ''
+  const locale = getLocale()
+  const pulseCls =
+    bot.status === 'working' ? 'pulse' : bot.status === 'needs_you' ? 'pulse-amber' : ''
   const classes = [
     'g-node',
     'kind-tree-bot',
@@ -1092,12 +1645,12 @@ function renderBotCard(bot: UnifiedBotNode): string {
       : ''
 
   const rightControl = bot.isIdle
-    ? `<span class="tree-idle-badge">空闲</span>`
+    ? `<span class="tree-idle-badge">${escapeHtml(t(locale, 'idleBadge'))}</span>`
     : `<button type="button"
                class="tree-toggle-btn"
                data-toggle-bot-collapse="${escapeHtml(bot.botId)}"
                aria-expanded="${String(!bot.isCollapsed)}"
-               title="${bot.isCollapsed ? '展开任务列' : '收起任务列'}">${chevronIconSvg(!bot.isCollapsed, 13)}</button>`
+               title="${escapeHtml(bot.isCollapsed ? t(locale, 'botExpandTasksTitle') : t(locale, 'botCollapseTasksTitle'))}">${chevronIconSvg(!bot.isCollapsed, 13)}</button>`
 
   return `
     <div class="${classes}"
@@ -1123,9 +1676,11 @@ function renderBotCard(bot: UnifiedBotNode): string {
 }
 
 function renderTaskCard(task: UnifiedTaskNode): string {
-  const pulseCls = task.status === 'working' ? 'pulse' : ''
-  const numText = task.itemNumber ? `#${task.itemNumber}` : '会话'
-  const relTime = formatRelativeTime(task.updatedAt, snapshot?.generatedAt)
+  const locale = getLocale()
+  const pulseCls =
+    task.status === 'working' ? 'pulse' : task.status === 'needs_you' ? 'pulse-amber' : ''
+  const numText = task.itemNumber ? `#${task.itemNumber}` : t(locale, 'sessionBadge')
+  const relTime = formatRelativeTime(task.updatedAt, snapshot?.generatedAt, locale)
   const classes = [
     'g-node',
     'kind-tree-task',
@@ -1139,23 +1694,25 @@ function renderTaskCard(task: UnifiedTaskNode): string {
 
   const badges: string[] = []
   if (task.crossBotKinds.includes('handoff')) {
-    badges.push(`<span class="tree-mini-pill kind-handoff">派发</span>`)
+    badges.push(`<span class="tree-mini-pill kind-handoff">${escapeHtml(crossRelationLabel('handoff', locale))}</span>`)
   }
   if (task.crossBotKinds.includes('sync_back')) {
-    badges.push(`<span class="tree-mini-pill kind-sync">回传同步</span>`)
+    const syncFull = crossRelationLabel('sync_back', locale)
+    const syncShort = locale === 'en' ? 'Sync' : syncFull
+    badges.push(`<span class="tree-mini-pill kind-sync" title="${escapeHtml(syncFull)}">${escapeHtml(syncShort)}</span>`)
   }
   if (task.crossBotKinds.includes('question')) {
-    badges.push(`<span class="tree-mini-pill kind-question">问询</span>`)
+    badges.push(`<span class="tree-mini-pill kind-question">${escapeHtml(crossRelationLabel('question', locale))}</span>`)
   }
   if (task.hasMrLink && badges.length < 2) {
-    badges.push(`<span class="tree-mini-pill kind-mr">MR</span>`)
+    badges.push(`<span class="tree-mini-pill kind-mr">${escapeHtml(t(locale, 'mrMiniBadge'))}</span>`)
   }
 
   const detailBtnHtml = task.isExpanded
-    ? `<button type="button" class="task-detail-btn" data-open-task-detail="${escapeHtml(task.taskId)}" title="查看该任务完整详情">详情</button>`
+    ? `<button type="button" class="task-detail-btn" data-open-task-detail="${escapeHtml(task.taskId)}" title="${escapeHtml(t(locale, 'taskDetailTitle'))}">${escapeHtml(t(locale, 'taskDetailBtn'))}</button>`
     : ''
 
-  const expandBtnText = task.isExpanded ? '已展开' : task.expandHint
+  const expandBtnText = task.isExpanded ? t(locale, 'taskExpandedBtn') : task.expandHint
 
   return `
     <div class="${classes}"
@@ -1168,7 +1725,7 @@ function renderTaskCard(task: UnifiedTaskNode): string {
         <span class="tree-task-head-left">
           <span class="status-dot ${pulseCls}" data-status="${escapeHtml(task.status)}"></span>
           <span class="node-num">${escapeHtml(numText)}</span>
-          <span class="tree-task-status" data-status="${escapeHtml(task.status)}">${escapeHtml(statusLabel(task.status))}</span>
+          <span class="tree-task-status" data-status="${escapeHtml(task.status)}">${escapeHtml(statusLabel(task.status, locale))}</span>
         </span>
         <span class="tree-task-time">${escapeHtml(relTime)}</span>
       </div>
@@ -1176,19 +1733,23 @@ function renderTaskCard(task: UnifiedTaskNode): string {
       <div class="tree-task-foot">
         <span class="tree-task-badges">
           ${badges.slice(0, 2).join('')}
-          ${detailBtnHtml}
         </span>
-        <button type="button"
-                class="task-expand-btn ${task.isExpanded ? 'expanded' : ''}"
-                data-toggle-task-expand="${escapeHtml(task.taskId)}"
-                aria-expanded="${String(task.isExpanded)}"
-                title="${task.isExpanded ? '收起该任务右侧执行链路' : '原地展开该任务右侧执行链路'}">${chevronIconSvg(task.isExpanded, 11)}<span>${escapeHtml(expandBtnText)}</span></button>
+        <span class="tree-task-actions">
+          ${detailBtnHtml}
+          <button type="button"
+                  class="task-expand-btn ${task.isExpanded ? 'expanded' : ''}"
+                  data-toggle-task-expand="${escapeHtml(task.taskId)}"
+                  aria-expanded="${String(task.isExpanded)}"
+                  title="${escapeHtml(task.isExpanded ? t(locale, 'taskCollapseTitle') : t(locale, 'taskExpandTitle'))}">${chevronIconSvg(task.isExpanded, 11)}<span>${escapeHtml(expandBtnText)}</span></button>
+        </span>
       </div>
     </div>
   `
 }
 
 function renderWorkerContainerNode(node: GraphNode): string {
+  const locale = getLocale()
+  const isEn = locale === 'en'
   const items = node.containerItems ?? []
   const stepCount = node.workerStepsCount ?? items.filter((i) => i.kind === 'step').length
   const durText = node.durationMs ? formatDuration(node.durationMs) : ''
@@ -1206,7 +1767,8 @@ function renderWorkerContainerNode(node: GraphNode): string {
 
   const headerTitle = node.workerGroupLabel
     ? `Worker · ${node.workerGroupLabel}`
-    : 'Worker 执行容器'
+    : t(locale, 'workerContainerDefaultTitle')
+  const countPillText = isEn ? `${stepCount} ${pluralEn(stepCount, 'step')}` : `共 ${stepCount} 轮`
 
   const renderInnerItem = (item: WorkerContainerItem): string => {
     if (item.kind === 'step') {
@@ -1224,7 +1786,7 @@ function renderWorkerContainerNode(node: GraphNode): string {
           <span class="wc-step-idx">#${item.index}</span>
           <span class="wc-step-title">${escapeHtml(s.title)}</span>
           <span class="wc-step-right">
-            ${isStepCurrent ? '<span class="wc-step-live">当前</span>' : ''}
+            ${isStepCurrent ? `<span class="wc-step-live">${escapeHtml(t(locale, 'stepLiveTag'))}</span>` : ''}
             <span class="status-dot ${sPulse}" data-status="${escapeHtml(s.status)}"></span>
             ${sDur ? `<span class="wc-step-dur">${escapeHtml(sDur)}</span>` : ''}
           </span>
@@ -1238,9 +1800,9 @@ function renderWorkerContainerNode(node: GraphNode): string {
     const roundCount = q.qaRounds?.length ?? q.eventCount ?? 1
     const isQaSel = q.id === selectedNodeId
 
-    const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
+    const compactLabel = formatQaCompactLabel(qaStatus, roundCount, locale)
     const leadingMarker = isPending
-      ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
+      ? `<span class="status-dot qa-pill-dot pulse-amber" data-status="needs_you" aria-hidden="true"></span>`
       : ''
     const countHtml = compactLabel.countText
       ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
@@ -1248,9 +1810,13 @@ function renderWorkerContainerNode(node: GraphNode): string {
     const checkHtml = !isPending
       ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
       : ''
-    const ariaLabel = isPending
-      ? `待拍板，共 ${roundCount} 轮问答，悬浮看概览，点击看详情`
-      : `已拍板问答，共 ${roundCount} 轮，悬浮看概览，点击看详情`
+    const ariaLabel = isEn
+      ? isPending
+        ? `Needs you, ${roundCount} Q&A ${pluralEn(roundCount, 'round')}, hover for overview, click for details`
+        : `Decided Q&A, ${roundCount} ${pluralEn(roundCount, 'round')}, hover for overview, click for details`
+      : isPending
+        ? `待拍板，共 ${roundCount} 轮问答，悬浮看概览，点击看详情`
+        : `已拍板问答，共 ${roundCount} 轮，悬浮看概览，点击看详情`
 
     return `
       <div class="wc-qa-wrap">
@@ -1314,11 +1880,11 @@ function renderWorkerContainerNode(node: GraphNode): string {
               class="wc-head"
               data-container-head="true"
               data-node-id="${escapeHtml(node.id)}"
-              title="查看该 Worker 容器汇总与工作区跳转">
+              title="${escapeHtml(t(locale, 'workerContainerHeadTitle'))}">
         <span class="wc-head-left">
           <span class="wc-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
           <span class="wc-name">${escapeHtml(headerTitle)}</span>
-          <span class="wc-count-pill">共 ${stepCount} 轮</span>
+          <span class="wc-count-pill">${escapeHtml(countPillText)}</span>
         </span>
         <span class="wc-head-right">
           <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
@@ -1331,6 +1897,9 @@ function renderWorkerContainerNode(node: GraphNode): string {
 }
 
 function renderChainNode(node: GraphNode): string {
+  const locale = getLocale()
+  const isEn = locale === 'en'
+
   if (node.isWorkerContainer && node.containerItems && node.containerItems.length > 0) {
     return renderWorkerContainerNode(node)
   }
@@ -1339,7 +1908,7 @@ function renderChainNode(node: GraphNode): string {
     const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
     const isPending = qaStatus === 'pending'
     const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
-    const compactLabel = formatQaCompactLabel(qaStatus, roundCount)
+    const compactLabel = formatQaCompactLabel(qaStatus, roundCount, locale)
     const classes = [
       'g-node',
       'kind-qa',
@@ -1352,7 +1921,7 @@ function renderChainNode(node: GraphNode): string {
       .join(' ')
 
     const leadingMarker = isPending
-      ? `<span class="status-dot qa-pill-dot" data-status="needs_you" aria-hidden="true"></span>`
+      ? `<span class="status-dot qa-pill-dot pulse-amber" data-status="needs_you" aria-hidden="true"></span>`
       : ''
     const countHtml = compactLabel.countText
       ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
@@ -1360,9 +1929,13 @@ function renderChainNode(node: GraphNode): string {
     const checkHtml = !isPending
       ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
       : ''
-    const ariaLabel = isPending
-      ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
-      : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
+    const ariaLabel = isEn
+      ? isPending
+        ? `Needs you, ${roundCount} Q&A ${pluralEn(roundCount, 'round')}, click for details`
+        : `Decided Q&A, ${roundCount} ${pluralEn(roundCount, 'round')}, click for details`
+      : isPending
+        ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
+        : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
 
     return `
       <button type="button"
@@ -1387,33 +1960,65 @@ function renderChainNode(node: GraphNode): string {
     node.isCurrent &&
     (node.status === 'working' || node.status === 'needs_you' || node.status === 'waiting')
   const currentTag = showCurrentTag
-    ? `<span class="current-tag">${
-        node.status === 'needs_you' ? '待拍板' : node.status === 'waiting' ? '等待中' : '当前'
-      }</span>`
+    ? `<span class="current-tag">${escapeHtml(
+        node.status === 'needs_you'
+          ? statusLabel('needs_you', locale)
+          : node.status === 'waiting'
+            ? statusLabel('waiting', locale)
+            : t(locale, 'currentTagActive')
+      )}</span>`
     : ''
 
-  const kindLabel = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind)
+  const kindLabel = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
   const termKey = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
-  const helpHtml = termKey && node.kind !== 'item' ? renderHelpDot(termKey) : ''
+  const helpHtml = termKey && node.kind !== 'item' ? renderHelpDot(termKey, '', locale) : ''
   const headBadge =
     node.kind === 'item' && node.itemNumber
       ? `<span class="node-num">#${node.itemNumber}</span><span>${escapeHtml(kindLabel)}</span>`
       : `<span>${escapeHtml(kindLabel)}</span>${helpHtml}`
 
+  const validHttpLinks = node.links.filter((l) => isHttpUrl(l.ref))
+  const primaryExtLink = node.milestoneKind === 'link' ? validHttpLinks[0] : undefined
+
   let leftChip = ''
   if (node.wakeChildCount && node.wakeChildCount > 0) {
-    leftChip = `<span class="node-chip children">+${node.wakeChildCount} 子节点</span>`
+    leftChip = `<span class="node-chip children">${
+      isEn
+        ? `+${node.wakeChildCount} ${pluralEn(node.wakeChildCount, 'child', 'children')}`
+        : `+${node.wakeChildCount} 子节点`
+    }</span>`
   } else if (node.kind === 'cross_bot' && node.targetBotName) {
     const targetSuffix = node.targetTaskNumber ? ` #${node.targetTaskNumber}` : ''
     leftChip = `<span class="node-chip">→ ${escapeHtml(node.targetBotName + targetSuffix)}</span>`
   } else if (node.milestoneKind === 'summary' && node.eventCount) {
-    leftChip = `<span class="node-chip">${node.eventCount} 条动态</span>`
+    leftChip = `<span class="node-chip">${
+      isEn ? `${node.eventCount} ${pluralEn(node.eventCount, 'event')}` : `${node.eventCount} 条动态`
+    }</span>`
   } else if (node.milestoneKind === 'link' && node.links.length > 0) {
-    leftChip = `<span class="node-chip">${node.links.length} 项链接</span>`
+    leftChip = `<span class="node-chip">${
+      isEn ? `${node.links.length} ${pluralEn(node.links.length, 'link')}` : `${node.links.length} 项链接`
+    }</span>`
+  }
+
+  // Localize multi-link milestone title cleanly when in English
+  let displayTitle = node.title
+  if (isEn && node.milestoneKind === 'link' && node.links.length > 1) {
+    displayTitle = `${node.links[0].label} +${node.links.length - 1} more`
   }
 
   const durText = node.durationMs ? formatDuration(node.durationMs) : ''
-  const pulseClass = node.isCurrent && node.status === 'working' ? 'pulse' : ''
+  const pulseClass =
+    node.isCurrent && node.status === 'working'
+      ? 'pulse'
+      : node.isCurrent && node.status === 'needs_you'
+        ? 'pulse-amber'
+        : ''
+
+  const rightFooterHtml = primaryExtLink
+    ? `<button type="button" class="node-ext-open-btn" data-external-url="${escapeHtml(primaryExtLink.ref)}" title="${escapeHtml(`${t(locale, 'cardOpenBrowserTitle')}: ${primaryExtLink.label}`)}">${externalLinkIconSvg(10.5)}<span>${escapeHtml(t(locale, 'cardOpenBrowser'))}</span></button>`
+    : durText
+      ? `<span class="node-dur">${escapeHtml(durText)}</span>`
+      : ''
 
   const classes = [
     'g-node',
@@ -1436,53 +2041,134 @@ function renderChainNode(node: GraphNode): string {
         <span class="node-kind-row">${nodeIconSvg(node)}${headBadge}</span>
         <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
       </div>
-      <div class="node-title">${escapeHtml(node.title)}</div>
+      <div class="node-title">${escapeHtml(displayTitle)}</div>
       <div class="node-foot">
         ${leftChip}
-        ${durText ? `<span class="node-dur">${escapeHtml(durText)}</span>` : ''}
+        ${rightFooterHtml}
       </div>
     </div>
   `
 }
 
+// ==================== FLIP Smooth Expand/Collapse Animation ====================
+
+function captureLayoutPositions(): {
+  nodes: Map<string, { x: number; y: number }>
+  edges: Set<string>
+} {
+  const nodes = new Map<string, { x: number; y: number }>()
+  for (const el of nodesLayer.querySelectorAll<HTMLElement>('.g-node[data-node-id]')) {
+    const id = el.dataset.nodeId
+    if (!id) continue
+    const x = Number.parseFloat(el.style.left)
+    const y = Number.parseFloat(el.style.top)
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      nodes.set(id, { x, y })
+    }
+  }
+  const edges = new Set<string>()
+  for (const grp of edgesLayer.querySelectorAll<SVGGElement>('.edge-group[data-edge-id]')) {
+    if (grp.dataset.edgeId) edges.add(grp.dataset.edgeId)
+  }
+  return { nodes, edges }
+}
+
+function playFlipTransitions(prev: {
+  nodes: Map<string, { x: number; y: number }>
+  edges: Set<string>
+}): void {
+  if (prefersReducedMotion() || isSnapshotMode) return
+
+  const animatedEls: HTMLElement[] = []
+  let enterIdx = 0
+
+  for (const el of nodesLayer.querySelectorAll<HTMLElement>('.g-node[data-node-id]')) {
+    const id = el.dataset.nodeId
+    if (!id) continue
+    const nx = Number.parseFloat(el.style.left)
+    const ny = Number.parseFloat(el.style.top)
+    const oldPos = prev.nodes.get(id)
+
+    if (oldPos && Number.isFinite(nx) && Number.isFinite(ny)) {
+      const dx = oldPos.x - nx
+      const dy = oldPos.y - ny
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        el.style.transition = 'none'
+        el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`
+        animatedEls.push(el)
+      }
+    } else if (!oldPos && el.dataset.treeKind !== 'bot') {
+      el.style.transition = 'none'
+      el.style.opacity = '0'
+      el.style.transform = 'translate3d(-10px, 0, 0) scale(0.98)'
+      el.dataset.flipEnterDelay = String(Math.min(120, enterIdx * 20))
+      enterIdx += 1
+      animatedEls.push(el)
+    }
+  }
+
+  for (const grp of edgesLayer.querySelectorAll<SVGGElement>('.edge-group[data-edge-id]')) {
+    const eid = grp.dataset.edgeId
+    if (eid && !prev.edges.has(eid)) {
+      grp.classList.add('is-entering')
+    }
+  }
+
+  if (animatedEls.length === 0) return
+  void nodesLayer.offsetWidth
+
+  for (const el of animatedEls) {
+    const delay = el.dataset.flipEnterDelay ?? '0'
+    delete el.dataset.flipEnterDelay
+    el.style.transition = `transform 240ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms, opacity 200ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms`
+    el.style.transform = ''
+    el.style.opacity = ''
+    const cleanup = () => {
+      el.style.transition = ''
+    }
+    el.addEventListener('transitionend', cleanup, { once: true })
+    setTimeout(cleanup, 360)
+  }
+}
+
 // ==================== Unified Full-Canvas Rendering ====================
 
 function showCanvasEmpty(): void {
+  const locale = getLocale()
   canvasEmptyEl.hidden = false
   const q = searchQuery.trim()
   const activeFilterCnt = countActiveFilters(filterState)
   const hasFiltersOrSearch = activeFilterCnt > 0 || q.length > 0
 
   if (q && activeFilterCnt > 0) {
-    canvasEmptyTitleEl.textContent = `未找到同时匹配「${q}」与当前筛选的任务`
-    canvasEmptyDescEl.textContent =
-      '可一键清除筛选条件与搜索关键字，或放宽时间范围查看完整任务图谱。'
+    canvasEmptyTitleEl.textContent = formatEmptyQueryTitle(locale, q, true)
+    canvasEmptyDescEl.textContent = t(locale, 'emptySearchAndFilterDesc')
     btnEmptyAction.hidden = false
-    btnEmptyAction.textContent = '清除筛选条件'
+    btnEmptyAction.textContent = t(locale, 'emptyClearFilters')
   } else if (q) {
-    canvasEmptyTitleEl.textContent = `未找到匹配「${q}」的任务或 Bot`
-    canvasEmptyDescEl.textContent =
-      '支持搜索 Bot 名称、#任务号、标题、Worker、问答内容及 MR/PR 链接，可清除搜索或切换更大时间范围。'
+    canvasEmptyTitleEl.textContent = formatEmptyQueryTitle(locale, q, false)
+    canvasEmptyDescEl.textContent = t(locale, 'emptySearchOnlyDesc')
     btnEmptyAction.hidden = false
-    btnEmptyAction.textContent = '清除筛选条件'
+    btnEmptyAction.textContent = t(locale, 'emptyClearFilters')
   } else if (activeFilterCnt > 0) {
-    canvasEmptyTitleEl.textContent = '当前筛选条件下暂无匹配任务'
-    canvasEmptyDescEl.textContent =
-      '可调整状态、Bot、特征快筛或「隐藏空闲 Bot」开关，或一键清除筛选条件恢复视图。'
+    canvasEmptyTitleEl.textContent = t(locale, 'emptyFilterOnlyTitle')
+    canvasEmptyDescEl.textContent = t(locale, 'emptyFilterOnlyDesc')
     btnEmptyAction.hidden = false
-    btnEmptyAction.textContent = '清除筛选条件'
+    btnEmptyAction.textContent = t(locale, 'emptyClearFilters')
   } else {
-    canvasEmptyTitleEl.textContent = '本机暂无可展示的 Bot 数据'
-    canvasEmptyDescEl.textContent = '可切换至「近7天」或「全部」，或点击右上角刷新重试。'
+    canvasEmptyTitleEl.textContent = t(locale, 'emptyNoBotsTitle')
+    canvasEmptyDescEl.textContent = t(locale, 'emptyNoBotsDesc')
     btnEmptyAction.hidden = activeRange === 'all' && !hasFiltersOrSearch
-    btnEmptyAction.textContent = '切换至全部'
+    btnEmptyAction.textContent = t(locale, 'emptySwitchAll')
   }
 }
 
-function renderUnifiedCanvas(): void {
+function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
+  const locale = getLocale()
   renderLegendBar()
   if (!snapshot) return
 
+  const prevFlip = options?.animateFlip ? captureLayoutPositions() : null
   const q = searchQuery.trim()
   const g = layoutUnifiedCanvas(snapshot, {
     expandedTaskIds: getEffectiveExpandedSet(),
@@ -1492,7 +2178,8 @@ function renderUnifiedCanvas(): void {
     workerGrouping: 'grouped',
     qaDisplay: 'compact',
     wrapMode: 'none',
-    showCrossBotLines: displayPrefs.showCrossBotLines
+    showCrossBotLines: displayPrefs.showCrossBotLines,
+    locale
   })
   currentUnifiedGraph = g
   syncDisplaySettingsUi()
@@ -1500,21 +2187,23 @@ function renderUnifiedCanvas(): void {
 
   // Update Topbar Live Stats Pill
   const hasFacetOrSearch = q.length > 0 || countActiveFilters(filterState) > 0
-  if (hasFacetOrSearch) {
-    const botHitCnt = g.visibleTaskCount > 0 ? g.taskedBotCount : g.bots.length
-    topbarStatsTextEl.textContent = `命中 ${g.visibleTaskCount} 任务 · ${botHitCnt} Bot`
-  } else {
-    const activeCount = g.activeBotCount
-    const botLabel = activeCount > 0 ? `${activeCount} 活跃 Bot` : `${g.bots.length} Bot`
-    topbarStatsTextEl.textContent = `${botLabel} · ${g.visibleTaskCount} 任务`
-  }
+  topbarStatsTextEl.textContent = formatTopbarStats(locale, {
+    hasFacetOrSearch,
+    visibleTaskCount: g.visibleTaskCount,
+    taskedBotCount: g.taskedBotCount,
+    totalBotCount: g.bots.length,
+    activeBotCount: g.activeBotCount
+  })
 
   if (g.bots.length === 0) {
     lanesLayer.innerHTML = ''
     edgesLayer.innerHTML = ''
     nodesLayer.innerHTML = ''
     edgeLabelsLayer.innerHTML = ''
+    hoveredCrossEdgeId = null
+    hideCrossPopover()
     showCanvasEmpty()
+    updateMinimap()
     return
   }
 
@@ -1543,14 +2232,11 @@ function renderUnifiedCanvas(): void {
     `
   )
   if (g.idleDividerY !== undefined && g.idleDividerX !== undefined && g.idleBotCount > 0) {
-    const idleLabel =
-      countActiveFilters(filterState) > 0
-        ? `当前筛选下空闲 Bot (${g.idleBotCount})`
-        : `当前范围内空闲 Bot (${g.idleBotCount})`
+    const idleLabel = formatIdleDividerLabel(locale, g.idleBotCount, countActiveFilters(filterState) > 0)
     bandParts.push(`
       <div class="idle-section-divider"
            style="left: ${g.idleDividerX}px; top: ${g.idleDividerY}px;">
-        <span>${idleLabel}</span>
+        <span>${escapeHtml(idleLabel)}</span>
       </div>
     `)
   }
@@ -1563,9 +2249,9 @@ function renderUnifiedCanvas(): void {
     boxMap.set(b.id, b)
     nodeKindMap.set(b.id, { kind: 'bot' })
   }
-  for (const t of g.tasks) {
-    boxMap.set(t.id, t)
-    nodeKindMap.set(t.id, { kind: 'item' })
+  for (const tItem of g.tasks) {
+    boxMap.set(tItem.id, tItem)
+    nodeKindMap.set(tItem.id, { kind: 'item' })
   }
   for (const cn of g.chainNodes) {
     boxMap.set(cn.id, cn)
@@ -1592,16 +2278,19 @@ function renderUnifiedCanvas(): void {
       if (!from || !to) return ''
       const { d, labelX, labelY } = buildUnifiedEdgePath(edge, from, to)
       const isActiveFlow = Boolean(edge.isActiveFlow)
+      const isCrossCorridor = edge.category === 'cross_bot_corridor'
       const fromKind = nodeKindMap.get(edge.from)
 
-      if (edge.category === 'cross_bot_corridor' && edge.label) {
+      if (isCrossCorridor && edge.label) {
         edgeLabelParts.push(
           renderHtmlEdgePill({
             edgeId: edge.id,
             label: edge.label,
             kind: edge.kind,
             labelX,
-            labelY
+            labelY,
+            isCrossCorridor: true,
+            locale
           })
         )
       } else if (edge.category === 'chain' && shouldShowEdgeLabel(edge, fromKind)) {
@@ -1611,7 +2300,8 @@ function renderUnifiedCanvas(): void {
             label: edge.label!,
             kind: edge.kind,
             labelX,
-            labelY
+            labelY,
+            locale
           })
         )
       }
@@ -1621,22 +2311,27 @@ function renderUnifiedCanvas(): void {
       const signalColor = edgeColorVar(edge.kind)
       const signalDotSvg = isActiveFlow
         ? `
-          <circle class="edge-signal-dot" r="3.1" fill="${signalColor}" filter="url(#glow-dot)">
-            <animateMotion dur="2.1s" repeatCount="indefinite" path="${d}" />
+          <circle class="edge-signal-dot" r="2.9" fill="${signalColor}" filter="url(#glow-dot)">
+            <animateMotion dur="2.2s" repeatCount="indefinite" path="${d}" />
           </circle>
         `
+        : ''
+      const hitPathSvg = isCrossCorridor
+        ? `<path class="edge-hit-path" d="${d}"></path>`
         : ''
 
       const groupClasses = [
         'edge-group',
         isActiveFlow ? 'is-active-flow' : '',
-        edge.isExpandedBranch ? 'is-expanded-branch' : ''
+        edge.isExpandedBranch ? 'is-expanded-branch' : '',
+        isCrossCorridor ? 'is-cross-corridor' : ''
       ]
         .filter(Boolean)
         .join(' ')
 
       return `
-        <g class="${groupClasses}" data-edge-id="${escapeHtml(edge.id)}">
+        <g class="${groupClasses}" data-edge-id="${escapeHtml(edge.id)}"${isCrossCorridor ? ' data-cross-corridor="true"' : ''}>
+          ${hitPathSvg}
           <path class="edge-path kind-${edge.kind}" d="${d}"${markerAttr}></path>
           <path class="edge-flow-dash kind-${edge.kind}" d="${d}"></path>
           ${signalDotSvg}
@@ -1656,7 +2351,18 @@ function renderUnifiedCanvas(): void {
   ]
   nodesLayer.innerHTML = nodeHtmlParts.join('')
 
+  if (prevFlip) {
+    playFlipTransitions(prevFlip)
+  }
+
+  if (hoveredCrossEdgeId && !g.edges.some((e) => e.id === hoveredCrossEdgeId)) {
+    hoveredCrossEdgeId = null
+    hideCrossPopover()
+  }
+
   updateFocusHighlight()
+  updateMinimap()
+
   if (selectedNodeId) {
     if (selectedNodeId.startsWith('bot:')) {
       renderBotInspector(selectedNodeId.slice(4))
@@ -1682,7 +2388,8 @@ function expandTaskInPlace(
   userCollapsedAll = false
   lastInteractedTaskId = taskId
   qaPopover.hide()
-  renderUnifiedCanvas()
+  hideCrossPopover()
+  renderUnifiedCanvas({ animateFlip: true })
 
   if (options?.openDrawer) {
     openInspector(taskId)
@@ -1696,6 +2403,7 @@ function expandTaskInPlace(
 function toggleTaskExpand(taskId: string): void {
   if (!snapshot || !snapshot.taskGraphs[taskId]) return
   qaPopover.hide()
+  hideCrossPopover()
   const effectiveExpanded = getEffectiveExpandedSet()
   if (effectiveExpanded.has(taskId)) {
     expandedTaskIds.delete(taskId)
@@ -1705,14 +2413,13 @@ function toggleTaskExpand(taskId: string): void {
     if (expandedTaskIds.size === 0 && !autoExpandedTaskId) {
       userCollapsedAll = true
     }
-    // If selected node belonged exclusively to this collapsed task's Col 3+ chain, close inspector
     if (selectedNodeId && selectedNodeId !== taskId) {
       const stillExists = findInspectableNode(currentUnifiedGraph, selectedNodeId)
       if (stillExists?.taskId === taskId) {
         closeInspector()
       }
     }
-    renderUnifiedCanvas()
+    renderUnifiedCanvas({ animateFlip: true })
   } else {
     expandTaskInPlace(taskId, { panIntoView: true, openDrawer: false })
   }
@@ -1721,17 +2428,19 @@ function toggleTaskExpand(taskId: string): void {
 function toggleBotCollapse(botId: string): void {
   if (!snapshot) return
   qaPopover.hide()
+  hideCrossPopover()
   if (collapsedBotIds.has(botId)) {
     collapsedBotIds.delete(botId)
   } else {
     collapsedBotIds.add(botId)
   }
-  renderUnifiedCanvas()
+  renderUnifiedCanvas({ animateFlip: true })
 }
 
 function keepOnlySingleExpanded(): void {
   if (!snapshot) return
   qaPopover.hide()
+  hideCrossPopover()
   const preferred =
     (lastInteractedTaskId &&
     expandedTaskIds.has(lastInteractedTaskId) &&
@@ -1744,19 +2453,20 @@ function keepOnlySingleExpanded(): void {
   expandedTaskIds = new Set(preferred ? [preferred] : [])
   autoExpandedTaskId = null
   userCollapsedAll = expandedTaskIds.size === 0
-  renderUnifiedCanvas()
+  renderUnifiedCanvas({ animateFlip: true })
   requestAnimationFrame(() => fitView('focus', { animate: true }))
 }
 
 function collapseAllChains(): void {
   qaPopover.hide()
+  hideCrossPopover()
   expandedTaskIds.clear()
   autoExpandedTaskId = null
   userCollapsedAll = true
   if (selectedNodeId && !selectedNodeId.startsWith('bot:') && !snapshot?.taskGraphs[selectedNodeId]) {
     closeInspector()
   }
-  renderUnifiedCanvas()
+  renderUnifiedCanvas({ animateFlip: true })
   requestAnimationFrame(() => fitView('focus', { animate: true }))
 }
 
@@ -1764,6 +2474,7 @@ function handleSearchChange(rawVal: string): void {
   searchQuery = rawVal
   btnClearSearch.hidden = searchQuery.length === 0
   qaPopover.hide()
+  hideCrossPopover()
 
   if (!snapshot) {
     autoExpandedTaskId = null
@@ -1777,6 +2488,79 @@ function handleSearchChange(rawVal: string): void {
   requestAnimationFrame(() => fitView('focus', { animate: true }))
 }
 
+// ==================== One-Click Export PNG / Markdown ====================
+
+async function handleExportPng(): Promise<void> {
+  const locale = getLocale()
+  setDisplayPopoverOpen(false)
+  if (!currentUnifiedGraph || currentUnifiedGraph.bots.length === 0) {
+    showToast(t(locale, 'toastExportNoGraph'), 'warning')
+    return
+  }
+  if (typeof orca === 'undefined' || !orca.files?.saveAs) {
+    showToast(t(locale, 'toastExportUnavailable'), 'warning')
+    return
+  }
+
+  try {
+    // Synchronous 2× offscreen Canvas render so Orca's click user-gesture remains active!
+    const pngBuffer = renderGraphToPngArrayBuffer({
+      graph: currentUnifiedGraph,
+      locale,
+      statsText: topbarStatsTextEl.textContent ?? '',
+      generatedAt: snapshot?.generatedAt
+    })
+    const res = await orca.files.saveAs({
+      suggestedName: buildExportFilename('png'),
+      mimeType: 'image/png',
+      data: pngBuffer
+    })
+    if (res.status === 'saved') {
+      showToast(t(locale, 'toastExportPngSaved'), 'success')
+    } else {
+      showToast(t(locale, 'toastExportCancelled'), 'neutral')
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    showToast(`${t(locale, 'toastExportFailed')}: ${msg}`, 'error')
+  }
+}
+
+async function handleExportMarkdown(): Promise<void> {
+  const locale = getLocale()
+  setDisplayPopoverOpen(false)
+  if (!snapshot || !currentUnifiedGraph || currentUnifiedGraph.bots.length === 0) {
+    showToast(t(locale, 'toastExportNoGraph'), 'warning')
+    return
+  }
+  if (typeof orca === 'undefined' || !orca.files?.saveAs) {
+    showToast(t(locale, 'toastExportUnavailable'), 'warning')
+    return
+  }
+
+  try {
+    const md = buildReviewMarkdown(snapshot, currentUnifiedGraph, {
+      locale,
+      range: activeRange,
+      filterState,
+      searchQuery
+    })
+    const res = await orca.files.saveAs({
+      suggestedName: buildExportFilename('md'),
+      mimeType: 'text/markdown; charset=utf-8',
+      data: md
+    })
+    if (res.status === 'saved') {
+      showToast(t(locale, 'toastExportMdSaved'), 'success')
+    } else {
+      showToast(t(locale, 'toastExportCancelled'), 'neutral')
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    showToast(`${t(locale, 'toastExportFailed')}: ${msg}`, 'error')
+  }
+}
+
 // ==================== Right On-Demand Overlay Inspector Drawer ====================
 
 function openInspector(nodeId: string, options?: { instant?: boolean }): void {
@@ -1786,6 +2570,7 @@ function openInspector(nodeId: string, options?: { instant?: boolean }): void {
   }
   inspectorEl.classList.remove('collapsed')
   inspectorEl.setAttribute('aria-hidden', 'false')
+  workspaceBodyEl.classList.add('inspector-open')
   if (nodeId.startsWith('bot:')) {
     renderBotInspector(nodeId.slice(4))
   } else {
@@ -1796,6 +2581,7 @@ function openInspector(nodeId: string, options?: { instant?: boolean }): void {
     inspectorEl.style.transition = ''
   }
   updateFocusHighlight()
+  updateMinimap()
 }
 
 function closeInspector(): void {
@@ -1803,30 +2589,34 @@ function closeInspector(): void {
   selectedNodeId = null
   inspectorEl.classList.add('collapsed')
   inspectorEl.setAttribute('aria-hidden', 'true')
+  workspaceBodyEl.classList.remove('inspector-open')
   updateFocusHighlight()
+  updateMinimap()
 }
 
 function renderBotInspector(botId: string): void {
   if (!snapshot) return
+  const locale = getLocale()
+  const isEn = locale === 'en'
   const bot = snapshot.bots.find((b) => b.id === botId)
   if (!bot) {
     closeInspector()
     return
   }
 
-  inspKindWrapEl.innerHTML = `<span class="insp-kind">Bot 节点</span>${renderHelpDot('Bot')}`
-  inspStatusEl.textContent = statusLabel(bot.status)
+  inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(t(locale, 'inspectorBotKind'))}</span>${renderHelpDot('Bot', '', locale)}`
+  inspStatusEl.textContent = statusLabel(bot.status, locale)
   inspStatusEl.dataset.status = bot.status
 
   const actionButtons: string[] = []
   if (bot.workspaceId) {
     actionButtons.push(
-      `<button class="action-btn primary" type="button" data-nav="workspace" data-workspace-id="${escapeHtml(bot.workspaceId)}">跳转到 Bot 工作区</button>`
+      `<button class="action-btn primary" type="button" data-nav="workspace" data-workspace-id="${escapeHtml(bot.workspaceId)}">${escapeHtml(t(locale, 'inspectorOpenBotWorkspace'))}</button>`
     )
   }
   if (bot.items.length === 0 && activeRange !== 'all' && !isSnapshotMode) {
     actionButtons.push(
-      `<button class="action-btn" type="button" data-show-bot-history="${escapeHtml(bot.name)}">查看全部历史任务</button>`
+      `<button class="action-btn" type="button" data-show-bot-history="${escapeHtml(bot.name)}">${escapeHtml(t(locale, 'inspectorViewAllHistory'))}</button>`
     )
   }
 
@@ -1834,22 +2624,29 @@ function renderBotInspector(botId: string): void {
     (c) => c.fromBotId === bot.id || c.toBotId === bot.id
   )
 
+  const tasksHeading = isEn
+    ? `Tasks in Range (${bot.items.length})`
+    : `当前范围内任务 (${bot.items.length})`
+
   const tasksHtml =
     bot.items.length > 0
       ? `
         <div class="insp-section">
-          <h4>当前范围内任务 (${bot.items.length})</h4>
+          <h4>${escapeHtml(tasksHeading)}</h4>
           <div class="rel-list">
             ${bot.items
-              .map((t) => {
-                const isExp = getEffectiveExpandedSet().has(t.taskId)
+              .map((tItem) => {
+                const isExp = getEffectiveExpandedSet().has(tItem.taskId)
+                const edgeTag = isExp
+                  ? `${t(locale, 'taskExpandedBtn')} →`
+                  : `${statusLabel(tItem.status, locale)} →`
                 return `
-                  <button class="rel-chip" type="button" data-drill-task="${escapeHtml(t.taskId)}">
+                  <button class="rel-chip" type="button" data-drill-task="${escapeHtml(tItem.taskId)}">
                     <span class="rel-main">
-                      <span class="status-dot" data-status="${escapeHtml(t.status)}"></span>
-                      <span class="rel-title">${escapeHtml(t.number ? `#${t.number} ${t.title}` : t.title)}</span>
+                      <span class="status-dot" data-status="${escapeHtml(tItem.status)}"></span>
+                      <span class="rel-title">${escapeHtml(tItem.number ? `#${tItem.number} ${tItem.title}` : tItem.title)}</span>
                     </span>
-                    <span class="rel-edge-tag">${escapeHtml(isExp ? '已展开 →' : `${statusLabel(t.status)} →`)}</span>
+                    <span class="rel-edge-tag">${escapeHtml(edgeTag)}</span>
                   </button>
                 `
               })
@@ -1859,18 +2656,29 @@ function renderBotInspector(botId: string): void {
       `
       : ''
 
+  const collabsHeading = isEn
+    ? `Cross-Bot Collaborations (${botCollabs.length})`
+    : `跨 Bot 协作记录 (${botCollabs.length})`
+
   const collabsHtml =
     botCollabs.length > 0
       ? `
         <div class="insp-section">
-          <h4>跨 Bot 协作记录 (${botCollabs.length})</h4>
+          <h4>${escapeHtml(collabsHeading)}</h4>
           <div class="rel-list">
             ${botCollabs
               .map((c) => {
                 const isOut = c.fromBotId === bot.id
                 const peerName = isOut ? c.toBotName : c.fromBotName
                 const relTerm = crossRelationToGlossaryTerm(c.kind)
-                const dirText = isOut ? `${relTerm}给 ${peerName}` : `来自 ${peerName} ${relTerm}`
+                const relLabel = crossRelationLabel(c.kind, locale)
+                const dirText = isEn
+                  ? isOut
+                    ? `${relLabel} → ${peerName}`
+                    : `${relLabel} ← ${peerName}`
+                  : isOut
+                    ? `${relLabel}给 ${peerName}`
+                    : `来自 ${peerName} ${relLabel}`
                 const targetTask =
                   c.primaryTaskId && snapshot?.taskGraphs[c.primaryTaskId] ? c.primaryTaskId : ''
                 return targetTask
@@ -1879,7 +2687,7 @@ function renderBotInspector(botId: string): void {
                       <span class="rel-main">
                         <span class="rel-title">${escapeHtml(c.latestSubject)}</span>
                       </span>
-                      <span class="rel-edge-tag">${escapeHtml(dirText)}${renderHelpDot(relTerm)}</span>
+                      <span class="rel-edge-tag">${escapeHtml(dirText)}${renderHelpDot(relTerm, '', locale)}</span>
                     </button>
                   `
                   : `
@@ -1887,7 +2695,7 @@ function renderBotInspector(botId: string): void {
                       <span class="rel-main">
                         <span class="rel-title">${escapeHtml(c.latestSubject)}</span>
                       </span>
-                      <span class="rel-edge-tag">${escapeHtml(dirText)}${renderHelpDot(relTerm)}</span>
+                      <span class="rel-edge-tag">${escapeHtml(dirText)}${renderHelpDot(relTerm, '', locale)}</span>
                     </div>
                   `
               })
@@ -1903,19 +2711,19 @@ function renderBotInspector(botId: string): void {
     <div id="insp-feedback" class="insp-feedback" hidden></div>
     <div class="meta-grid">
       <div class="meta-cell">
-        <span class="meta-label">Agent 引擎</span>
+        <span class="meta-label">${escapeHtml(t(locale, 'inspectorMetaAgent'))}</span>
         <span class="meta-val">${escapeHtml(bot.agent)}</span>
       </div>
       <div class="meta-cell">
-        <span class="meta-label">运行 / 待拍板</span>
+        <span class="meta-label">${escapeHtml(t(locale, 'inspectorMetaRunNeedsYou'))}</span>
         <span class="meta-val">${bot.workingCount} / ${bot.needsYouCount}</span>
       </div>
       <div class="meta-cell">
-        <span class="meta-label">等待中</span>
+        <span class="meta-label">${escapeHtml(t(locale, 'inspectorMetaWaiting'))}</span>
         <span class="meta-val">${bot.waitingCount}</span>
       </div>
       <div class="meta-cell">
-        <span class="meta-label">近 24h 完成</span>
+        <span class="meta-label">${escapeHtml(t(locale, 'inspectorMetaDone24h'))}</span>
         <span class="meta-val">${bot.done24hCount}</span>
       </div>
     </div>
@@ -1926,6 +2734,8 @@ function renderBotInspector(botId: string): void {
 
 function renderNodeInspector(nodeId: string): void {
   if (!snapshot) return
+  const locale = getLocale()
+  const isEn = locale === 'en'
   const resolved = findInspectableNode(currentUnifiedGraph, nodeId)
   if (!resolved) {
     closeInspector()
@@ -1934,7 +2744,6 @@ function renderNodeInspector(nodeId: string): void {
   const { node, taskId, container: parentContainer, stepIndex } = resolved
   const baseTg: TaskGraph | undefined = snapshot.taskGraphs[taskId]
 
-  // Build relation lookups from the task's projected chain (or canonical baseTg for inner container items)
   let incoming: { edge: GraphEdge; peer: GraphNode }[] = []
   let outgoing: { edge: GraphEdge; peer: GraphNode }[] = []
   if (baseTg) {
@@ -1971,53 +2780,73 @@ function renderNodeInspector(nodeId: string): void {
   }
 
   const kindLabel = node.isWorkerContainer
-    ? 'Worker 容器'
+    ? t(locale, 'inspectorWorkerContainerKind')
     : stepIndex !== undefined
-      ? `Worker · 第 ${stepIndex} 轮`
-      : nodeKindLabel(node.kind, node.milestoneKind, node.crossKind)
+      ? isEn
+        ? `Worker · Step ${stepIndex}`
+        : `Worker · 第 ${stepIndex} 轮`
+      : nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
   const kindTerm = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
-  inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(kindLabel)}</span>${renderHelpDot(kindTerm)}`
+  inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(kindLabel)}</span>${renderHelpDot(kindTerm, '', locale)}`
 
   if (node.kind === 'qa') {
     const isPendingQa =
       (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
-    inspStatusEl.textContent = isPendingQa ? '待拍板' : '已拍板'
+    inspStatusEl.textContent = isPendingQa
+      ? t(locale, 'qaCompactPending')
+      : t(locale, 'inspectorQaDecided')
     inspStatusEl.dataset.status = isPendingQa ? 'needs_you' : 'done'
   } else {
-    inspStatusEl.textContent = statusLabel(node.status)
+    inspStatusEl.textContent = statusLabel(node.status, locale)
     inspStatusEl.dataset.status = node.status
   }
 
   const httpLinks = node.links.filter((l) => isHttpUrl(l.ref))
+  const isLinkMilestone = node.milestoneKind === 'link'
 
   const actionButtons: string[] = []
   if (parentContainer) {
+    const backLbl = isEn ? `← Back to ${parentContainer.title}` : `← 返回 ${parentContainer.title}`
     actionButtons.push(
-      `<button class="action-btn" type="button" data-jump-node="${escapeHtml(parentContainer.id)}">← 返回 ${escapeHtml(parentContainer.title)}</button>`
+      `<button class="action-btn" type="button" data-jump-node="${escapeHtml(parentContainer.id)}">${escapeHtml(backLbl)}</button>`
+    )
+  }
+  if (isLinkMilestone && httpLinks.length > 0) {
+    const firstLnk = httpLinks[0]
+    const btnText = isEn
+      ? `Open ${firstLnk.label} in Browser`
+      : `在浏览器打开 ${firstLnk.label}`
+    actionButtons.push(
+      `<button class="action-btn primary" type="button" data-external-url="${escapeHtml(firstLnk.ref)}">${externalLinkIconSvg(12.5)}<span>${escapeHtml(btnText)}</span></button>`
     )
   }
   if (node.targetTaskId && snapshot.taskGraphs[node.targetTaskId]) {
     const peerLabel = node.targetTaskNumber
-      ? `展开对方任务 (#${node.targetTaskNumber})`
-      : '展开对方任务'
+      ? `${t(locale, 'inspectorExpandPeerTask')} (#${node.targetTaskNumber})`
+      : t(locale, 'inspectorExpandPeerTask')
     actionButtons.push(
       `<button class="action-btn primary" type="button" data-drill-task="${escapeHtml(node.targetTaskId)}">${escapeHtml(peerLabel)}</button>`
     )
   }
   if (node.workspaceId) {
-    const cls = actionButtons.length === 0 || (!parentContainer && !node.targetTaskId) ? 'primary' : ''
+    const cls =
+      !isLinkMilestone && (actionButtons.length === 0 || (!parentContainer && !node.targetTaskId))
+        ? 'primary'
+        : ''
     actionButtons.push(
-      `<button class="action-btn ${cls}" type="button" data-nav="workspace" data-workspace-id="${escapeHtml(node.workspaceId)}">跳转到工作区</button>`
+      `<button class="action-btn ${cls}" type="button" data-nav="workspace" data-workspace-id="${escapeHtml(node.workspaceId)}">${escapeHtml(t(locale, 'inspectorOpenWorkspace'))}</button>`
     )
   }
   if (node.terminalId) {
     actionButtons.push(
-      `<button class="action-btn" type="button" data-nav="terminal" data-terminal-id="${escapeHtml(node.terminalId)}" data-workspace-id="${escapeHtml(node.workspaceId ?? '')}">聚焦终端</button>`
+      `<button class="action-btn" type="button" data-nav="terminal" data-terminal-id="${escapeHtml(node.terminalId)}" data-workspace-id="${escapeHtml(node.workspaceId ?? '')}">${escapeHtml(t(locale, 'inspectorFocusTerminal'))}</button>`
     )
   }
-  for (const lnk of httpLinks.slice(0, 3)) {
+  const extraQuickLinks = isLinkMilestone ? httpLinks.slice(1, 3) : httpLinks.slice(0, 2)
+  for (const lnk of extraQuickLinks) {
+    const btnText = isEn ? `Open ${lnk.label}` : `打开 ${lnk.label}`
     actionButtons.push(
-      `<button class="action-btn" type="button" data-external-url="${escapeHtml(lnk.ref)}">打开 ${escapeHtml(lnk.label)}</button>`
+      `<button class="action-btn" type="button" data-external-url="${escapeHtml(lnk.ref)}">${externalLinkIconSvg(12)}<span>${escapeHtml(btnText)}</span></button>`
     )
   }
 
@@ -2031,77 +2860,141 @@ function renderNodeInspector(nodeId: string): void {
     ? (node.containerItems?.filter((i) => i.kind === 'qa').length ?? 0)
     : 0
 
+  const roundsCountVal = Math.max(1, qaRounds.length)
+  const workerStepsVal = node.workerStepsCount ?? 0
+
   const metaItems: { label: string; val: string; term?: string }[] = isQaNode
     ? [
-        { label: '拍板状态', val: isPendingQa ? '待拍板' : '已拍板' },
-        { label: '问答轮次', val: `${Math.max(1, qaRounds.length)} 轮问答` },
         {
-          label: isPendingQa ? '提问时间' : '最近回复',
+          label: t(locale, 'inspectorMetaQaStatus'),
+          val: isPendingQa ? t(locale, 'qaCompactPending') : t(locale, 'inspectorQaDecided')
+        },
+        {
+          label: t(locale, 'inspectorMetaQaRounds'),
+          val: isEn
+            ? `${roundsCountVal} ${pluralEn(roundsCountVal, 'round')}`
+            : `${roundsCountVal} 轮问答`
+        },
+        {
+          label: isPendingQa
+            ? t(locale, 'inspectorMetaAskedAt')
+            : t(locale, 'inspectorMetaLastReply'),
           val: formatClockTime(node.updatedAt ?? node.startedAt)
         }
       ]
     : isContainerNode
       ? [
-          { label: '当前状态', val: statusLabel(node.status) },
+          { label: t(locale, 'inspectorMetaStatus'), val: statusLabel(node.status, locale) },
           {
-            label: '迭代轮次',
-            val:
-              containerQaCount > 0
-                ? `共 ${node.workerStepsCount ?? 0} 轮 · ${containerQaCount} 次拍板`
-                : `共 ${node.workerStepsCount ?? 0} 轮`
+            label: t(locale, 'inspectorMetaIterations'),
+            val: isEn
+              ? containerQaCount > 0
+                ? `${workerStepsVal} ${pluralEn(workerStepsVal, 'step')} · ${containerQaCount} Q&A`
+                : `${workerStepsVal} ${pluralEn(workerStepsVal, 'step')}`
+              : containerQaCount > 0
+                ? `共 ${workerStepsVal} 轮 · ${containerQaCount} 次拍板`
+                : `共 ${workerStepsVal} 轮`
           },
-          { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
+          {
+            label: t(locale, 'inspectorMetaLastActive'),
+            val: formatClockTime(node.updatedAt ?? node.startedAt)
+          }
         ]
       : [
-          { label: '当前状态', val: statusLabel(node.status) },
-          { label: '最近活跃', val: formatClockTime(node.updatedAt ?? node.startedAt) }
+          { label: t(locale, 'inspectorMetaStatus'), val: statusLabel(node.status, locale) },
+          {
+            label: t(locale, 'inspectorMetaLastActive'),
+            val: formatClockTime(node.updatedAt ?? node.startedAt)
+          }
         ]
 
   if (node.durationMs !== undefined) {
     metaItems.push({
       label: isQaNode
         ? isPendingQa
-          ? '等待时长'
-          : '响应耗时'
+          ? t(locale, 'inspectorMetaWaitDuration')
+          : t(locale, 'inspectorMetaResponseDuration')
         : isContainerNode
-          ? '累计执行耗时'
-          : '执行耗时',
+          ? t(locale, 'inspectorMetaTotalDuration')
+          : t(locale, 'inspectorMetaDuration'),
       val: formatDuration(node.durationMs)
     })
   }
   if (node.model || node.agent) {
-    metaItems.push({ label: '模型 / Agent', val: node.model ?? node.agent ?? '—' })
+    metaItems.push({
+      label: t(locale, 'inspectorMetaModelAgent'),
+      val: node.model ?? node.agent ?? '—'
+    })
   }
   if (node.itemNumber && !isQaNode) {
-    metaItems.push({ label: '任务单号', val: `#${node.itemNumber}` })
+    metaItems.push({ label: t(locale, 'inspectorMetaTaskNumber'), val: `#${node.itemNumber}` })
   }
   if (node.dispatchId) {
     metaItems.push({
-      label: isContainerNode ? '最新 Dispatch ID' : 'Dispatch ID',
+      label: isContainerNode
+        ? t(locale, 'inspectorMetaLatestDispatch')
+        : t(locale, 'inspectorMetaDispatch'),
       val: node.dispatchId,
       term: 'Dispatch ID'
     })
   }
   if (node.targetBotName) {
-    metaItems.push({ label: '目标 Bot', val: node.targetBotName, term: 'Bot' })
+    metaItems.push({
+      label: t(locale, 'inspectorMetaTargetBot'),
+      val: node.targetBotName,
+      term: 'Bot'
+    })
   }
   if (node.subtitle && node.kind === 'subagent') {
-    metaItems.push({ label: 'Token 消耗', val: node.subtitle, term: 'Subagent' })
+    metaItems.push({
+      label: t(locale, 'inspectorMetaTokens'),
+      val: node.subtitle,
+      term: 'Subagent'
+    })
   }
+
+  // Dedicated PR / MR & External Links section in drawer (direct click to open external browser)
+  const extLinksSectionHtml =
+    httpLinks.length > 0
+      ? `
+        <div class="insp-section">
+          <h4>${escapeHtml(t(locale, 'inspectorLinksHeading'))} (${httpLinks.length})</h4>
+          <div class="ext-link-list">
+            ${httpLinks
+              .map((lnk) => {
+                const validated = validateExternalHttpUrl(lnk.ref)
+                const shortUrl = validated.ok ? validated.displayHostPath : lnk.ref
+                return `
+                  <button class="ext-link-row" type="button" data-external-url="${escapeHtml(lnk.ref)}" title="${escapeHtml(lnk.ref)}">
+                    <span class="ext-link-main">
+                      <span class="ext-link-label">${nodeIconSvg({ ...node, kind: 'milestone', milestoneKind: 'link' })}<span>${escapeHtml(lnk.label)}</span></span>
+                      <span class="ext-link-url">${escapeHtml(shortUrl)}</span>
+                    </span>
+                    <span class="ext-link-open-tag">${externalLinkIconSvg(10.5)}<span>${escapeHtml(t(locale, 'inspectorOpenInBrowser'))}</span></span>
+                  </button>
+                `
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : ''
+
+  const containerStepsHeading = isEn
+    ? `Worker Steps (${workerStepsVal} ${pluralEn(workerStepsVal, 'step')}${containerQaCount > 0 ? ` · ${containerQaCount} Q&A` : ''})`
+    : `容器内迭代步骤 (${workerStepsVal} 轮${containerQaCount > 0 ? ` · ${containerQaCount} 次拍板` : ''})`
 
   const containerStepsHtml =
     isContainerNode && node.containerItems && node.containerItems.length > 0
       ? `
         <div class="insp-section">
-          <h4>容器内迭代步骤 (${node.workerStepsCount ?? 0} 轮${
-            containerQaCount > 0 ? ` · ${containerQaCount} 次拍板` : ''
-          })</h4>
+          <h4>${escapeHtml(containerStepsHeading)}</h4>
           <div class="rel-list">
             ${node.containerItems
               .map((item) => {
                 if (item.kind === 'step') {
                   const s = item.node
-                  const dur = s.durationMs ? formatDuration(s.durationMs) : statusLabel(s.status)
+                  const dur = s.durationMs ? formatDuration(s.durationMs) : statusLabel(s.status, locale)
                   return `
                     <button class="rel-chip" type="button" data-jump-node="${escapeHtml(s.id)}">
                       <span class="rel-main">
@@ -2114,7 +3007,13 @@ function renderNodeInspector(nodeId: string): void {
                 }
                 const q = item.node
                 const roundsCnt = q.qaRounds?.length ?? q.eventCount ?? 1
-                const tag = roundsCnt > 1 ? `问答 ×${roundsCnt}` : '问答'
+                const tag = isEn
+                  ? roundsCnt > 1
+                    ? `Q&A ×${roundsCnt}`
+                    : 'Q&A'
+                  : roundsCnt > 1
+                    ? `问答 ×${roundsCnt}`
+                    : '问答'
                 return `
                   <button class="rel-chip has-qa-reply" type="button" data-jump-node="${escapeHtml(q.id)}">
                     <span class="rel-chip-row">
@@ -2133,16 +3032,27 @@ function renderNodeInspector(nodeId: string): void {
       `
       : ''
 
+  const crossLinksHeading = isEn
+    ? `Cross-Bot Links (${node.crossLinks?.length ?? 0})`
+    : `跨 Bot 协作关联 (${node.crossLinks?.length ?? 0})`
+
   const crossLinksHtml =
     node.crossLinks && node.crossLinks.length > 0
       ? `
         <div class="insp-section">
-          <h4>跨 Bot 协作关联 (${node.crossLinks.length})</h4>
+          <h4>${escapeHtml(crossLinksHeading)}</h4>
           <div class="rel-list">
             ${node.crossLinks
               .map((cl) => {
-                const relWord = crossRelationLabel(cl.kind)
-                const dirTag = cl.direction === 'incoming' ? `来自${relWord}` : `${relWord}给`
+                const relTerm = crossRelationToGlossaryTerm(cl.kind)
+                const relWord = crossRelationLabel(cl.kind, locale)
+                const dirTag = isEn
+                  ? cl.direction === 'incoming'
+                    ? `${relWord} ←`
+                    : `${relWord} →`
+                  : cl.direction === 'incoming'
+                    ? `来自${relWord}`
+                    : `${relWord}给`
                 const canDrill = Boolean(cl.peerTaskId && snapshot?.taskGraphs[cl.peerTaskId])
                 const titleText = cl.peerTaskNumber
                   ? `${cl.peerBotName} · #${cl.peerTaskNumber} ${cl.peerTaskTitle ?? cl.subject}`
@@ -2153,7 +3063,7 @@ function renderNodeInspector(nodeId: string): void {
                       <span class="rel-main">
                         <span class="rel-title">${escapeHtml(titleText)}</span>
                       </span>
-                      <span class="rel-edge-tag">${escapeHtml(dirTag)}${renderHelpDot(relWord)} →</span>
+                      <span class="rel-edge-tag">${escapeHtml(dirTag)}${renderHelpDot(relTerm, '', locale)}${isEn ? '' : ' →'}</span>
                     </button>
                   `
                 }
@@ -2162,7 +3072,7 @@ function renderNodeInspector(nodeId: string): void {
                     <span class="rel-main">
                       <span class="rel-title">${escapeHtml(titleText)}</span>
                     </span>
-                    <span class="rel-edge-tag">${escapeHtml(dirTag)}${renderHelpDot(relWord)}</span>
+                    <span class="rel-edge-tag">${escapeHtml(dirTag)}${renderHelpDot(relTerm, '', locale)}</span>
                   </div>
                 `
               })
@@ -2176,19 +3086,28 @@ function renderNodeInspector(nodeId: string): void {
     isQaNode && qaRounds.length > 0
       ? `
         <div class="insp-section qa-drawer-section">
-          <h4>决策问答记录（Q&amp;A）${
+          <h4>${escapeHtml(t(locale, 'inspectorQaHeading'))}${
             qaRounds.length > 1
-              ? `<span class="qa-heading-badge">${qaRounds.length} 轮问答</span>`
+              ? `<span class="qa-heading-badge">${escapeHtml(
+                  isEn ? `${qaRounds.length} rounds` : `${qaRounds.length} 轮问答`
+                )}</span>`
               : ''
           }</h4>
           <div class="qa-rounds-list">
             ${qaRounds
               .map((round, idx) => {
-                const roundHeading = qaRounds.length > 1 ? `第 ${idx + 1} 轮` : '决策问答'
+                const roundHeading =
+                  qaRounds.length > 1
+                    ? isEn
+                      ? `Round ${idx + 1}`
+                      : `第 ${idx + 1} 轮`
+                    : t(locale, 'inspectorQaRoundSingle')
                 const timeMeta = [
                   formatClockTime(round.askedAt),
                   round.responseDurationMs !== undefined
-                    ? `响应 ${formatDuration(round.responseDurationMs)}`
+                    ? isEn
+                      ? `Replied in ${formatDuration(round.responseDurationMs)}`
+                      : `响应 ${formatDuration(round.responseDurationMs)}`
                     : ''
                 ]
                   .filter(Boolean)
@@ -2199,7 +3118,7 @@ function renderNodeInspector(nodeId: string): void {
                     ? `<ol class="qa-prompt-ol">${round.prompts
                         .map((p) => `<li>${escapeHtml(p)}</li>`)
                         .join('')}</ol>`
-                    : `<div class="qa-prompt-single">${escapeHtml(round.prompts[0] ?? '等待确认决策')}</div>`
+                    : `<div class="qa-prompt-single">${escapeHtml(round.prompts[0] ?? t(locale, 'qaPopoverFallbackPrompt'))}</div>`
 
                 const trimmedCtx = round.context?.trim() ?? ''
                 const showContext =
@@ -2208,7 +3127,7 @@ function renderNodeInspector(nodeId: string): void {
                 const contextHtml = showContext
                   ? `
                     <details class="qa-context-details" ${openCtxByDefault ? 'open' : ''}>
-                      <summary>背景上下文</summary>
+                      <summary>${escapeHtml(t(locale, 'inspectorQaContextSummary'))}</summary>
                       <div class="qa-context-body">${escapeHtml(trimmedCtx)}</div>
                     </details>
                   `
@@ -2219,8 +3138,8 @@ function renderNodeInspector(nodeId: string): void {
                     ? `
                       <div class="qa-bubble qa-bubble-answer">
                         <div class="qa-bubble-role">
-                          <span class="qa-tag qa-tag-a">答</span>
-                          <span>你的回复</span>
+                          <span class="qa-tag qa-tag-a">${escapeHtml(t(locale, 'inspectorQaAnswerTag'))}</span>
+                          <span>${escapeHtml(t(locale, 'inspectorQaAnswerRole'))}</span>
                           ${
                             round.answeredAt
                               ? `<span class="qa-ans-time">${escapeHtml(formatClockTime(round.answeredAt))}</span>`
@@ -2232,8 +3151,8 @@ function renderNodeInspector(nodeId: string): void {
                     `
                     : `
                       <div class="qa-bubble qa-bubble-pending">
-                        <span class="status-dot" data-status="needs_you"></span>
-                        <span>等待你的决策回复…</span>
+                        <span class="status-dot pulse-amber" data-status="needs_you"></span>
+                        <span>${escapeHtml(t(locale, 'inspectorQaPending'))}</span>
                       </div>
                     `
 
@@ -2245,8 +3164,8 @@ function renderNodeInspector(nodeId: string): void {
                     </div>
                     <div class="qa-bubble qa-bubble-ask">
                       <div class="qa-bubble-role">
-                        <span class="qa-tag qa-tag-q">问</span>
-                        <span>Bot 提问</span>
+                        <span class="qa-tag qa-tag-q">${escapeHtml(t(locale, 'inspectorQaAskTag'))}</span>
+                        <span>${escapeHtml(t(locale, 'inspectorQaAskRole'))}</span>
                       </div>
                       ${promptsHtml}
                       ${contextHtml}
@@ -2274,12 +3193,13 @@ function renderNodeInspector(nodeId: string): void {
           ${rows
             .map(({ edge, peer }) => {
               const relTerm = edgeKindToGlossaryTerm(edge.kind)
-              const relText = edge.label ?? edgeKindLabel(edge.kind)
+              const relText =
+                localizeEdgeLabel(edge.kind, edge.label, locale) ?? edgeKindLabel(edge.kind, locale)
               const peerTitle =
                 peer.kind === 'item' && peer.itemNumber
                   ? `#${peer.itemNumber} ${peer.title}`
                   : peer.kind === 'qa'
-                    ? `问答拍板 · ${peer.title}`
+                    ? `${nodeKindLabel('qa', undefined, undefined, locale)} · ${peer.title}`
                     : peer.title
               const jumpTargetId = peer.kind === 'item' ? taskId : peer.id
 
@@ -2298,11 +3218,11 @@ function renderNodeInspector(nodeId: string): void {
                       <span class="status-dot" data-status="${escapeHtml(peerDotStatus)}"></span>
                       <span class="rel-title">${escapeHtml(peerTitle)}</span>
                     </span>
-                    <span class="rel-edge-tag">${escapeHtml(relText)}${renderHelpDot(relTerm)}</span>
+                    <span class="rel-edge-tag">${escapeHtml(relText)}${renderHelpDot(relTerm, '', locale)}</span>
                   </span>
                   ${
                     triggerReply
-                      ? `<span class="rel-qa-reply"><span class="rel-qa-reply-label">触发回复：</span>${escapeHtml(triggerReply)}</span>`
+                      ? `<span class="rel-qa-reply"><span class="rel-qa-reply-label">${escapeHtml(t(locale, 'inspectorTriggerReplyLabel'))}</span>${escapeHtml(triggerReply)}</span>`
                       : ''
                   }
                 </button>
@@ -2318,20 +3238,20 @@ function renderNodeInspector(nodeId: string): void {
     node.timeline.length > 0
       ? `
         <div class="insp-section">
-          <h4>完整进展时间线 (${node.timeline.length})</h4>
+          <h4>${escapeHtml(t(locale, 'inspectorTimelineHeading'))} (${node.timeline.length})</h4>
           <div class="timeline">
             ${[...node.timeline]
               .reverse()
               .slice(0, 24)
               .map(
-                (t) => `
+                (entry) => `
                   <div class="tl-item">
                     <div class="tl-head">
-                      <span class="tl-actor">${escapeHtml(t.actorLabel)}</span>
-                      <span class="tl-time">${escapeHtml(formatClockTime(t.at))}</span>
+                      <span class="tl-actor">${escapeHtml(localizeActorLabel(entry.actorLabel, locale))}</span>
+                      <span class="tl-time">${escapeHtml(formatClockTime(entry.at))}</span>
                     </div>
-                    <div class="tl-summary">${escapeHtml(t.summary)}</div>
-                    ${t.detail ? `<div class="tl-detail">${escapeHtml(t.detail)}</div>` : ''}
+                    <div class="tl-summary">${escapeHtml(localizeTimelineSummary(entry, locale))}</div>
+                    ${entry.detail ? `<div class="tl-detail">${escapeHtml(entry.detail)}</div>` : ''}
                   </div>
                 `
               )
@@ -2342,7 +3262,11 @@ function renderNodeInspector(nodeId: string): void {
       : ''
 
   const headingTitle =
-    node.kind === 'item' && node.itemNumber ? `#${node.itemNumber} ${node.title}` : node.title
+    node.kind === 'item' && node.itemNumber
+      ? `#${node.itemNumber} ${node.title}`
+      : isEn && node.milestoneKind === 'link' && node.links.length > 1
+        ? `${node.links[0].label} +${node.links.length - 1} more`
+        : node.title
 
   inspectorBodyEl.innerHTML = `
     <h3 class="insp-title">${escapeHtml(headingTitle)}</h3>
@@ -2354,7 +3278,7 @@ function renderNodeInspector(nodeId: string): void {
         .map(
           (m) => `
             <div class="meta-cell">
-              <span class="meta-label">${escapeHtml(m.label)}${renderHelpDot(m.term)}</span>
+              <span class="meta-label">${escapeHtml(m.label)}${renderHelpDot(m.term, '', locale)}</span>
               <span class="meta-val">${escapeHtml(m.val)}</span>
             </div>
           `
@@ -2362,15 +3286,17 @@ function renderNodeInspector(nodeId: string): void {
         .join('')}
     </div>
 
+    ${extLinksSectionHtml}
+
     ${
       node.doneMeans
-        ? `<div class="insp-section"><h4>完成标准 (Done Means)</h4><div class="insp-box">${escapeHtml(node.doneMeans)}</div></div>`
+        ? `<div class="insp-section"><h4>${escapeHtml(t(locale, 'inspectorDoneMeans'))}</h4><div class="insp-box">${escapeHtml(node.doneMeans)}</div></div>`
         : ''
     }
 
     ${
       node.description && node.description !== node.summary
-        ? `<div class="insp-section"><h4>任务描述</h4><div class="insp-box">${escapeHtml(node.description)}</div></div>`
+        ? `<div class="insp-section"><h4>${escapeHtml(t(locale, 'inspectorDescription'))}</h4><div class="insp-box">${escapeHtml(node.description)}</div></div>`
         : ''
     }
 
@@ -2378,14 +3304,14 @@ function renderNodeInspector(nodeId: string): void {
     ${containerStepsHtml}
 
     ${
-      !isQaNode && !isContainerNode && node.summary
-        ? `<div class="insp-section"><h4>进展摘要 / 上下文</h4><div class="insp-box">${escapeHtml(node.summary)}</div></div>`
+      !isQaNode && !isContainerNode && !isLinkMilestone && node.summary
+        ? `<div class="insp-section"><h4>${escapeHtml(t(locale, 'inspectorSummaryHeading'))}</h4><div class="insp-box">${escapeHtml(node.summary)}</div></div>`
         : ''
     }
 
     ${crossLinksHtml}
-    ${relSection('唤醒来源 / 上游节点', incoming, 'incoming')}
-    ${relSection('唤醒的子节点 / 下游流转', outgoing, 'outgoing')}
+    ${relSection(t(locale, 'inspectorUpstreamHeading'), incoming, 'incoming')}
+    ${relSection(t(locale, 'inspectorDownstreamHeading'), outgoing, 'outgoing')}
     ${timelineHtml}
   `
 }
@@ -2451,7 +3377,6 @@ async function fetchSnapshot(
       initDefaultExpansion(next)
       closeInspector()
     } else {
-      // Preserve user's multi-task expansions across live background polls, pruning only vanished task IDs
       const hadExpanded = expandedTaskIds.size > 0
       for (const id of [...expandedTaskIds]) {
         if (!next.taskGraphs[id]) expandedTaskIds.delete(id)
@@ -2470,10 +3395,11 @@ async function fetchSnapshot(
       })
     }
   } catch (err) {
-    topbarStatsTextEl.textContent = '离线模式'
+    const locale = getLocale()
+    topbarStatsTextEl.textContent = t(locale, 'offlineMode')
     if (!snapshot) {
       canvasEmptyEl.hidden = false
-      canvasEmptyTitleEl.textContent = '无法连接插件 Worker'
+      canvasEmptyTitleEl.textContent = t(locale, 'workerUnreachableTitle')
       canvasEmptyDescEl.textContent = err instanceof Error ? err.message : String(err)
       btnEmptyAction.hidden = true
     }
@@ -2517,6 +3443,7 @@ function applyDocument(doc: BotGraphDocument): void {
     setDisplayPopoverOpen(false)
     setFilterPopoverOpen(false)
     qaPopover.hide()
+    hideCrossPopover()
     tooltip.hide(true)
 
     collapsedBotIds = new Set(doc.collapsedBotIds ?? [])
@@ -2536,6 +3463,7 @@ function applyDocument(doc: BotGraphDocument): void {
     }
 
     hoveredNodeId = null
+    hoveredCrossEdgeId = null
     renderUnifiedCanvas()
 
     if (doc.selectedNodeId) {
@@ -2545,7 +3473,6 @@ function applyDocument(doc: BotGraphDocument): void {
     }
 
     const fitKind: 'focus' | 'fit' = doc.fitMode === 'all' ? 'fit' : 'focus'
-    // Wait two frames so webview layout & fonts settle before tight-bounds fit & popover anchors
     requestAnimationFrame(() => {
       renderUnifiedCanvas()
       fitView(fitKind, { animate: false })
@@ -2605,8 +3532,11 @@ if (typeof ResizeObserver !== 'undefined') {
     const changed = Math.abs(w - lastViewportW) > 6 || Math.abs(h - lastViewportH) > 6
     if (pendingAutoFit || (!hasManualTransform && changed)) {
       fitView('focus', { animate: hasRenderedInitialFit && !pendingAutoFit })
-    } else if (tooltip.isPinned()) {
-      tooltip.repositionPinned()
+    } else {
+      updateMinimap()
+      if (tooltip.isPinned()) {
+        tooltip.repositionPinned()
+      }
     }
   })
   viewportObserver.observe(viewportEl)
@@ -2634,13 +3564,6 @@ rangeSegmentEl.addEventListener('click', (ev) => {
 // Topbar Live Search Input
 searchInput.addEventListener('input', () => {
   handleSearchChange(searchInput.value)
-})
-
-searchInput.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && searchQuery.length > 0) {
-    searchInput.value = ''
-    handleSearchChange('')
-  }
 })
 
 btnClearSearch.addEventListener('click', () => {
@@ -2707,7 +3630,7 @@ filterPopoverEl.addEventListener('click', (ev) => {
   }
 })
 
-// Topbar Display Settings Popover (simplified: cross-Bot switch + 2 quick expand buttons)
+// Topbar Display Settings Popover (cross-Bot switch + Language 3-way + quick expand + export)
 btnDisplaySettings.addEventListener('click', (ev) => {
   ev.stopPropagation()
   setDisplayPopoverOpen(!displayPopoverOpen)
@@ -2722,6 +3645,12 @@ displaySettingsPopoverEl.addEventListener('click', (ev) => {
     return
   }
 
+  const langBtn = target.closest<HTMLButtonElement>('.lang-btn[data-lang]')
+  if (langBtn?.dataset.lang) {
+    void setLanguagePref(langBtn.dataset.lang as LanguagePref)
+    return
+  }
+
   if (target.closest('#btn-keep-single-expanded')) {
     keepOnlySingleExpanded()
     return
@@ -2729,6 +3658,17 @@ displaySettingsPopoverEl.addEventListener('click', (ev) => {
 
   if (target.closest('#btn-collapse-all-chains')) {
     collapseAllChains()
+    return
+  }
+
+  // Export actions MUST be called directly inside user click handler for Orca gesture check
+  if (target.closest('#btn-export-png')) {
+    void handleExportPng()
+    return
+  }
+
+  if (target.closest('#btn-export-md')) {
+    void handleExportMarkdown()
   }
 })
 
@@ -2781,6 +3721,103 @@ btnEmptyAction.addEventListener('click', () => {
   if (!isSnapshotMode) void fetchSnapshot(false, { resetExpansion: true, autoFit: true })
 })
 
+// Minimap Collapse/Expand & Click/Drag Pan
+btnMinimapToggle.addEventListener('click', (ev) => {
+  ev.stopPropagation()
+  minimapCollapsed = !minimapCollapsed
+  syncMinimapToggleButtonUi()
+  updateMinimap()
+})
+
+minimapBodyEl.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return
+  ev.stopPropagation()
+  isMinimapDragging = true
+  minimapDragMoved = false
+  minimapBodyEl.classList.add('is-dragging')
+  minimapBodyEl.setPointerCapture(ev.pointerId)
+  panFromMinimapClientPoint(ev.clientX, ev.clientY, true)
+})
+
+minimapBodyEl.addEventListener('pointermove', (ev) => {
+  if (!isMinimapDragging) return
+  ev.stopPropagation()
+  minimapDragMoved = true
+  panFromMinimapClientPoint(ev.clientX, ev.clientY, false)
+})
+
+const endMinimapDrag = () => {
+  if (!isMinimapDragging) return
+  isMinimapDragging = false
+  minimapDragMoved = false
+  minimapBodyEl.classList.remove('is-dragging')
+}
+
+minimapBodyEl.addEventListener('pointerup', (ev) => {
+  ev.stopPropagation()
+  void minimapDragMoved
+  endMinimapDrag()
+})
+minimapBodyEl.addEventListener('pointercancel', endMinimapDrag)
+
+// Cross-Bot Left-Corridor Arc & Pill Hover Spotlight + Click Drill
+const handleCrossArcEnter = (ev: Event): void => {
+  const target = ev.target as Element | null
+  if (target?.closest?.('.help-dot')) {
+    if (hoveredCrossEdgeId) setHoveredCrossEdge(null)
+    return
+  }
+  const crossEl = target?.closest?.('[data-cross-corridor="true"]') as Element | null
+  const edgeId = crossEl?.getAttribute('data-edge-id') ?? null
+  if (!edgeId) return
+  const pillEl = edgeLabelsLayer.querySelector<HTMLElement>(
+    `.edge-label-pill[data-edge-id="${CSS.escape(edgeId)}"]`
+  )
+  const rect = (pillEl ?? crossEl)?.getBoundingClientRect()
+  setHoveredCrossEdge(edgeId, rect)
+}
+
+const handleCrossArcLeave = (ev: Event): void => {
+  const related = (ev as MouseEvent).relatedTarget as Element | null
+  if (related?.closest?.('[data-cross-corridor="true"]') && !related.closest('.help-dot')) {
+    return
+  }
+  if (hoveredCrossEdgeId) {
+    setHoveredCrossEdge(null)
+  }
+}
+
+const handleCrossArcClick = (ev: Event): void => {
+  const target = ev.target as Element | null
+  if (target?.closest?.('.help-dot')) return
+  const crossEl = target?.closest?.('[data-cross-corridor="true"]') as Element | null
+  const edgeId = crossEl?.getAttribute('data-edge-id')
+  if (!edgeId || !currentUnifiedGraph) return
+  const edge = currentUnifiedGraph.edges.find(
+    (e) => e.id === edgeId && e.category === 'cross_bot_corridor'
+  )
+  if (!edge) return
+  ev.stopPropagation()
+  setHoveredCrossEdge(null)
+  if (edge.primaryTaskId && snapshot?.taskGraphs[edge.primaryTaskId]) {
+    expandTaskInPlace(edge.primaryTaskId, { panIntoView: true, openDrawer: false })
+  } else {
+    openInspector(edge.from)
+  }
+}
+
+edgesLayer.addEventListener('mouseover', handleCrossArcEnter)
+edgesLayer.addEventListener('pointerover', handleCrossArcEnter)
+edgesLayer.addEventListener('mouseout', handleCrossArcLeave)
+edgesLayer.addEventListener('pointerout', handleCrossArcLeave)
+edgesLayer.addEventListener('click', handleCrossArcClick)
+
+edgeLabelsLayer.addEventListener('mouseover', handleCrossArcEnter)
+edgeLabelsLayer.addEventListener('pointerover', handleCrossArcEnter)
+edgeLabelsLayer.addEventListener('mouseout', handleCrossArcLeave)
+edgeLabelsLayer.addEventListener('pointerout', handleCrossArcLeave)
+edgeLabelsLayer.addEventListener('click', handleCrossArcClick)
+
 // 2D Canvas Hover / Focus Lineage & Q&A Overview Popover + Click Interactions
 function showQaOverviewForTarget(target: Element | null): void {
   const trigger = target?.closest?.('.qa-pill-trigger') as HTMLElement | null
@@ -2801,6 +3838,10 @@ const handleNodeEnter = (ev: Event): void => {
   const target = ev.target as Element | null
   const card = target?.closest?.('.g-node') as HTMLElement | null
   const nextId = card?.dataset.nodeId ?? null
+  if (nextId && hoveredCrossEdgeId) {
+    hoveredCrossEdgeId = null
+    hideCrossPopover()
+  }
   if (nextId !== hoveredNodeId) {
     hoveredNodeId = nextId
     updateFocusHighlight()
@@ -2884,6 +3925,14 @@ nodesLayer.addEventListener('click', (ev) => {
     setFilterPopoverOpen(false)
   }
 
+  // 0. Direct PR / MR External Browser Open Button on PR Card (runs inside user click gesture!)
+  const extBtn = target?.closest?.<HTMLButtonElement>('[data-external-url]')
+  if (extBtn?.dataset.externalUrl) {
+    ev.stopPropagation()
+    void openExternalUrl(extBtn.dataset.externalUrl)
+    return
+  }
+
   // 1. Explicit Bot Column 2 Collapse/Expand Toggle Button
   const botToggleBtn = target?.closest?.('[data-toggle-bot-collapse]') as HTMLElement | null
   if (botToggleBtn?.dataset.toggleBotCollapse) {
@@ -2928,16 +3977,12 @@ nodesLayer.addEventListener('click', (ev) => {
   if (!card?.dataset.nodeId) return
   ev.stopPropagation()
 
-  // Col 1 Bot card body -> select & open Bot Inspector drawer
   if (card.dataset.treeKind === 'bot') {
     qaPopover.hide()
     openInspector(card.dataset.nodeId)
     return
   }
 
-  // Col 2 Task card body:
-  // - If unexpanded -> smoothly expand Col 3+ chain in-place WITHOUT stealing focus with a drawer!
-  // - If already expanded -> open Task Inspector drawer!
   if (card.dataset.treeKind === 'task' && card.dataset.taskId) {
     const taskId = card.dataset.taskId
     if (!getEffectiveExpandedSet().has(taskId)) {
@@ -2949,7 +3994,6 @@ nodesLayer.addEventListener('click', (ev) => {
     return
   }
 
-  // Col 3+ Chain node (Worker Container header, standalone Worker, QA pill, Subagent, MR, Cross-Bot)
   if (card.classList.contains('qa-pill-trigger')) {
     qaPopover.suppressUntilLeave(card.dataset.nodeId)
   } else {
@@ -2963,13 +4007,16 @@ viewportEl.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return
   if (
     resolveTooltipClickTrigger(ev.target) ||
-    (ev.target as Element | null)?.closest?.('.g-node, .legend-bar, .edge-label-pill, .help-dot, .empty-card')
+    (ev.target as Element | null)?.closest?.(
+      '.g-node, .legend-bar, .minimap, .edge-label-pill, .edge-hit-path, .help-dot, .empty-card'
+    )
   ) {
     return
   }
   isPanning = true
   panMoved = false
   qaPopover.hide()
+  hideCrossPopover()
   if (displayPopoverOpen) setDisplayPopoverOpen(false)
   if (filterPopoverOpen) setFilterPopoverOpen(false)
   panStartX = ev.clientX
@@ -3015,6 +4062,7 @@ viewportEl.addEventListener(
   (ev) => {
     ev.preventDefault()
     qaPopover.hide()
+    hideCrossPopover()
     const factor = ev.deltaY < 0 ? 1.09 : 1 / 1.09
     zoomAroundPoint(scale * factor, ev.clientX, ev.clientY, false)
   },
@@ -3024,7 +4072,9 @@ viewportEl.addEventListener(
 viewportEl.addEventListener('dblclick', (ev) => {
   if (
     resolveTooltipClickTrigger(ev.target) ||
-    (ev.target as Element | null)?.closest?.('.g-node, .legend-bar, .edge-label-pill, .help-dot, .empty-card')
+    (ev.target as Element | null)?.closest?.(
+      '.g-node, .legend-bar, .minimap, .edge-label-pill, .edge-hit-path, .help-dot, .empty-card'
+    )
   ) {
     return
   }
@@ -3034,16 +4084,58 @@ viewportEl.addEventListener('dblclick', (ev) => {
 // Right Inspector Interactions
 btnCloseInspector.addEventListener('click', closeInspector)
 
+// Keyboard Navigation Flow: `/`, `N`, `F` / `0`, `Esc`
 window.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') {
+  const action = classifyCanvasShortcut(ev)
+  if (!action) return
+
+  if (action === 'focus_search') {
+    ev.preventDefault()
+    searchInput.focus()
+    searchInput.select()
+    return
+  }
+
+  if (action === 'fit_all') {
+    ev.preventDefault()
+    fitView('fit', { animate: true })
+    return
+  }
+
+  if (action === 'next_attention') {
+    ev.preventDefault()
+    const locale = getLocale()
+    const pick = pickNextAttentionTask(currentUnifiedGraph, lastAttentionTaskId)
+    if (!pick) {
+      showToast(t(locale, 'toastNoAttentionTask'), 'neutral')
+      return
+    }
+    lastAttentionTaskId = pick.task.taskId
+    const box = getBoxForNodeId(currentUnifiedGraph, pick.task.id) ?? pick.task
+    flyToBox(box, pick.task.id)
+    const statusText = statusLabel(pick.kind, locale)
+    const numText = pick.task.itemNumber ? `#${pick.task.itemNumber} ` : ''
+    const counter = pick.total > 1 ? ` (${pick.index}/${pick.total})` : ''
+    showToast(
+      `${statusText}${counter}: ${numText}${pick.task.title}`,
+      pick.kind === 'needs_you' ? 'warning' : 'neutral'
+    )
+    return
+  }
+
+  if (action === 'escape') {
     if (filterPopoverOpen) {
       setFilterPopoverOpen(false)
     } else if (displayPopoverOpen) {
       setDisplayPopoverOpen(false)
     } else if (qaPopover.getActiveNodeId()) {
       qaPopover.hide()
+    } else if (hoveredCrossEdgeId) {
+      setHoveredCrossEdge(null)
     } else if (tooltip.isPinned()) {
       tooltip.hide(true)
+    } else if (document.activeElement === searchInput) {
+      searchInput.blur()
     } else if (selectedNodeId) {
       closeInspector()
     }
@@ -3054,22 +4146,10 @@ inspectorBodyEl.addEventListener('click', async (ev) => {
   const target = ev.target as HTMLElement
   if (target.closest('.help-dot')) return
 
-  // External URL button: MUST run directly inside user click handler for Orca gesture check
+  // External URL button / row: MUST run directly inside user click handler for Orca gesture check
   const extBtn = target.closest<HTMLButtonElement>('[data-external-url]')
   if (extBtn?.dataset.externalUrl) {
-    const url = extBtn.dataset.externalUrl
-    const fb = document.getElementById('insp-feedback')
-    if (orca.shell?.openExternal) {
-      const res = await orca.shell.openExternal(url)
-      if (fb && !res.opened) {
-        fb.hidden = false
-        fb.textContent =
-          res.reason === 'cancelled' ? '已取消打开外部链接' : '当前环境不支持打开外部浏览器'
-      }
-    } else if (fb) {
-      fb.hidden = false
-      fb.textContent = '仅桌面端支持打开外部浏览器'
-    }
+    await openExternalUrl(extBtn.dataset.externalUrl)
     return
   }
 
@@ -3101,6 +4181,7 @@ inspectorBodyEl.addEventListener('click', async (ev) => {
   // Workspace / terminal read-only navigation
   const navBtn = target.closest<HTMLButtonElement>('[data-nav]')
   if (navBtn?.dataset.nav) {
+    const locale = getLocale()
     const kind = navBtn.dataset.nav as 'workspace' | 'terminal'
     const fb = document.getElementById('insp-feedback')
     try {
@@ -3109,19 +4190,23 @@ inspectorBodyEl.addEventListener('click', async (ev) => {
         workspaceId: navBtn.dataset.workspaceId || undefined,
         terminalId: navBtn.dataset.terminalId || undefined
       })
+      const msg = res.ok
+        ? kind === 'terminal'
+          ? t(locale, 'toastFocusedTerminal')
+          : t(locale, 'toastSwitchedWorkspace')
+        : (res.error ?? t(locale, 'toastNavigateFailed'))
       if (fb) {
         fb.hidden = false
-        fb.textContent = res.ok
-          ? kind === 'terminal'
-            ? '已聚焦目标终端'
-            : '已切换至目标工作区'
-          : (res.error ?? '跳转失败')
+        fb.textContent = msg
       }
+      showToast(msg, res.ok ? 'success' : 'error')
     } catch (err) {
+      const msg = err instanceof Error ? err.message : t(locale, 'toastNavigateFailed')
       if (fb) {
         fb.hidden = false
-        fb.textContent = err instanceof Error ? err.message : '跳转失败'
+        fb.textContent = msg
       }
+      showToast(msg, 'error')
     }
     return
   }
@@ -3153,18 +4238,54 @@ orca.on('theme', ({ colorScheme }) => {
   document.documentElement.classList.toggle('dark', colorScheme === 'dark')
 })
 
+if (typeof orca !== 'undefined' && typeof orca.storage?.onDidChange === 'function') {
+  orca.storage.onDidChange((change) => {
+    if (change.key === PREF_LANGUAGE_STORAGE_KEY) {
+      const next = normalizeLanguagePref(change.value)
+      if (next !== languagePref) {
+        languagePref = next
+        saveLocalLanguagePref(next)
+        applyLocaleUi()
+        renderUnifiedCanvas()
+      }
+    }
+  })
+}
+
 // Bootstrap via Orca Custom Editor Document Session
 async function boot(): Promise<void> {
   try {
     const session = await startDocumentSession()
+    // Hydrate persisted language preference from plugin's storage:own after session resolves orca.locale
+    try {
+      if (typeof orca !== 'undefined' && orca.storage?.get) {
+        const storedLang = await orca.storage.get(PREF_LANGUAGE_STORAGE_KEY)
+        if (storedLang !== null && storedLang !== undefined) {
+          languagePref = normalizeLanguagePref(storedLang)
+          saveLocalLanguagePref(languagePref)
+        }
+      }
+    } catch {
+      // ignore if storage unavailable
+    }
+    applyLocaleUi()
+    // Sync auto-detected host locale to worker for status bar localization (non-blocking)
+    if (session.value.mode !== 'snapshot' && typeof orca !== 'undefined' && orca.plugin?.request) {
+      void orca.plugin
+        .request('graph.setPreference', { resolvedLocale: getLocale() })
+        .catch(() => {
+          // ignore if worker unavailable
+        })
+    }
     applyDocument(session.value)
     session.onReplace((nextDoc) => {
       applyDocument(nextDoc)
     })
   } catch (err) {
-    topbarStatsTextEl.textContent = '启动失败'
+    const locale = getLocale()
+    topbarStatsTextEl.textContent = t(locale, 'bootFailed')
     canvasEmptyEl.hidden = false
-    canvasEmptyTitleEl.textContent = '编辑器启动失败'
+    canvasEmptyTitleEl.textContent = t(locale, 'bootFailedTitle')
     canvasEmptyDescEl.textContent = err instanceof Error ? err.message : String(err)
     btnEmptyAction.hidden = true
   }

@@ -1,5 +1,6 @@
-import type { GraphNode, QaRound } from '../protocol.ts'
+import type { GraphNode, QaRound, ResolvedLocale } from '../protocol.ts'
 import { escapeHtml, formatDuration } from '../shared/format.ts'
+import { pluralEn, t } from '../shared/i18n.ts'
 
 export const QA_HOVER_MAX_ROUNDS = 3
 
@@ -10,10 +11,12 @@ export interface QaCompactLabel {
 
 export function formatQaCompactLabel(
   qaStatus: 'answered' | 'pending',
-  roundCount = 1
+  roundCount = 1,
+  locale: ResolvedLocale = 'zh-CN'
 ): QaCompactLabel {
   const count = Math.max(1, Math.round(roundCount))
-  const text = qaStatus === 'pending' ? '待拍板' : '问答'
+  const text =
+    qaStatus === 'pending' ? t(locale, 'qaCompactPending') : t(locale, 'qaCompactAnswered')
   return count > 1 ? { text, countText: `×${count}` } : { text }
 }
 
@@ -57,12 +60,16 @@ export function formatQaHoverAnswer(round: Pick<QaRound, 'prompts' | 'answerText
   return raw
 }
 
-export function renderQaOverviewHtml(node: GraphNode): string {
+export function renderQaOverviewHtml(
+  node: GraphNode,
+  locale: ResolvedLocale = 'zh-CN'
+): string {
   const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
   const isPending = qaStatus === 'pending'
   const rawRounds = node.qaRounds ?? []
   const totalRounds = Math.max(1, rawRounds.length || node.eventCount || 1)
   const durText = node.durationMs !== undefined ? formatDuration(node.durationMs) : ''
+  const isEn = locale === 'en'
 
   const previewRounds: QaRound[] =
     rawRounds.length > 0
@@ -81,14 +88,18 @@ export function renderQaOverviewHtml(node: GraphNode): string {
 
   const roundsHtml = previewRounds
     .map((round, idx) => {
-      const promptText = round.prompts[0] ?? '等待确认决策'
+      const promptText = round.prompts[0] ?? t(locale, 'qaPopoverFallbackPrompt')
       const extraPrompts =
         round.prompts.length > 1
-          ? `<span class="qa-pop-qcount">共 ${round.prompts.length} 问</span>`
+          ? `<span class="qa-pop-qcount">${
+              isEn ? `${round.prompts.length} questions` : `共 ${round.prompts.length} 问`
+            }</span>`
           : ''
       const roundHeader =
         totalRounds > 1
-          ? `<div class="qa-pop-round-head"><span>第 ${idx + 1} 轮</span>${
+          ? `<div class="qa-pop-round-head"><span>${
+              isEn ? `Round ${idx + 1}` : `第 ${idx + 1} 轮`
+            }</span>${
               round.responseDurationMs !== undefined
                 ? `<span class="qa-pop-round-dur">${escapeHtml(formatDuration(round.responseDurationMs))}</span>`
                 : ''
@@ -98,22 +109,22 @@ export function renderQaOverviewHtml(node: GraphNode): string {
       const answerContent =
         round.status === 'answered'
           ? `<div class="qa-pop-text qa-pop-answer-text">${escapeHtml(
-              formatQaHoverAnswer(round) || '已完成拍板'
+              formatQaHoverAnswer(round) || t(locale, 'qaPopoverFallbackDone')
             )}</div>`
-          : `<div class="qa-pop-text qa-pop-pending-text">等待主人拍板</div>`
+          : `<div class="qa-pop-text qa-pop-pending-text">${escapeHtml(t(locale, 'qaPopoverPendingWait'))}</div>`
 
       return `
         <div class="qa-pop-round" data-qa-status="${escapeHtml(round.status)}">
           ${roundHeader}
           <div class="qa-pop-row">
-            <span class="qa-tag qa-tag-q">问</span>
+            <span class="qa-tag qa-tag-q">${escapeHtml(t(locale, 'inspectorQaAskTag'))}</span>
             <div class="qa-pop-qwrap">
               <div class="qa-pop-text qa-pop-question-text">${escapeHtml(promptText)}</div>
               ${extraPrompts}
             </div>
           </div>
           <div class="qa-pop-row ${round.status === 'pending' ? 'is-pending' : ''}">
-            <span class="qa-tag qa-tag-a">答</span>
+            <span class="qa-tag qa-tag-a">${escapeHtml(t(locale, 'inspectorQaAnswerTag'))}</span>
             ${answerContent}
           </div>
         </div>
@@ -123,16 +134,24 @@ export function renderQaOverviewHtml(node: GraphNode): string {
 
   const moreHtml =
     hiddenCount > 0
-      ? `<div class="qa-pop-more">还有 ${hiddenCount} 轮，点击查看全部</div>`
+      ? `<div class="qa-pop-more">${
+          isEn
+            ? `+${hiddenCount} more ${pluralEn(hiddenCount, 'round')} — click to view all`
+            : `还有 ${hiddenCount} 轮，点击查看全部`
+        }</div>`
       : ''
+
+  const roundsLabel = isEn
+    ? `${totalRounds} Q&A ${pluralEn(totalRounds, 'round')}`
+    : `共 ${totalRounds} 轮问答`
 
   return `
     <div class="qa-pop-head">
       <span class="qa-pop-head-left">
-        <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${
-          isPending ? '待拍板' : '已拍板'
-        }</span>
-        <span class="qa-pop-rounds-label">共 ${totalRounds} 轮问答</span>
+        <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${escapeHtml(
+          isPending ? t(locale, 'qaCompactPending') : t(locale, 'inspectorQaDecided')
+        )}</span>
+        <span class="qa-pop-rounds-label">${escapeHtml(roundsLabel)}</span>
       </span>
       ${durText ? `<span class="qa-pop-dur">${escapeHtml(durText)}</span>` : ''}
     </div>
@@ -141,7 +160,7 @@ export function renderQaOverviewHtml(node: GraphNode): string {
       ${moreHtml}
     </div>
     <div class="qa-pop-foot">
-      <span>点击查看完整问答详情</span>
+      <span>${escapeHtml(t(locale, 'qaPopoverFooter'))}</span>
       <span class="qa-pop-foot-arrow" aria-hidden="true">→</span>
     </div>
   `.trim()
@@ -151,6 +170,7 @@ export interface QaPopoverControllerDeps {
   win: Pick<Window, 'innerWidth' | 'innerHeight'>
   popoverEl: HTMLElement
   getCanvasLeftBound?: () => number
+  getLocale?: () => ResolvedLocale
   onBeforeShow?: () => void
 }
 
@@ -165,7 +185,7 @@ export interface QaPopoverController {
 }
 
 export function createQaPopoverController(deps: QaPopoverControllerDeps): QaPopoverController {
-  const { win, popoverEl, getCanvasLeftBound, onBeforeShow } = deps
+  const { win, popoverEl, getCanvasLeftBound, getLocale, onBeforeShow } = deps
   let activeAnchor: Element | null = null
   let activeNodeId: string | null = null
   let suppressedNodeId: string | null = null
@@ -239,7 +259,7 @@ export function createQaPopoverController(deps: QaPopoverControllerDeps): QaPopo
 
     activeAnchor = anchor
     activeNodeId = node.id
-    popoverEl.innerHTML = renderQaOverviewHtml(node)
+    popoverEl.innerHTML = renderQaOverviewHtml(node, getLocale?.() ?? 'zh-CN')
     popoverEl.dataset.qaStatus =
       node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
     popoverEl.setAttribute('aria-hidden', 'false')
