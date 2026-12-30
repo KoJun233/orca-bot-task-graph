@@ -1,10 +1,47 @@
 {
   "manifestVersion": 2,
   "id": "bot-task-graph",
-  "name": "Bot 任务图谱",
-  "version": "0.4.1",
-  "description": "纯本地只读的 Orca Bot 任务进展与多 Agent 唤醒图谱：左下角状态栏唯一入口直达 100% 全画布三级横向树状图谱（最左列所有 Bot → 任务列 → Worker 大框与紧凑问答按钮），支持 6 档时间快切、多维复合筛选面板、问答与 MR/PR 增强搜索、多任务同时展开、跨 Bot 左侧外廊连线与路径流光聚焦。",
+  "name": "Bot Task Graph",
+  "version": "1.0.0",
+  "description": "100% local, read-only full-canvas 3-column Bot task topology for Orca. Visualize all Bots, in-place multi-chain expansion, grouped multi-step Workers, compact Q&A pills, cross-bot collaboration arcs, and multi-facet composite filtering.",
+  "author": {
+    "name": "KoJun233",
+    "url": "https://github.com/KoJun233"
+  },
+  "repository": "https://github.com/KoJun233/orca-bot-task-graph",
+  "homepage": "https://github.com/KoJun233/orca-bot-task-graph",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "cover": {
+    "path": "media/cover.webp",
+    "alt": "Bot Task Graph cover showing a 3-column multi-agent task topology with cross-bot arcs and worker steps"
+  },
+  "screenshots": [
+    {
+      "path": "media/screenshot-overview-light.png",
+      "alt": "Light theme 3-column Bot task topology showing all Bots, cross-bot handoff/sync/question arcs, task cards, grouped Worker steps, Subagent, and PR #142.",
+      "caption": "Full-canvas 3-column Bot topology with cross-bot arcs (Light)",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-multi-dark.png",
+      "alt": "Dark theme canvas with two tasks expanded side by side, showing grouped vertical Worker containers, compact Q&A pills, a pending decision, and PR #142/#144.",
+      "caption": "In-place multi-chain expansion with grouped Workers & Q&A pills (Dark)",
+      "theme": "dark"
+    },
+    {
+      "path": "media/screenshot-filter-light.png",
+      "alt": "Light theme canvas with the composite filter popover open, combining status chips, Bot filters, Q&A feature filters, hide-idle toggle, and live hit counts.",
+      "caption": "Multi-facet composite filter popover with live hit counts (Light)",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-detail-dark.png",
+      "alt": "Dark theme canvas highlighting the focused Bot-to-PR lineage beside the slide-over detail drawer showing a full Q&A decision transcript and timeline.",
+      "caption": "Lineage focus highlight & slide-over Q&A detail inspector (Dark)",
+      "theme": "dark"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.300"
   },

@@ -1,62 +1,99 @@
-# Bot 任务图谱 (`bot-task-graph`)
+<div align="center">
 
-纯本地只读的 Orca 插件，以 **左下角状态栏「Bot 图谱」作为唯一可见入口**，单击或按 `Mod+Shift+B` 一键直达 **100% 全画布三级横向树状图谱**（最左列所有 Bot → 第 2 列各 Bot 任务 → 第 3 列及右侧 Worker 大框、紧凑问答按钮与 MR / 卡点），清爽可视化本机 Orca 多 Bot 任务进展、跨 Bot 协作与多 Agent 唤醒关系。
+<img src="./media/icon.png" alt="Bot Task Graph icon" width="72" height="72" style="border-radius: 16px;" />
 
-## 核心能力
+# Bot Task Graph
 
-- **纯本地只读采集（零外部网络请求）**：
-  - 扫描 `~/.orca/bots/*/bot.json` 识别全部本地 Bot
-  - 只读查询 `bot-items.sqlite`、`orchestration.db`、`bot-work.sqlite`、`agent-session-domain.db`（轻量元数据与 Subagent 行，不扫描大体积 BLOB）
-  - 优先使用 Node 内置 `node:sqlite` 只读模式，自动无缝回退 `/usr/bin/sqlite3 -readonly -json`
-- **极简入口与零仓污染锚点**：
-  - **左下角状态栏唯一可见入口**（`alignment: "left"`）：常驻展示 `Bot 图谱` 及实时进行中 / 待拍板数量，单击直接打开并切换至原生全屏 2D 画布
-  - **命令面板 & 全局快捷键**：`Mod+Shift+B`（`bot-task-graph.openFullGraph`）打开全屏图谱、`bot-task-graph.refresh` 刷新数据
-  - **安全锚点**：优先使用用户家目录工作区 `~`（写入 `~/.orca/bot-task-graph/Bot 任务图谱.botgraph`），不污染任何业务代码仓
-- **100% 全画布三级横向树状图谱**：
-  - **无边栏统一单行顶栏与多维复合筛选**：左侧展示图标、标题与实时活跃/命中统计胶囊；中部集成 6 档时间快切（默认 `活跃+24h` | `仅活跃` | `今天` | `近7天` | `近30天` | `全部`）、带计数角标的「筛选」复合弹窗（支持按任务状态、指定 Bot、特征快筛 `含 MR/PR 产出` / `含跨 Bot 协作` / `含问答拍板` 组合 AND 过滤、`隐藏空闲 Bot` 开关、实时命中统计与一键重置）以及带一键清除 `×` 的增强搜索（支持搜 Bot / `#号` / 标题 / Worker / 问答内容 / MR 链接）；右侧提供缩放、适配全图、精简「显示设置」弹窗与手动刷新
-  - **最左列所有 Bot → 任务列 → 多任务同时展开链路**：最左列纵向呈现全部本机 Bot（活跃 Bot 置顶 → 有任务 Bot 次之 → 空闲 Bot 柔和淡化排底，支持通过筛选面板一键隐藏空闲 Bot），可按 Bot 折叠/展开第 2 列任务；首次进入默认聚焦展开 1 条最高优先级任务，切换筛选条件导致当前展开项离开视野时自动展开结果集最高优任务并居中适配；点击任意任务卡片即可**原地丝滑展开并支持多条任务同时展开对比**
-  - **同 Worker 框内竖排 + 紧凑问答胶囊 + 跨 Bot 左侧外廊**：固定采用最佳实践渲染形态——同一物理 Worker 的多轮续派自动归并进 **1 个 Worker 大框内从上往下竖排渲染**，主干单行横向展开不折行，两轮之间的决策问答以**紧凑胶囊按钮**穿插其中（悬浮弹出概览浮层、点击右侧滑出完整详情抽屉）；Bot 间真实跨 Bot 协作（`派发` / `回传同步` / `问询`）在最左列 Bot 的左侧外廊绘制圆角外弧虚线与胶囊标签，绝不穿过卡片
-  - **精简「显示设置」弹窗**：仅保留最核心的「跨 Bot 协作线」开关（默认开启并持久化至本地）以及底部「仅保留单条展开」「全部收起链路」两个快捷控制按钮，轻量直观
-  - **全量名词 `?` 悬浮解释 & 路径流光聚焦**：全局固定浮层无裁切解释 `Worker`、`问答拍板`、`派发`、`回传同步`、`追派`、`返工`、`子 Worker`、`Subagent`、`问询`、`当前卡点`、`MR 产出` 等全部术语；运行中链路带克制流光动画，悬浮或点击节点自动点亮从 Bot 到任务的完整上下游链路并按需滑出右侧覆盖式详情抽屉
+**100% local, read-only full-canvas 3-column Bot task topology & multi-agent orchestration graph for Orca.**
 
-## 最小权限清单
+[![Orca Plugin Store](https://img.shields.io/badge/Orca-Plugin%20Store-0284c7?style=flat-square)](https://github.com/KoJun233/orca-bot-task-graph)
+[![Version](https://img.shields.io/badge/Version-1.0.0-2563eb?style=flat-square)](https://github.com/KoJun233/orca-bot-task-graph/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](./LICENSE)
+[![100% Local](https://img.shields.io/badge/Privacy-100%25%20Local-7c3aed?style=flat-square)](#permissions--privacy)
 
-- `execution`: `trusted-worker`
-- `capabilities`:
-  - `workspace:read`：读取工作区列表与上下文以关联 Bot 工作区、监听工作区变化刷新图谱并选择安全锚点
-  - `workspace:write`：仅用于 `editor.open` 打开全屏 `.botgraph` 画布、`workspace.open` 切换至图谱/目标工作区、`terminal.focus` 聚焦终端
-  - `agent:read`：订阅 `agent.status.changed` 实现图谱自动刷新
-  - `notifications:show`：当状态栏/快捷键打开图谱失败时弹出明确错误通知（不静默吞错）
-  - `storage:own`：持久化插件偏好配置
+**English** | [简体中文](./README.zh-CN.md)
 
-## 本地安装
+</div>
 
-克隆本仓库后，使用 Orca CLI 从本地目录安装并按提示完成权限审批：
+<p align="center">
+  <img src="./media/cover.webp" alt="Bot Task Graph Cover" width="100%" />
+</p>
+
+## Key Features
+
+- **100% Local & Read-Only Collection**: Scans `~/.orca/bots/*/bot.json` and queries local Orca SQLite databases (`bot-items.sqlite`, `orchestration.db`, `bot-work.sqlite`, and lightweight metadata/Subagent rows from `agent-session-domain.db`) using Node's built-in `node:sqlite` read-only mode with automatic fallback to `/usr/bin/sqlite3 -readonly -json`.
+- **Single Minimalist Entry Point & Zero Repo Pollution**: Lives quietly in the bottom-left status bar (`Bot 图谱`) with live running and pending-decision counts, paired with `⌘⇧B` / `Ctrl+Shift+B`. Anchors its `.botgraph` canvas under `~/.orca/bot-task-graph/` so your project repositories stay spotless.
+- **Full-Canvas 3-Column Horizontal Tree Topology**: Displays every local Bot in the leftmost column (active Bots prioritized, idle Bots softly grouped below), tasks in column 2, and in-place expandable execution chains to the right — supporting **simultaneous multi-chain expansion** for side-by-side comparison.
+- **Grouped Vertical Multi-Step Workers & Compact Q&A Pills**: Automatically merges consecutive follow-up rounds of the same physical Worker into a single vertical container, punctuated by compact Q&A decision pills with hover overview cards and a slide-over full detail drawer.
+- **Cross-Bot Collaboration Outer Corridor**: Renders authentic cross-Bot `Handoff`, `Sync-back`, and `Question` arcs in a dedicated left outer corridor with pill badges so collaboration lines never cut across task cards.
+- **Multi-Facet Composite Filtering & Enhanced Search**: Combines 6 time presets (`Active + 24h`, `Active Only`, `Today`, `7d`, `30d`, `All`), a multi-dimensional AND filter popover (status, specific Bots, `Has MR/PR`, `Has Cross-Bot`, `Has Q&A`, and `Hide Idle Bots` with live hit counts), and instant multi-token search across Bots, `#number`, titles, Workers, Q&A transcripts, and PR/MR links.
+- **Built-in `?` Terminology Tooltips & Active Lineage Glow**: Body-mounted zero-clipping tooltips explain every graph concept (`Worker`, `Q&A`, `Follow-up`, `Retry`, `Sub-worker`, `Subagent`, `Handoff`, `Sync-back`, `Question`, `Blocker`, `MR/PR Output`), while hovering or selecting any node illuminates its entire Bot-to-output lineage.
+
+## Screenshots
+
+| Light Theme | Dark Theme |
+| :---: | :---: |
+| ![Full-canvas 3-column Bot topology (Light)](./media/screenshot-overview-light.png)<br /><sub><b>Full-canvas 3-column Bot topology</b> — all Bots, left-corridor cross-bot arcs, grouped Worker steps & PR output</sub> | ![In-place multi-chain expansion (Dark)](./media/screenshot-multi-dark.png)<br /><sub><b>In-place multi-chain expansion</b> — multiple tasks expanded side by side with vertical Worker containers & Q&A pills</sub> |
+| ![Multi-facet composite filter popover (Light)](./media/screenshot-filter-light.png)<br /><sub><b>Multi-facet composite filter popover</b> — status, Bot, feature AND filters, hide-idle toggle & live hit counts</sub> | ![Lineage focus & slide-over Q&A detail inspector (Dark)](./media/screenshot-detail-dark.png)<br /><sub><b>Lineage focus & detail inspector</b> — highlighted Bot-to-PR path alongside full Q&A transcript & timeline</sub> |
+
+## Installation
+
+### 1. Orca Plugin Store (Recommended)
+
+1. Open **Orca** and navigate to **Settings → Plugins**.
+2. Search for **`Bot Task Graph`**.
+3. Click **Install** and review the 5 local permissions below.
+
+### 2. Orca CLI
+
+Install directly from GitHub via the Orca CLI:
 
 ```sh
-git clone git@github.com:KoJun233/orca-bot-task-graph.git
-cd orca-bot-task-graph
-orca plugin install . --json
+orca plugin install https://github.com/KoJun233/orca-bot-task-graph.git
 ```
 
-安装并启用后，即可在左下角状态栏看到 **「Bot 图谱」** 入口，也可通过快捷键 `Mod+Shift+B` 直接打开。
+## Usage & Shortcuts
 
-## 环境变量与默认路径
-
-默认情况下，插件按 macOS 标准路径只读访问本机 Orca 数据目录（`~/Library/Application Support/orca`）与 Bot 目录（`~/.orca/bots`）。如需自定义路径或跨环境调试，可通过以下环境变量覆盖：
-
-| 环境变量 | 作用 | 默认值 |
+| Trigger | Action | Details |
 | --- | --- | --- |
-| `ORCA_BOT_GRAPH_BOTS_DIR` | 本地 Bot 配置根目录 | `~/.orca/bots` |
-| `ORCA_BOT_GRAPH_DATA_DIR` | Orca SQLite 数据目录 | `~/Library/Application Support/orca` |
-| `ORCA_BOT_GRAPH_HOME_DIR` | 家目录工作区匹配路径 | `os.homedir()` |
-| `ORCA_BOT_GRAPH_PLUGIN_DIR` | 显式指定插件源码锚点目录 | 动态推导插件目录 / 识别 `orca-plugin.json` |
+| **Bottom-left Status Bar** (`Bot 图谱`) | Open Full-Canvas Graph | Single visible UI entry point showing live active / pending-decision counts |
+| **`⌘⇧B`** (macOS) / **`Ctrl+Shift+B`** (Win/Linux) | `bot-task-graph.openFullGraph` | Open or jump directly to the full-canvas Bot Task Graph |
+| **Command Palette** | `bot-task-graph.refresh` | Force-refresh local Bot and orchestration snapshots |
 
-## 本地开发与校验
+**Canvas Controls**: Drag to pan · Scroll to zoom · Click any task card to expand its execution chain in place · Click any Bot, Worker step, Q&A pill, or PR card to open the slide-over detail drawer · Double-click empty canvas to fit the full graph · Press `Esc` to close popovers or the drawer.
 
-由于 `.orca/` 目录不会被提交到 Git，首次克隆仓库后请**先执行 `orca plugin types . --json`** 生成 `.orca/types/` 类型声明（`tsconfig.json` 依赖 `./.orca/types/tsconfig.json`），再运行校验与测试：
+## Permissions & Privacy
+
+> **Privacy Guarantee**: Bot Task Graph runs **100% locally** inside your Orca instance. It makes **zero outbound network requests**, uploads **zero data**, and collects **zero telemetry or analytics**.
+
+Execution profile: `trusted-worker` (`engines.orca >= 1.4.300`)
+
+| Capability | Exact Purpose |
+| --- | --- |
+| `workspace:read` | Read workspace metadata to associate Bots with workspaces, subscribe to workspace changes for graph refreshes, and pick a safe anchor location (`~`). |
+| `workspace:write` | Strictly used for `editor.open` (opening the `.botgraph` full-canvas view), `workspace.open` (jumping to a Bot's workspace on click), and `terminal.focus` (focusing a Worker terminal on click). Never modifies your source code. |
+| `agent:read` | Subscribe to `agent.status.changed` events to refresh live Bot & Worker status automatically. |
+| `notifications:show` | Surface clear error notifications if opening the graph fails (never fails silently). |
+| `storage:own` | Persist lightweight plugin UI preferences (such as cross-bot line visibility and filter state) inside the plugin's isolated storage. |
+
+## Environment Variables & Default Paths
+
+By default, the plugin reads local macOS Orca directories in read-only mode. You can override paths for custom setups or local testing:
+
+| Environment Variable | Purpose | Default |
+| --- | --- | --- |
+| `ORCA_BOT_GRAPH_BOTS_DIR` | Local Bot configuration directory | `~/.orca/bots` |
+| `ORCA_BOT_GRAPH_DATA_DIR` | Orca SQLite data directory | `~/Library/Application Support/orca` |
+| `ORCA_BOT_GRAPH_HOME_DIR` | Home directory workspace matcher | `os.homedir()` |
+| `ORCA_BOT_GRAPH_PLUGIN_DIR` | Explicit plugin root override | Auto-resolved via `orca-plugin.json` |
+
+## Development & License
+
+Because `.orca/` is excluded from Git, generate Orca plugin TypeScript definitions first after cloning, then run the full official validation suite:
 
 ```sh
+git clone https://github.com/KoJun233/orca-bot-task-graph.git
+cd orca-bot-task-graph
 orca plugin types . --json
 orca plugin validate . --json
 orca plugin test . --json
@@ -64,6 +101,4 @@ orca plugin check . --json
 orca plugin inspect . --json
 ```
 
-## 开源协议
-
-本项目基于 [MIT License](./LICENSE) 开源。
+Released under the [MIT License](./LICENSE) © 2026 [KoJun233](https://github.com/KoJun233).
