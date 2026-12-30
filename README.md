@@ -33,8 +33,8 @@
 
 | Light Theme | Dark Theme |
 | :---: | :---: |
-| ![Full-canvas 3-column Bot topology (Light)](./media/screenshot-overview-light.png)<br /><sub><b>Full-canvas 3-column Bot topology</b> — all Bots, left-corridor cross-bot arcs, grouped Worker steps & PR output</sub> | ![In-place multi-chain expansion (Dark)](./media/screenshot-multi-dark.png)<br /><sub><b>In-place multi-chain expansion</b> — multiple tasks expanded side by side with vertical Worker containers & Q&A pills</sub> |
-| ![Multi-facet composite filter popover (Light)](./media/screenshot-filter-light.png)<br /><sub><b>Multi-facet composite filter popover</b> — status, Bot, feature AND filters, hide-idle toggle & live hit counts</sub> | ![Lineage focus & slide-over Q&A detail inspector (Dark)](./media/screenshot-detail-dark.png)<br /><sub><b>Lineage focus & detail inspector</b> — highlighted Bot-to-PR path alongside full Q&A transcript & timeline</sub> |
+| ![Full English UI & 3-column Bot topology with auto Minimap (Light)](./media/screenshot-overview-light.png)<br /><sub><b>Full English UI & auto show/hide Minimap</b> — auto-follows <code>orca.locale</code> with 3-column Bot topology, grouped Worker steps, PR quick-open & bottom-right eagle-eye Minimap</sub> | ![Cross-bot arc hover spotlight & dimming (Dark)](./media/screenshot-multi-dark.png)<br /><sub><b>Cross-bot hover spotlight & dimming</b> — hovering a left-corridor Handoff arc dims unrelated nodes, highlights both collaborating Bots & tasks, and pops a summary card</sub> |
+| ![Display Settings with language switcher and PNG/MD export (Light)](./media/screenshot-display-light.png)<br /><sub><b>Display Settings, language switch & 1-click export</b> — switch <code>Auto / 中文 / EN</code>, toggle cross-bot arcs, and export 2× PNG snapshots or Markdown review reports</sub> | ![PR detail drawer with browser open & drawer-aware Minimap (Dark)](./media/screenshot-detail-dark.png)<br /><sub><b>One-click browser PR open & drawer-aware Minimap</b> — open verified PR/MR links directly from the detail drawer while the Minimap shifts cleanly clear of the drawer</sub> |
 
 ## Installation
 

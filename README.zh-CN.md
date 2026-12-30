@@ -33,8 +33,8 @@
 
 | 浅色主题（Light） | 深色主题（Dark） |
 | :---: | :---: |
-| ![浅色主题全画布三级横向拓扑](./media/screenshot-overview-light.png)<br /><sub><b>全画布三级横向拓扑</b> — 全部 Bot、跨 Bot 左侧外廊弧线、同 Worker 多步竖排与 PR 产出</sub> | ![深色主题多任务原地同时展开](./media/screenshot-multi-dark.png)<br /><sub><b>多任务原地同时展开</b> — 多条任务链路并行对比、竖排 Worker 容器与紧凑问答胶囊</sub> |
-| ![浅色主题多维复合筛选弹窗](./media/screenshot-filter-light.png)<br /><sub><b>多维复合筛选弹窗</b> — 状态/Bot/特征 AND 组合过滤、隐藏空闲 Bot 开关与实时命中统计</sub> | ![深色主题路径聚焦与右侧问答详情抽屉](./media/screenshot-detail-dark.png)<br /><sub><b>路径聚焦与完整详情抽屉</b> — 上下游高亮链路叠加右侧滑出式问答对话、上下游跳转与时间线</sub> |
+| ![浅色主题全英文自动切换与右下角自动显隐鹰眼小地图](./media/screenshot-overview-light.png)<br /><sub><b>全英文自动切换与鹰眼小地图</b> — 自动跟随 <code>orca.locale</code> 切换全英文界面，同屏展示三级横向拓扑、分组 Worker、PR 直开与右下角自动显隐小地图</sub> | ![深色主题跨 Bot 协作弧线悬浮聚焦压暗](./media/screenshot-multi-dark.png)<br /><sub><b>跨 Bot 悬浮聚焦压暗与协作摘要</b> — 悬浮左侧外廊派发弧线自动压暗无关节点，精准点亮协作双方 Bot/任务并弹出摘要卡</sub> |
+| ![浅色主题显示设置语言切换与 PNG/MD 一键导出](./media/screenshot-display-light.png)<br /><sub><b>显示设置、语言切换与一键导出</b> — 内置 <code>自动 / 中文 / EN</code> 三态切换、跨 Bot 连线开关，以及 2× 高清图谱 PNG 与复盘 Markdown 一键导出</sub> | ![深色主题抽屉一键浏览器直开 PR 与小地图自动避让](./media/screenshot-detail-dark.png)<br /><sub><b>抽屉一键直开 PR 与小地图自动避让</b> — 聚焦完整交付链路，在右侧抽屉一键浏览器直开 PR/MR 链接，同时鹰眼小地图自动左移避让抽屉</sub> |
 
 ## 安装方式
 

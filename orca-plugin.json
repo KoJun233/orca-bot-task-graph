@@ -19,26 +19,26 @@
   "screenshots": [
     {
       "path": "media/screenshot-overview-light.png",
-      "alt": "Light theme 3-column Bot task topology showing all Bots, cross-bot handoff/sync/question arcs, task cards, grouped Worker steps, Subagent, and PR #142.",
-      "caption": "Full-canvas 3-column Bot topology with cross-bot arcs (Light)",
+      "alt": "Light theme English UI auto-following orca.locale: 3-column Bot topology, cross-bot arcs, grouped Workers, PR quick-open, and auto show/hide Minimap.",
+      "caption": "Full English UI, 3-column Bot topology & auto show/hide Minimap (Light)",
       "theme": "light"
     },
     {
       "path": "media/screenshot-multi-dark.png",
-      "alt": "Dark theme canvas with two tasks expanded side by side, showing grouped vertical Worker containers, compact Q&A pills, a pending decision, and PR #142/#144.",
-      "caption": "In-place multi-chain expansion with grouped Workers & Q&A pills (Dark)",
+      "alt": "Dark theme Chinese UI hovering a left-corridor cross-bot Handoff arc, dimming unrelated nodes while showing the summary card and bottom-right Minimap.",
+      "caption": "Cross-bot arc hover spotlight, dimming & collaboration summary (Dark)",
       "theme": "dark"
     },
     {
-      "path": "media/screenshot-filter-light.png",
-      "alt": "Light theme canvas with the composite filter popover open, combining status chips, Bot filters, Q&A feature filters, hide-idle toggle, and live hit counts.",
-      "caption": "Multi-facet composite filter popover with live hit counts (Light)",
+      "path": "media/screenshot-display-light.png",
+      "alt": "Light theme Display Settings popover with cross-bot arcs toggle, Auto/中文/EN language switcher, one-click 2x PNG and Markdown export, and Minimap.",
+      "caption": "Display Settings with Auto/中文/EN switcher & PNG/MD export (Light)",
       "theme": "light"
     },
     {
       "path": "media/screenshot-detail-dark.png",
-      "alt": "Dark theme canvas highlighting the focused Bot-to-PR lineage beside the slide-over detail drawer showing a full Q&A decision transcript and timeline.",
-      "caption": "Lineage focus highlight & slide-over Q&A detail inspector (Dark)",
+      "alt": "Dark theme English UI with focused Bot-to-PR lineage, PR detail drawer offering one-click Open in Browser, and Minimap auto-shifted clear of the drawer.",
+      "caption": "One-click browser PR open & drawer-aware auto-shifting Minimap (Dark)",
       "theme": "dark"
     }
   ],
