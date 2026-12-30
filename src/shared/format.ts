@@ -182,6 +182,9 @@ export function localizeEdgeLabel(
 ): string | undefined {
   if (!rawLabel) return undefined
   if (locale === 'zh-CN') return rawLabel
+  if (rawLabel === '审查') return 'Review'
+  if (rawLabel === '交接') return 'Handoff'
+  if (rawLabel === '并行') return 'Parallel'
   const base = edgeKindLabel(kind, 'en')
   if (
     kind === 'follow_up' ||

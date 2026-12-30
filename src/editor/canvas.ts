@@ -14,8 +14,13 @@ import type {
   SidebarSide,
   TaskGraph,
   TimeRange,
-  WorkerContainerItem
+  WorkerCollabMode,
+  WorkerContainerItem,
+  WorkerRole,
+  WorkerSessionSummary,
+  WorkerStepTransition
 } from '../protocol.ts'
+import { getWorkerVisualSlot } from '../worker-collab.ts'
 import {
   computeFilterOptionCounts,
   computeUnifiedFocusViewport,
@@ -56,8 +61,10 @@ import {
   formatEmptyQueryTitle,
   formatFilterHitSummary,
   formatIdleDividerLabel,
+  formatSingleSessionCountLabel,
   formatTopbarStats,
   formatWorkerFoldPillLabel,
+  formatWorkerParticipationSummary,
   LOCAL_LANGUAGE_STORAGE_KEY,
   normalizeLanguagePref,
   pluralEn,
@@ -109,6 +116,7 @@ import {
   renderHtmlEdgePill,
   resolveTooltipClickTrigger
 } from './tooltip-ui.ts'
+import { computeWheelCameraAction, isScrollableOverlayTarget } from './wheel-nav.ts'
 
 // ==================== DOM References ====================
 const brandTitleEl = document.getElementById('brand-title') as HTMLElement
@@ -1719,7 +1727,7 @@ function buildUnifiedEdgePath(
     }
   }
 
-  if (edge.kind !== 'flow' && to.y >= from.y + from.height - 2) {
+  if ((edge.kind !== 'flow' || edge.parallelWorker) && to.y >= from.y + from.height - 2) {
     const trunkX = from.x + L2_TRUNK_OFFSET_X
     const y1 = from.y + from.height
     const x2 = to.x - 1
@@ -1899,6 +1907,32 @@ function renderTaskCard(task: UnifiedTaskNode): string {
   `
 }
 
+function workerRoleIconSvg(role: WorkerRole | undefined, size = 11.5): string {
+  if (role === 'review') {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></svg>`
+  }
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M8 9.5 10.8 12 8 14.5M12.5 14.5H16"/></svg>`
+}
+
+function handoffHeaderIconSvg(size = 13): string {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4l4 4-4 4"/><path d="M3 8h18"/><path d="M7 20l-4-4 4-4"/><path d="M21 16H3"/></svg>`
+}
+
+function formatWorkerBadgeText(
+  index: number,
+  role: WorkerRole | undefined,
+  locale: ResolvedLocale,
+  includeDevLabel = false
+): string {
+  if (role === 'review') {
+    return `W${index} · ${t(locale, 'workerRoleReview')}`
+  }
+  if (includeDevLabel) {
+    return `W${index} · ${t(locale, 'workerRoleDev')}`
+  }
+  return `W${index}`
+}
+
 function renderWorkerContainerNode(
   node: GraphNode,
   anchoredGroupCounts?: ReadonlyMap<string, number>
@@ -1910,10 +1944,22 @@ function renderWorkerContainerNode(
   const durText = node.durationMs ? formatDuration(node.durationMs) : ''
   const pulseClass = node.status === 'working' ? 'pulse' : ''
   const isDirectSelected = node.id === selectedNodeId
+  const collabMode = node.workerCollabMode ?? 'single_session'
+  const isPingPong = collabMode === 'pingpong_handoff' && (node.workerSessions?.length ?? 0) >= 2
+  const isSingleSession = collabMode === 'single_session'
+  const isMultiDistinctBox =
+    (collabMode === 'serial_relay' || collabMode === 'parallel_workers') &&
+    node.workerIndex !== undefined
+  const containerSlot = isMultiDistinctBox
+    ? getWorkerVisualSlot(node.workerIndex, node.workerRole)
+    : undefined
+
   const classes = [
     'g-node',
     'kind-worker',
     'kind-worker-container',
+    isPingPong ? 'is-pingpong-handoff' : '',
+    isMultiDistinctBox ? 'is-indexed-worker' : '',
     node.isCurrent ? 'is-current' : '',
     node.workerIsFolded ? 'is-folded' : '',
     isDirectSelected ? 'selected' : ''
@@ -1921,10 +1967,46 @@ function renderWorkerContainerNode(
     .filter(Boolean)
     .join(' ')
 
-  const headerTitle = node.workerGroupLabel
-    ? `Worker · ${node.workerGroupLabel}`
-    : t(locale, 'workerContainerDefaultTitle')
-  const countPillText = isEn ? `${stepCount} ${pluralEn(stepCount, 'step')}` : `共 ${stepCount} 轮`
+  const workerSessions = node.workerSessions ?? []
+  const headerTitle = isPingPong
+    ? isEn
+      ? `${t(locale, 'workerHandoffHeaderPrefix')} · ${workerSessions.length} Workers`
+      : `${t(locale, 'workerHandoffHeaderPrefix')} · ${workerSessions.length} Worker`
+    : isMultiDistinctBox
+      ? node.workerGroupLabel ?? t(locale, 'workerContainerDefaultTitle')
+      : node.workerGroupLabel
+        ? `Worker · ${node.workerGroupLabel}`
+        : t(locale, 'workerContainerDefaultTitle')
+
+  const countPillText = isSingleSession
+    ? formatSingleSessionCountLabel(locale, stepCount)
+    : isEn
+      ? `${stepCount} ${pluralEn(stepCount, 'step')}`
+      : `${stepCount} 轮`
+
+  const countPillHtml = isSingleSession
+    ? `<span class="wc-count-pill is-single-session-pill"
+             data-session-badge="true"
+             data-node-id="${escapeHtml(node.id)}"
+             data-session-short="${escapeHtml(node.shortSessionId ?? '')}"
+             data-session-worktree="${escapeHtml(node.workerGroupLabel ?? '')}"
+             data-session-steps="${stepCount}"
+             data-session-dur="${escapeHtml(durText)}"
+             tabindex="0">${escapeHtml(countPillText)}</span>`
+    : `<span class="wc-count-pill">${escapeHtml(countPillText)}</span>`
+
+  const multiHeaderBadgeHtml =
+    isMultiDistinctBox && node.workerIndex !== undefined
+      ? `<span class="wc-worker-tag"
+               data-w-slot="${containerSlot}"
+               data-worker-tip="true"
+               data-worker-container-id="${escapeHtml(node.id)}"
+               data-worker-session-key="${escapeHtml(node.workerSessionKey ?? '')}"
+               tabindex="0">${workerRoleIconSvg(node.workerRole, 11)}<span>${escapeHtml(
+                 formatWorkerBadgeText(node.workerIndex, node.workerRole, locale, false)
+               )}</span></span>`
+      : ''
+
   const collapseMiddleBtnHtml =
     node.workerCanFold && !node.workerIsFolded
       ? `<button type="button"
@@ -1933,12 +2015,38 @@ function renderWorkerContainerNode(
                  title="${escapeHtml(t(locale, 'workerCollapseMiddleTitle'))}">${escapeHtml(t(locale, 'workerCollapseMiddle'))}</button>`
       : ''
 
+  const sessionLegendHtml = isPingPong
+    ? `
+      <div class="wc-legend-bar" aria-label="${escapeHtml(t(locale, 'workerHandoffHeaderPrefix'))}">
+        ${workerSessions
+          .map((sess) => {
+            const slot = getWorkerVisualSlot(sess.index, sess.role)
+            const chipLabel = formatWorkerBadgeText(sess.index, sess.role, locale, true)
+            return `
+              <span class="wc-legend-chip"
+                    data-worker-legend="true"
+                    data-worker-container-id="${escapeHtml(node.id)}"
+                    data-worker-session-key="${escapeHtml(sess.sessionKey)}"
+                    data-w-slot="${slot}"
+                    tabindex="0">
+                ${workerRoleIconSvg(sess.role, 10.5)}
+                <span>${escapeHtml(chipLabel)}</span>
+                <span class="wc-legend-cnt">${sess.stepCount}</span>
+              </span>
+            `
+          })
+          .join('')}
+      </div>
+    `
+    : ''
+
   const renderInnerItem = (item: WorkerContainerItem): string => {
     if (item.kind === 'collapsed_group') {
       const foldLabel = formatWorkerFoldPillLabel(
         locale,
         item.hiddenStepCount,
-        item.hiddenQaCount
+        item.hiddenQaCount,
+        item.hiddenWorkerCount
       )
       const anchoredCnt = anchoredGroupCounts?.get(item.id) ?? 0
       const hasAnchored = anchoredCnt > 0
@@ -1961,15 +2069,37 @@ function renderWorkerContainerNode(
       const isStepSel = s.id === selectedNodeId
       const isStepCurrent = s.status === 'working'
       const isSearchHit = Boolean(item.isSearchMatch)
+      const stepSlot = isPingPong ? getWorkerVisualSlot(s.workerIndex, s.workerRole) : undefined
+      const isSwitch = isPingPong && Boolean(s.isSessionSwitch)
+      const isNew = isPingPong && Boolean(s.isNewWorker)
+      const stepChipHtml =
+        isPingPong && s.workerIndex !== undefined
+          ? `<span class="wc-step-wchip"
+                   data-worker-tip="true"
+                   data-worker-container-id="${escapeHtml(node.id)}"
+                   data-worker-session-key="${escapeHtml(s.workerSessionKey ?? '')}"
+                   data-step-node-id="${escapeHtml(s.id)}"
+                   data-w-slot="${stepSlot}"
+                   tabindex="0">${workerRoleIconSvg(s.workerRole, 10.5)}<span>W${s.workerIndex}</span></span>`
+          : ''
+      const newBadgeText =
+        s.workerRole === 'review' ? t(locale, 'workerNewReviewBadge') : t(locale, 'workerNewBadge')
+      const newBadgeHtml = isNew
+        ? `<span class="wc-step-new-tag" data-w-slot="${stepSlot}">${escapeHtml(newBadgeText)}</span>`
+        : ''
       return `
         <button type="button"
-                class="wc-step ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''} ${isSearchHit ? 'is-search-match' : ''}"
+                class="wc-step ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''} ${isSearchHit ? 'is-search-match' : ''} ${isSwitch ? 'is-session-switch' : ''}"
                 data-inner-node-id="${escapeHtml(s.id)}"
                 data-status="${escapeHtml(s.status)}"
+                ${s.workerSessionKey ? `data-worker-session-key="${escapeHtml(s.workerSessionKey)}"` : ''}
+                ${stepSlot ? `data-w-slot="${stepSlot}"` : ''}
                 title="${escapeHtml(s.title)}">
+          ${stepChipHtml}
           <span class="wc-step-idx">#${item.index}</span>
           <span class="wc-step-title">${escapeHtml(s.title)}</span>
           <span class="wc-step-right">
+            ${newBadgeHtml}
             ${isStepCurrent ? `<span class="wc-step-live">${escapeHtml(t(locale, 'stepLiveTag'))}</span>` : ''}
             <span class="status-dot ${sPulse}" data-status="${escapeHtml(s.status)}"></span>
             ${sDur ? `<span class="wc-step-dur">${escapeHtml(sDur)}</span>` : ''}
@@ -2068,6 +2198,7 @@ function renderWorkerContainerNode(
          data-node-id="${escapeHtml(node.id)}"
          data-status="${escapeHtml(node.status)}"
          data-worker-container="true"
+         ${containerSlot ? `data-w-slot="${containerSlot}"` : ''}
          style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
       <div class="wc-head"
            role="button"
@@ -2076,9 +2207,13 @@ function renderWorkerContainerNode(
            data-node-id="${escapeHtml(node.id)}"
            title="${escapeHtml(t(locale, 'workerContainerHeadTitle'))}">
         <span class="wc-head-left">
-          <span class="wc-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
+          ${
+            multiHeaderBadgeHtml
+              ? multiHeaderBadgeHtml
+              : `<span class="wc-icon" aria-hidden="true">${isPingPong ? handoffHeaderIconSvg(13) : nodeIconSvg(node)}</span>`
+          }
           <span class="wc-name">${escapeHtml(headerTitle)}</span>
-          <span class="wc-count-pill">${escapeHtml(countPillText)}</span>
+          ${countPillHtml}
           ${collapseMiddleBtnHtml}
         </span>
         <span class="wc-head-right">
@@ -2086,6 +2221,7 @@ function renderWorkerContainerNode(
           ${durText ? `<span class="wc-dur">${escapeHtml(durText)}</span>` : ''}
         </span>
       </div>
+      ${sessionLegendHtml}
       <div class="wc-body">${bodyParts.join('')}</div>
     </div>
   `
@@ -2170,10 +2306,32 @@ function renderChainNode(
   const kindLabel = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
   const termKey = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
   const helpHtml = termKey && node.kind !== 'item' ? renderHelpDot(termKey, '', locale) : ''
+  const isIndexedSingleWorker =
+    node.kind === 'worker' &&
+    !node.isSubWorker &&
+    (node.workerCollabMode === 'serial_relay' || node.workerCollabMode === 'parallel_workers') &&
+    node.workerIndex !== undefined
+  const singleWorkerSlot = isIndexedSingleWorker
+    ? getWorkerVisualSlot(node.workerIndex, node.workerRole)
+    : undefined
+
   const headBadge =
     node.kind === 'item' && node.itemNumber
       ? `<span class="node-num">#${node.itemNumber}</span><span>${escapeHtml(kindLabel)}</span>`
-      : `<span>${escapeHtml(kindLabel)}</span>${helpHtml}`
+      : isIndexedSingleWorker && node.workerIndex !== undefined
+        ? `<span class="wc-worker-tag is-card-tag"
+                 data-w-slot="${singleWorkerSlot}"
+                 data-worker-tip="true"
+                 data-step-node-id="${escapeHtml(node.id)}"
+                 data-worker-session-key="${escapeHtml(node.workerSessionKey ?? '')}"
+                 tabindex="0">${workerRoleIconSvg(node.workerRole, 10.5)}<span>${escapeHtml(
+                   formatWorkerBadgeText(node.workerIndex, node.workerRole, locale, false)
+                 )}</span></span>${
+                   node.workerGroupLabel
+                     ? `<span class="node-worker-wt">${escapeHtml(node.workerGroupLabel)}</span>`
+                     : ''
+                 }`
+        : `<span>${escapeHtml(kindLabel)}</span>${helpHtml}`
 
   const validHttpLinks = node.links.filter((l) => isHttpUrl(l.ref))
   const primaryExtLink = node.milestoneKind === 'link' ? validHttpLinks[0] : undefined
@@ -2196,6 +2354,8 @@ function renderChainNode(
     leftChip = `<span class="node-chip">${
       isEn ? `${node.links.length} ${pluralEn(node.links.length, 'link')}` : `${node.links.length} 项链接`
     }</span>`
+  } else if (isIndexedSingleWorker && node.shortSessionId) {
+    leftChip = `<span class="node-chip is-session-chip">${escapeHtml(node.shortSessionId)}</span>`
   }
 
   // Localize multi-link milestone title cleanly when in English
@@ -2221,6 +2381,7 @@ function renderChainNode(
   const classes = [
     'g-node',
     `kind-${node.kind}`,
+    isIndexedSingleWorker ? 'is-indexed-worker' : '',
     node.isCurrent ? 'is-current' : '',
     node.id === selectedNodeId ? 'selected' : ''
   ]
@@ -2231,12 +2392,13 @@ function renderChainNode(
     <div class="${classes}"
          data-node-id="${escapeHtml(node.id)}"
          data-status="${escapeHtml(node.status)}"
+         ${singleWorkerSlot ? `data-w-slot="${singleWorkerSlot}"` : ''}
          ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
          ${node.crossKind ? `data-cross-kind="${escapeHtml(node.crossKind)}"` : ''}
          style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
       ${currentTag}
       <div class="node-head">
-        <span class="node-kind-row">${nodeIconSvg(node)}${headBadge}</span>
+        <span class="node-kind-row">${isIndexedSingleWorker ? '' : nodeIconSvg(node)}${headBadge}</span>
         <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
       </div>
       <div class="node-title">${escapeHtml(displayTitle)}</div>
@@ -2504,6 +2666,16 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
           })
         )
       } else if (edge.category === 'chain' && shouldShowEdgeLabel(edge, fromKind)) {
+        const isRelay = Boolean(edge.handoffRole)
+        const isParallel = Boolean(edge.parallelWorker)
+        const extraClass =
+          edge.handoffRole === 'review'
+            ? 'is-worker-relay is-review-relay'
+            : edge.handoffRole === 'handoff'
+              ? 'is-worker-relay'
+              : isParallel
+                ? 'is-parallel-worker'
+                : undefined
         edgeLabelParts.push(
           renderHtmlEdgePill({
             edgeId: edge.id,
@@ -2511,6 +2683,8 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
             kind: edge.kind,
             labelX,
             labelY,
+            compact: isRelay || isParallel,
+            extraClass,
             locale
           })
         )
@@ -2537,7 +2711,10 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
         'edge-group',
         isActiveFlow ? 'is-active-flow' : '',
         edge.isExpandedBranch ? 'is-expanded-branch' : '',
-        isCrossCorridor ? 'is-cross-corridor' : ''
+        isCrossCorridor ? 'is-cross-corridor' : '',
+        edge.handoffRole ? 'is-worker-relay' : '',
+        edge.handoffRole === 'review' ? 'is-review-relay' : '',
+        edge.parallelWorker ? 'is-parallel-worker' : ''
       ]
         .filter(Boolean)
         .join(' ')
@@ -3471,6 +3648,32 @@ function renderNodeInspector(nodeId: string): void {
       val: node.model ?? node.agent ?? '—'
     })
   }
+  if (node.kind === 'worker' && node.shortSessionId) {
+    metaItems.push({
+      label: t(locale, 'inspectorMetaSessionId'),
+      val: node.shortSessionId
+    })
+  }
+  if (node.kind === 'worker' && node.workerGroupLabel) {
+    metaItems.push({
+      label: t(locale, 'inspectorMetaWorkspace'),
+      val: node.workerGroupLabel
+    })
+  }
+  if (node.kind === 'worker' && node.workerCollabMode) {
+    const modeKey =
+      node.workerCollabMode === 'serial_relay'
+        ? 'collabModeSerial'
+        : node.workerCollabMode === 'pingpong_handoff'
+          ? 'collabModePingPong'
+          : node.workerCollabMode === 'parallel_workers'
+            ? 'collabModeParallel'
+            : 'collabModeSingle'
+    metaItems.push({
+      label: t(locale, 'inspectorMetaCollabMode'),
+      val: t(locale, modeKey)
+    })
+  }
   if (node.itemNumber && !isQaNode) {
     metaItems.push({ label: t(locale, 'inspectorMetaTaskNumber'), val: `#${node.itemNumber}` })
   }
@@ -3540,11 +3743,22 @@ function renderNodeInspector(nodeId: string): void {
                 if (item.kind === 'step') {
                   const s = item.node
                   const dur = s.durationMs ? formatDuration(s.durationMs) : statusLabel(s.status, locale)
+                  const isMultiStep =
+                    node.workerCollabMode === 'pingpong_handoff' && s.workerIndex !== undefined
+                  const wTag = isMultiStep
+                    ? `<span class="rel-wchip" data-w-slot="${getWorkerVisualSlot(s.workerIndex, s.workerRole)}">W${s.workerIndex}${s.workerRole === 'review' ? `·${escapeHtml(t(locale, 'workerRoleReview'))}` : ''}</span>`
+                    : ''
+                  const newTag =
+                    isMultiStep && s.isNewWorker
+                      ? `<span class="rel-new-tag">${escapeHtml(t(locale, 'workerNewBadge'))}</span>`
+                      : ''
                   return `
                     <button class="rel-chip" type="button" data-jump-node="${escapeHtml(s.id)}">
                       <span class="rel-main">
                         <span class="status-dot" data-status="${escapeHtml(s.status)}"></span>
+                        ${wTag}
                         <span class="rel-title">#${item.index} ${escapeHtml(s.title)}</span>
+                        ${newTag}
                       </span>
                       <span class="rel-edge-tag">${escapeHtml(dur)}</span>
                     </button>
@@ -4387,6 +4601,170 @@ function showQaOverviewForTarget(target: Element | null): void {
   qaPopover.showForNode(trigger, found.node)
 }
 
+let activeWorkerHoverTrigger: HTMLElement | null = null
+
+function clearWorkerHoverHighlight(): void {
+  activeWorkerHoverTrigger = null
+  nodesLayer.querySelectorAll('.has-worker-highlight').forEach((el) => {
+    el.classList.remove('has-worker-highlight')
+  })
+  nodesLayer.querySelectorAll('.is-worker-match, .is-worker-dim').forEach((el) => {
+    el.classList.remove('is-worker-match', 'is-worker-dim')
+  })
+}
+
+function applyWorkerHighlight(containerId: string, sessionKey: string): void {
+  clearWorkerHoverHighlight()
+  if (!containerId || !sessionKey) return
+  const containerEl = nodesLayer.querySelector<HTMLElement>(
+    `.kind-worker-container[data-node-id="${CSS.escape(containerId)}"]`
+  )
+  if (!containerEl) return
+  containerEl.classList.add('has-worker-highlight')
+  containerEl.querySelectorAll<HTMLElement>('.wc-step').forEach((stepEl) => {
+    if (stepEl.dataset.workerSessionKey === sessionKey) {
+      stepEl.classList.add('is-worker-match')
+    } else {
+      stepEl.classList.add('is-worker-dim')
+    }
+  })
+  containerEl.querySelectorAll<HTMLElement>('.wc-legend-chip').forEach((chipEl) => {
+    if (chipEl.dataset.workerSessionKey === sessionKey) {
+      chipEl.classList.add('is-worker-match')
+    } else {
+      chipEl.classList.add('is-worker-dim')
+    }
+  })
+}
+
+function lookupWorkerContextForHover(
+  containerId: string | undefined,
+  stepNodeId: string | undefined,
+  sessionKey: string | undefined
+): {
+  summary?: WorkerSessionSummary
+  stepNode?: GraphNode
+  containerNode?: GraphNode
+} {
+  if (!currentUnifiedGraph) return {}
+  let containerNode: GraphNode | undefined
+  let stepNode: GraphNode | undefined
+  for (const cn of currentUnifiedGraph.chainNodes) {
+    if (containerId && cn.id === containerId) {
+      containerNode = cn.node
+    }
+    if (stepNodeId && cn.id === stepNodeId) {
+      stepNode = cn.node
+    }
+    if (stepNodeId && cn.node.isWorkerContainer) {
+      const items = cn.node.allContainerItems ?? cn.node.containerItems ?? []
+      const hit = items.find((it) => it.kind === 'step' && it.nodeId === stepNodeId)
+      if (hit && hit.kind === 'step') {
+        stepNode = hit.node
+        containerNode = cn.node
+      }
+    }
+  }
+  const sessions = containerNode?.workerSessions ?? stepNode?.workerSessions ?? []
+  const summary = sessionKey ? sessions.find((s) => s.sessionKey === sessionKey) : sessions[0]
+  return { summary, stepNode, containerNode }
+}
+
+function workerTransitionText(
+  transition: WorkerStepTransition | undefined,
+  locale: ResolvedLocale
+): string | undefined {
+  if (transition === 'new_worker') return t(locale, 'workerTransitionNew')
+  if (transition === 'return_session') return t(locale, 'workerTransitionReturn')
+  if (transition === 'same_session') return t(locale, 'workerTransitionSame')
+  return undefined
+}
+
+function showWorkerHoverForTarget(target: Element | null): boolean {
+  const locale = getLocale()
+  const sessionBadge = target?.closest?.('[data-session-badge="true"]') as HTMLElement | null
+  if (sessionBadge) {
+    if (activeWorkerHoverTrigger === sessionBadge) return true
+    clearWorkerHoverHighlight()
+    activeWorkerHoverTrigger = sessionBadge
+    const shortId = sessionBadge.dataset.sessionShort || '—'
+    const wt = sessionBadge.dataset.sessionWorktree || ''
+    const steps = Number(sessionBadge.dataset.sessionSteps || '0')
+    const dur = sessionBadge.dataset.sessionDur || ''
+    const title = wt
+      ? `${locale === 'en' ? 'Single-Session Worker' : '单会话 Worker'} · ${wt}`
+      : locale === 'en'
+        ? 'Single-Session Worker'
+        : '单会话 Worker'
+    const partLine = formatWorkerParticipationSummary(locale, Math.max(1, steps), dur || undefined)
+    const bodyHtml = `
+      <div class="wtip-rows">
+        <div class="wtip-note">${escapeHtml(t(locale, 'workerSingleSessionHint'))}</div>
+        <div class="wtip-meta"><code>session: ${escapeHtml(shortId)}</code>${wt ? ` · <span>${escapeHtml(wt)}</span>` : ''}</div>
+        <div class="wtip-stat">${escapeHtml(partLine)}</div>
+      </div>
+    `
+    tooltip.showCustomForElement(sessionBadge, {
+      title,
+      body: `${t(locale, 'workerSingleSessionHint')} · session: ${shortId}`,
+      bodyHtml,
+      tone: 'subworker'
+    })
+    return true
+  }
+
+  const workerTrigger = target?.closest?.(
+    '[data-worker-tip="true"], [data-worker-legend="true"]'
+  ) as HTMLElement | null
+  if (!workerTrigger) return false
+  if (activeWorkerHoverTrigger === workerTrigger) return true
+
+  const containerId = workerTrigger.dataset.workerContainerId
+  const stepNodeId = workerTrigger.dataset.stepNodeId
+  const sessionKey = workerTrigger.dataset.workerSessionKey
+  const { summary, stepNode, containerNode } = lookupWorkerContextForHover(
+    containerId,
+    stepNodeId,
+    sessionKey
+  )
+
+  const wIndex = summary?.index ?? stepNode?.workerIndex ?? containerNode?.workerIndex ?? 1
+  const wRole = summary?.role ?? stepNode?.workerRole ?? containerNode?.workerRole ?? 'worker'
+  const wt = summary?.worktreeLabel ?? stepNode?.workerGroupLabel ?? containerNode?.workerGroupLabel
+  const shortId = summary?.shortSessionId ?? stepNode?.shortSessionId ?? containerNode?.shortSessionId ?? '—'
+  const totalSteps = summary?.stepCount ?? containerNode?.workerStepsCount ?? 1
+  const totalDurMs = summary?.durationMs ?? containerNode?.durationMs ?? stepNode?.durationMs
+  const durStr = totalDurMs !== undefined && totalDurMs > 0 ? formatDuration(totalDurMs) : undefined
+  const roleFull = wRole === 'review' ? t(locale, 'workerRoleReviewFull') : t(locale, 'workerRoleDevFull')
+  const title = wt ? `W${wIndex} · ${roleFull} · ${wt}` : `W${wIndex} · ${roleFull}`
+  const transLabel = stepNode ? workerTransitionText(stepNode.workerStepTransition, locale) : undefined
+  const statLine = formatWorkerParticipationSummary(locale, totalSteps, durStr)
+  const slot = getWorkerVisualSlot(wIndex, wRole)
+  const tone = wRole === 'review' ? 'subagent' : slot === 3 ? 'sync' : slot === 4 ? 'handoff' : 'subworker'
+
+  if (containerId && sessionKey) {
+    applyWorkerHighlight(containerId, sessionKey)
+  } else {
+    clearWorkerHoverHighlight()
+  }
+  activeWorkerHoverTrigger = workerTrigger
+
+  const bodyHtml = `
+    <div class="wtip-rows">
+      ${transLabel ? `<div class="wtip-rel"><span class="wtip-rel-pill" data-w-slot="${slot}">${escapeHtml(transLabel)}</span></div>` : ''}
+      <div class="wtip-meta"><code>session: ${escapeHtml(shortId)}</code>${wt ? ` · <span>${escapeHtml(wt)}</span>` : ''}</div>
+      <div class="wtip-stat">${escapeHtml(statLine)}</div>
+    </div>
+  `
+  tooltip.showCustomForElement(workerTrigger, {
+    title,
+    body: `${title} · session: ${shortId} · ${statLine}`,
+    bodyHtml,
+    tone
+  })
+  return true
+}
+
 const handleNodeEnter = (ev: Event): void => {
   const target = ev.target as Element | null
   const card = target?.closest?.('.g-node') as HTMLElement | null
@@ -4399,12 +4777,31 @@ const handleNodeEnter = (ev: Event): void => {
     hoveredNodeId = nextId
     updateFocusHighlight()
   }
+  if (showWorkerHoverForTarget(target)) {
+    qaPopover.hide()
+    return
+  }
   showQaOverviewForTarget(target)
 }
 
 const handleNodeLeave = (ev: Event): void => {
   const prevTarget = ev.target as Element | null
   const related = (ev as MouseEvent).relatedTarget as Element | null
+  const prevWorkerTrigger = prevTarget?.closest?.(
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+  ) as HTMLElement | null
+  const nextWorkerTrigger = related?.closest?.(
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+  ) as HTMLElement | null
+  if (prevWorkerTrigger && prevWorkerTrigger !== nextWorkerTrigger) {
+    if (nextWorkerTrigger) {
+      showWorkerHoverForTarget(nextWorkerTrigger)
+    } else {
+      clearWorkerHoverHighlight()
+      tooltip.hide(false)
+    }
+  }
+
   const prevTrigger = prevTarget?.closest?.('.qa-pill-trigger') as HTMLElement | null
   const nextTrigger = related?.closest?.('.qa-pill-trigger') as HTMLElement | null
   if (prevTrigger?.dataset.qaNodeId && prevTrigger !== nextTrigger) {
@@ -4438,12 +4835,28 @@ nodesLayer.addEventListener('focusin', (ev) => {
     hoveredNodeId = nextId
     updateFocusHighlight()
   }
+  if (showWorkerHoverForTarget(target)) {
+    qaPopover.hide()
+    return
+  }
   showQaOverviewForTarget(target)
 })
 
 nodesLayer.addEventListener('focusout', (ev) => {
-  const prevTrigger = (ev.target as Element | null)?.closest?.('.qa-pill-trigger') as HTMLElement | null
+  const prevTarget = ev.target as Element | null
   const related = (ev as FocusEvent).relatedTarget as Element | null
+  const prevWorkerTrigger = prevTarget?.closest?.(
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+  ) as HTMLElement | null
+  const nextWorkerTrigger = related?.closest?.(
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+  ) as HTMLElement | null
+  if (prevWorkerTrigger && !nextWorkerTrigger) {
+    clearWorkerHoverHighlight()
+    tooltip.hide(false)
+  }
+
+  const prevTrigger = prevTarget?.closest?.('.qa-pill-trigger') as HTMLElement | null
   const nextTrigger = related?.closest?.('.qa-pill-trigger') as HTMLElement | null
   if (prevTrigger?.dataset.qaNodeId && prevTrigger !== nextTrigger) {
     qaPopover.clearSuppression(prevTrigger.dataset.qaNodeId)
@@ -4459,6 +4872,8 @@ nodesLayer.addEventListener('focusout', (ev) => {
 })
 
 nodesLayer.addEventListener('mouseleave', () => {
+  clearWorkerHoverHighlight()
+  tooltip.hide(false)
   qaPopover.clearSuppression()
   qaPopover.hide()
   if (hoveredNodeId !== null) {
@@ -4643,14 +5058,43 @@ viewportEl.addEventListener('pointercancel', endPan)
 viewportEl.addEventListener(
   'wheel',
   (ev) => {
+    if (isScrollableOverlayTarget(ev.target)) return
     ev.preventDefault()
     qaPopover.hide()
     hideCrossPopover()
-    const factor = ev.deltaY < 0 ? 1.09 : 1 / 1.09
-    zoomAroundPoint(scale * factor, ev.clientX, ev.clientY, false)
+    if (activeWorkerHoverTrigger) {
+      clearWorkerHoverHighlight()
+      tooltip.hide(false)
+    }
+    const rect = viewportEl.getBoundingClientRect()
+    const action = computeWheelCameraAction({ scale, tx, ty }, ev, {
+      viewportWidth: rect.width,
+      viewportHeight: rect.height,
+      viewportLeft: rect.left,
+      viewportTop: rect.top,
+      minScale: 0.28,
+      maxScale: 2.0
+    })
+    scale = action.next.scale
+    tx = action.next.tx
+    ty = action.next.ty
+    hasManualTransform = true
+    applyTransform(false)
   },
   { passive: false }
 )
+
+// Guard Safari/WebKit gesture events on canvas so host WebView never triggers whole-page zoom
+for (const gestureEvt of ['gesturestart', 'gesturechange', 'gestureend'] as const) {
+  viewportEl.addEventListener(
+    gestureEvt,
+    (ev) => {
+      if (isScrollableOverlayTarget(ev.target)) return
+      ev.preventDefault()
+    },
+    { passive: false }
+  )
+}
 
 viewportEl.addEventListener('dblclick', (ev) => {
   if (

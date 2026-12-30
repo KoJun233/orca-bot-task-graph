@@ -114,6 +114,7 @@ export interface RawDispatch {
   progressNote?: string
   worktreeId?: string
   terminalHandle?: string
+  assigneeHandle?: string
   paneKey?: string
   originRef?: string
   creatorDispatchId?: string
@@ -1242,6 +1243,7 @@ export async function collectLocalBotData(options?: {
         progressNote: asString(r.progress_note),
         worktreeId,
         terminalHandle,
+        assigneeHandle: asString(r.assignee_handle),
         paneKey: wtr?.paneKey ?? asString(r.assignee_pane_key),
         originRef: asString(r.origin_ref),
         creatorDispatchId: asString(r.creator_dispatch_id),

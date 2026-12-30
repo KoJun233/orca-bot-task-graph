@@ -10,7 +10,16 @@ export interface HtmlEdgePillSpec {
   labelX: number
   labelY: number
   isCrossCorridor?: boolean
+  compact?: boolean
+  extraClass?: string
   locale?: ResolvedLocale
+}
+
+export interface CustomTooltipContent {
+  title: string
+  body: string
+  bodyHtml?: string
+  tone?: string
 }
 
 export interface TooltipControllerDeps {
@@ -27,6 +36,7 @@ export interface TooltipControllerDeps {
 
 export interface TooltipController {
   showForElement(anchor: Element, pin?: boolean, instant?: boolean): void
+  showCustomForElement(anchor: Element, content: CustomTooltipContent, instant?: boolean): void
   hide(force?: boolean): void
   pinByTerm(term: string, instant?: boolean): boolean
   repositionPinned(): void
@@ -59,8 +69,8 @@ export function renderHelpDot(
 
 export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
   const locale = spec.locale ?? 'zh-CN'
-  const term = edgeKindToGlossaryTerm(spec.kind)
-  const entry = lookupGlossary(term ?? spec.label, locale)
+  const term = spec.compact ? undefined : edgeKindToGlossaryTerm(spec.kind)
+  const entry = spec.compact ? undefined : lookupGlossary(term ?? spec.label, locale)
   const resolvedKey = entry?.key
   const resolvedTitle = entry?.term
   const hasHelp = Boolean(resolvedKey)
@@ -68,7 +78,9 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
     'edge-label-pill',
     `kind-${spec.kind}`,
     hasHelp ? 'has-help' : '',
-    spec.isCrossCorridor ? 'is-cross-corridor' : ''
+    spec.isCrossCorridor ? 'is-cross-corridor' : '',
+    spec.compact ? 'is-compact-pill' : '',
+    spec.extraClass ?? ''
   ]
     .filter(Boolean)
     .join(' ')
@@ -170,6 +182,36 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     tooltipEl.style.top = `${Math.round(top)}px`
   }
 
+  const showCustomForElement = (
+    anchor: Element,
+    content: CustomTooltipContent,
+    instant = false
+  ): void => {
+    if (pinnedAnchor) return
+    activeAnchor = anchor
+    tooltipTitleEl.textContent = content.title
+    if (content.bodyHtml !== undefined) {
+      tooltipBodyEl.innerHTML = content.bodyHtml
+    } else {
+      tooltipBodyEl.textContent = content.body
+    }
+    tooltipDotEl.dataset.tone = content.tone ?? 'subworker'
+    tooltipEl.classList.add('is-worker-detail')
+    tooltipEl.setAttribute('aria-hidden', 'false')
+
+    if (instant) {
+      tooltipEl.style.transition = 'none'
+    }
+    tooltipEl.style.left = '12px'
+    tooltipEl.style.top = '12px'
+    positionForAnchor(anchor)
+    tooltipEl.classList.add('visible')
+    if (instant) {
+      void tooltipEl.offsetWidth
+      tooltipEl.style.transition = ''
+    }
+  }
+
   const hide = (force = false): void => {
     if (!force && pinnedAnchor) return
     if (pinnedAnchor) {
@@ -178,6 +220,7 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     }
     activeAnchor = null
     tooltipEl.classList.remove('visible')
+    tooltipEl.classList.remove('is-worker-detail')
     tooltipEl.setAttribute('aria-hidden', 'true')
   }
 
@@ -196,6 +239,7 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
       anchor.classList.add('pinned')
     }
 
+    tooltipEl.classList.remove('is-worker-detail')
     tooltipTitleEl.textContent = entry.term
     tooltipBodyEl.textContent = entry.description
     tooltipDotEl.dataset.tone = entry.tone
@@ -230,20 +274,29 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     return false
   }
 
+  const isCustomWorkerTrigger = (target: EventTarget | null): boolean => {
+    if (!target || typeof (target as Element).closest !== 'function') return false
+    return Boolean(
+      (target as Element).closest('[data-worker-tip], [data-worker-legend], [data-session-badge]')
+    )
+  }
+
   const onHover = (ev: Event): void => {
     if (pinnedAnchor) return
+    if (isCustomWorkerTrigger(ev.target)) return
     const anchor = resolveTooltipAnchor(ev.target)
     if (anchor) {
       if (anchor !== activeAnchor) {
         showForElement(anchor, false)
       }
-    } else if (activeAnchor) {
+    } else if (activeAnchor && !isCustomWorkerTrigger(activeAnchor)) {
       hide(false)
     }
   }
 
   const onOut = (ev: Event): void => {
     if (pinnedAnchor || !activeAnchor) return
+    if (isCustomWorkerTrigger(activeAnchor)) return
     const related = (ev as MouseEvent).relatedTarget ?? null
     const nextAnchor = resolveTooltipAnchor(related)
     if (!nextAnchor) {
@@ -325,6 +378,7 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
 
   return {
     showForElement,
+    showCustomForElement,
     hide,
     pinByTerm,
     repositionPinned() {

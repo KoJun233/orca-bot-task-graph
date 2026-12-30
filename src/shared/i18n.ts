@@ -229,6 +229,31 @@ export const I18N_MESSAGES = {
     toastSidebarsRestored: '已恢复侧边栏（按 Z 进入专注）',
     toastSidebarsUnchanged: '未检测到可切换的侧边栏',
 
+    // Multi-Worker Session Precision
+    workerRoleDev: '开发',
+    workerRoleReview: '审查',
+    workerRoleDevFull: '开发 Worker',
+    workerRoleReviewFull: '审查 Worker',
+    workerSingleSessionHint: '同一 Worker 会话连续追派，无跨会话切换',
+    workerNewBadge: '新 Worker',
+    workerNewReviewBadge: '审查 · 新',
+    workerTransitionNew: '新开独立会话',
+    workerTransitionReturn: '回切原会话',
+    workerTransitionSame: '同会话追派',
+    workerSessionLabel: '会话',
+    workerWorkspaceLabel: '工作区',
+    workerRelayReview: '审查',
+    workerRelayHandoff: '交接',
+    workerParallelBadge: '并行',
+    workerHandoffHeaderPrefix: '协作交接',
+    inspectorMetaSessionId: '短会话 ID',
+    inspectorMetaWorkspace: '工作区',
+    inspectorMetaCollabMode: '协作形态',
+    collabModeSingle: '单会话追派',
+    collabModeSerial: '串行接力',
+    collabModePingPong: '回合交接',
+    collabModeParallel: '并发多 Worker',
+
     // Glossary aria
     glossaryAriaPrefix: '名词解释：'
   },
@@ -445,6 +470,31 @@ export const I18N_MESSAGES = {
     toastSidebarsRestored: 'Sidebars restored (press Z for focus mode)',
     toastSidebarsUnchanged: 'No toggleable sidebars detected',
 
+    // Multi-Worker Session Precision
+    workerRoleDev: 'Dev',
+    workerRoleReview: 'Review',
+    workerRoleDevFull: 'Dev Worker',
+    workerRoleReviewFull: 'Review Worker',
+    workerSingleSessionHint: 'Continuous follow-ups in the same Worker session (no session switch)',
+    workerNewBadge: 'New',
+    workerNewReviewBadge: 'Review · New',
+    workerTransitionNew: 'New independent session',
+    workerTransitionReturn: 'Returned to prior session',
+    workerTransitionSame: 'Same-session follow-up',
+    workerSessionLabel: 'Session',
+    workerWorkspaceLabel: 'Workspace',
+    workerRelayReview: 'Review',
+    workerRelayHandoff: 'Handoff',
+    workerParallelBadge: 'Parallel',
+    workerHandoffHeaderPrefix: 'Handoff',
+    inspectorMetaSessionId: 'Short Session ID',
+    inspectorMetaWorkspace: 'Workspace',
+    inspectorMetaCollabMode: 'Collaboration',
+    collabModeSingle: 'Single-session follow-ups',
+    collabModeSerial: 'Serial relay',
+    collabModePingPong: 'Ping-pong handoff',
+    collabModeParallel: 'Parallel Workers',
+
     // Glossary aria
     glossaryAriaPrefix: 'Glossary: '
   }
@@ -537,17 +587,45 @@ export function formatEmptyQueryTitle(
 export function formatWorkerFoldPillLabel(
   locale: ResolvedLocale,
   hiddenStepCount: number,
-  hiddenQaCount: number
+  hiddenQaCount: number,
+  hiddenWorkerCount?: number
 ): string {
+  const hasMultiWorkers = (hiddenWorkerCount ?? 0) >= 2
   if (locale === 'en') {
     const stepWord = pluralEn(hiddenStepCount, 'step')
-    return hiddenQaCount > 0
-      ? `⋯ Show ${hiddenStepCount} hidden ${stepWord} (${hiddenQaCount} Q&A) ⋯`
+    const extras: string[] = []
+    if (hasMultiWorkers) extras.push(`${hiddenWorkerCount} Workers`)
+    if (hiddenQaCount > 0) extras.push(`${hiddenQaCount} Q&A`)
+    return extras.length > 0
+      ? `⋯ Show ${hiddenStepCount} hidden ${stepWord} (${extras.join(' · ')}) ⋯`
       : `⋯ Show ${hiddenStepCount} hidden ${stepWord} ⋯`
   }
-  return hiddenQaCount > 0
-    ? `⋯ 展开中间 ${hiddenStepCount} 轮步骤（含 ${hiddenQaCount} 轮问答） ⋯`
+  const extras: string[] = []
+  if (hasMultiWorkers) extras.push(`${hiddenWorkerCount} Worker 交接`)
+  if (hiddenQaCount > 0) extras.push(`${hiddenQaCount} 轮问答`)
+  return extras.length > 0
+    ? `⋯ 展开中间 ${hiddenStepCount} 轮步骤（含 ${extras.join(' · ')}） ⋯`
     : `⋯ 展开中间 ${hiddenStepCount} 轮步骤 ⋯`
+}
+
+export function formatSingleSessionCountLabel(locale: ResolvedLocale, stepCount: number): string {
+  if (locale === 'en') {
+    return `1 session · ${stepCount} ${pluralEn(stepCount, 'step')}`
+  }
+  return `单会话 · ${stepCount} 轮`
+}
+
+export function formatWorkerParticipationSummary(
+  locale: ResolvedLocale,
+  stepCount: number,
+  durationText?: string
+): string {
+  if (locale === 'en') {
+    const base = `${stepCount} ${pluralEn(stepCount, 'step')} in this task`
+    return durationText ? `${base} · ${durationText}` : base
+  }
+  const base = `共参与 ${stepCount} 轮`
+  return durationText ? `${base} · ${durationText}` : base
 }
 
 export function formatDecisionSuccessMessage(locale: ResolvedLocale, botName: string): string {

@@ -19,7 +19,8 @@ import {
   nodeKindLabel,
   statusLabel
 } from '../shared/format.ts'
-import { formatWorkerFoldPillLabel, t } from '../shared/i18n.ts'
+import { formatSingleSessionCountLabel, formatWorkerFoldPillLabel, t } from '../shared/i18n.ts'
+import { getWorkerPaletteColors } from '../worker-collab.ts'
 import { formatQaCompactLabel } from './qa-popover.ts'
 
 export function buildExportFilename(ext: 'png' | 'md', nowMs = Date.now()): string {
@@ -205,6 +206,39 @@ export function buildReviewMarkdown(
         details.push(`Subagents: ${task.subagentCount}`)
       }
       lines.push(`- ${details.join(' · ')}`)
+
+      // Worker execution steps with multi-Worker session tags ([W1], [W2 · 审查 · 新 Worker])
+      const workerStepNodes = (tg?.nodes.filter((n) => n.kind === 'worker' && !n.isSubWorker) ?? [])
+        .slice()
+        .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
+      if (workerStepNodes.length > 0) {
+        const mode = workerStepNodes[0]?.workerCollabMode
+        const modeLabel =
+          mode === 'serial_relay'
+            ? t(locale, 'collabModeSerial')
+            : mode === 'pingpong_handoff'
+              ? t(locale, 'collabModePingPong')
+              : mode === 'parallel_workers'
+                ? t(locale, 'collabModeParallel')
+                : t(locale, 'collabModeSingle')
+        const stepHeading = isEn
+          ? `- **Worker Steps** (${modeLabel}):`
+          : `- **Worker 执行步骤**（${modeLabel}）：`
+        lines.push(stepHeading)
+        for (let si = 0; si < workerStepNodes.length; si += 1) {
+          const wn = workerStepNodes[si]
+          const wIdx = wn.workerIndex ?? 1
+          const rolePart =
+            wn.workerRole === 'review' ? ` · ${t(locale, 'workerRoleReview')}` : ''
+          const newPart = wn.isNewWorker ? ` · ${t(locale, 'workerNewBadge')}` : ''
+          const tag = `[W${wIdx}${rolePart}${newPart}]`
+          const sessSuffix = wn.shortSessionId ? ` \`${wn.shortSessionId}\`` : ''
+          const durSuffix = wn.durationMs ? ` (${formatDuration(wn.durationMs)})` : ''
+          lines.push(
+            `  - #${si + 1} ${tag} ${escapeMdInline(wn.title)} — ${statusLabel(wn.status, locale)}${durSuffix}${sessSuffix}`
+          )
+        }
+      }
 
       // Q&A decisions from TaskGraph
       const qaNodes = tg?.nodes.filter((n) => n.kind === 'qa') ?? []
@@ -798,7 +832,7 @@ export function renderGraphToPngArrayBuffer(params: {
       arrowTipY = y2
       labelX = (from.x + L2_TRUNK_OFFSET_X + 12 + x2 - 8) / 2
       labelY = y2
-    } else if (edge.kind !== 'flow' && to.y >= from.y + from.height - 2) {
+    } else if ((edge.kind !== 'flow' || edge.parallelWorker) && to.y >= from.y + from.height - 2) {
       const trunkX = from.x + L2_TRUNK_OFFSET_X
       const y1 = from.y + from.height
       const x2 = to.x - 1
@@ -995,30 +1029,86 @@ export function renderGraphToPngArrayBuffer(params: {
     ctx.save()
 
     if (node.isWorkerContainer && node.containerItems && node.containerItems.length > 0) {
+      const isPingPong =
+        node.workerCollabMode === 'pingpong_handoff' && (node.workerSessions?.length ?? 0) >= 2
+      const isMultiIndexed =
+        (node.workerCollabMode === 'serial_relay' ||
+          node.workerCollabMode === 'parallel_workers') &&
+        node.workerIndex !== undefined
+      const isSingleSession = (node.workerCollabMode ?? 'single_session') === 'single_session'
+      const boxColors = isMultiIndexed
+        ? getWorkerPaletteColors(node.workerIndex, node.workerRole, theme)
+        : null
+
       drawRoundedRect(ctx, node.x, node.y, node.width, node.height, 14)
       ctx.fillStyle = palette.surface
       ctx.fill()
-      ctx.strokeStyle = node.status === 'working' ? palette.working : palette.edgeSubworker
+      ctx.strokeStyle =
+        node.status === 'working'
+          ? palette.working
+          : (boxColors?.border ?? palette.edgeSubworker)
       ctx.lineWidth = node.status === 'working' ? 1.8 : 1.4
       ctx.stroke()
 
       // Header bar
       ctx.save()
       drawRoundedRect(ctx, node.x, node.y, node.width, 44, 14)
-      ctx.fillStyle = palette.workingSoft
+      ctx.fillStyle = boxColors?.soft ?? palette.workingSoft
       ctx.fill()
       ctx.restore()
 
-      const headerTitle = node.workerGroupLabel
-        ? `Worker · ${node.workerGroupLabel}`
-        : t(locale, 'workerContainerDefaultTitle')
+      let titleStartX = node.x + 14
+      if (isMultiIndexed && node.workerIndex !== undefined && boxColors) {
+        const wLabel =
+          node.workerRole === 'review'
+            ? `W${node.workerIndex} · ${t(locale, 'workerRoleReview')}`
+            : `W${node.workerIndex}`
+        ctx.font = `600 10.4px ${palette.fontSans}`
+        const badgeW = ctx.measureText(wLabel).width + 14
+        drawRoundedRect(ctx, titleStartX, node.y + 12, badgeW, 20, 6)
+        ctx.fillStyle = boxColors.soft
+        ctx.fill()
+        ctx.strokeStyle = boxColors.border
+        ctx.lineWidth = 1
+        ctx.stroke()
+        ctx.fillStyle = boxColors.accent
+        ctx.fillText(wLabel, titleStartX + 7, node.y + 22.5)
+        titleStartX += badgeW + 7
+      }
+
+      const headerTitle = isPingPong
+        ? locale === 'en'
+          ? `${t(locale, 'workerHandoffHeaderPrefix')} · ${node.workerSessions?.length ?? 2} Workers`
+          : `${t(locale, 'workerHandoffHeaderPrefix')} · ${node.workerSessions?.length ?? 2} Worker`
+        : isMultiIndexed
+          ? node.workerGroupLabel ?? t(locale, 'workerContainerDefaultTitle')
+          : node.workerGroupLabel
+            ? `Worker · ${node.workerGroupLabel}`
+            : t(locale, 'workerContainerDefaultTitle')
+      const countText = isSingleSession
+        ? formatSingleSessionCountLabel(locale, node.workerStepsCount ?? node.containerItems.length)
+        : locale === 'en'
+          ? `${node.workerStepsCount ?? node.containerItems.length} steps`
+          : `${node.workerStepsCount ?? node.containerItems.length} 轮`
+
       ctx.fillStyle = palette.fg
       ctx.font = `500 12.2px ${palette.fontSans}`
-      ctx.fillText(
-        truncateCanvasText(ctx, headerTitle, node.width - 104),
-        node.x + 14,
-        node.y + 23
-      )
+      const maxTitleW = Math.max(60, node.x + node.width - titleStartX - 134)
+      const shownTitle = truncateCanvasText(ctx, headerTitle, maxTitleW)
+      ctx.fillText(shownTitle, titleStartX, node.y + 23)
+      const shownTitleW = ctx.measureText(shownTitle).width
+
+      // Count pill (e.g. `单会话 · 12 轮` or `6 轮`)
+      ctx.font = `500 10px ${palette.fontMono}`
+      const cPillW = ctx.measureText(countText).width + 12
+      const cPillX = titleStartX + shownTitleW + 6
+      if (cPillX + cPillW < node.x + node.width - 54) {
+        drawRoundedRect(ctx, cPillX, node.y + 13, cPillW, 18, 9)
+        ctx.fillStyle = palette.mutedBg
+        ctx.fill()
+        ctx.fillStyle = palette.workingInk
+        ctx.fillText(countText, cPillX + 6, node.y + 22.5)
+      }
 
       const durTxt = node.durationMs ? formatDuration(node.durationMs) : ''
       if (durTxt) {
@@ -1029,12 +1119,41 @@ export function renderGraphToPngArrayBuffer(params: {
         ctx.textAlign = 'left'
       }
 
-      // Inner items
+      // Optional ping-pong session legend strip (height 28px)
       let iy = node.y + 54
+      if (isPingPong && node.workerSessions) {
+        ctx.fillStyle = palette.mutedBg
+        ctx.fillRect(node.x + 1, node.y + 45, node.width - 2, 27)
+        let lx = node.x + 11
+        for (const sess of node.workerSessions) {
+          const sc = getWorkerPaletteColors(sess.index, sess.role, theme)
+          const roleText =
+            sess.role === 'review' ? t(locale, 'workerRoleReview') : t(locale, 'workerRoleDev')
+          const chipTxt = `W${sess.index} · ${roleText} (${sess.stepCount})`
+          ctx.font = `500 10px ${palette.fontSans}`
+          const cw = ctx.measureText(chipTxt).width + 14
+          if (lx + cw > node.x + node.width - 10) break
+          drawRoundedRect(ctx, lx, node.y + 49, cw, 19, 9.5)
+          ctx.fillStyle = sc.soft
+          ctx.fill()
+          ctx.strokeStyle = sc.border
+          ctx.lineWidth = 1
+          ctx.stroke()
+          ctx.fillStyle = sc.accent
+          ctx.fillText(chipTxt, lx + 7, node.y + 59)
+          lx += cw + 6
+        }
+        iy = node.y + 82
+      }
+
+      // Inner items
       for (let idx = 0; idx < node.containerItems.length; idx += 1) {
         const item = node.containerItems[idx]
         if (item.kind === 'step') {
           const s = item.node
+          const stepColors = isPingPong
+            ? getWorkerPaletteColors(s.workerIndex, s.workerRole, theme)
+            : null
           drawRoundedRect(ctx, node.x + 11, iy, node.width - 22, 36, 8.5)
           ctx.fillStyle = s.status === 'working' ? palette.workingSoft : palette.bg
           ctx.fill()
@@ -1042,17 +1161,60 @@ export function renderGraphToPngArrayBuffer(params: {
           ctx.lineWidth = 1
           ctx.stroke()
 
+          // Session-switch left stripe inside ping-pong container
+          if (isPingPong && s.isSessionSwitch && stepColors) {
+            ctx.fillStyle = stepColors.accent
+            drawRoundedRect(ctx, node.x + 11.5, iy + 3, 3, 30, 1.5)
+            ctx.fill()
+          }
+
+          let sx = node.x + 20
+          if (isPingPong && s.workerIndex !== undefined && stepColors) {
+            const wChip = `W${s.workerIndex}`
+            ctx.font = `600 9.8px ${palette.fontMono}`
+            const ww = ctx.measureText(wChip).width + 10
+            drawRoundedRect(ctx, sx - 2, iy + 9, ww, 18, 5)
+            ctx.fillStyle = stepColors.soft
+            ctx.fill()
+            ctx.strokeStyle = stepColors.border
+            ctx.lineWidth = 1
+            ctx.stroke()
+            ctx.fillStyle = stepColors.accent
+            ctx.fillText(wChip, sx + 3, iy + 18.5)
+            sx += ww + 4
+          }
+
           ctx.fillStyle = palette.fgMuted
           ctx.font = `500 10.4px ${palette.fontMono}`
-          ctx.fillText(`#${item.index}`, node.x + 20, iy + 18.5)
+          ctx.fillText(`#${item.index}`, sx, iy + 18.5)
+          sx += 24
 
+          const rightReserve = isPingPong && s.isNewWorker ? 126 : 74
           ctx.fillStyle = palette.fg
           ctx.font = `500 11.8px ${palette.fontSans}`
           ctx.fillText(
-            truncateCanvasText(ctx, s.title, node.width - 116),
-            node.x + 44,
+            truncateCanvasText(ctx, s.title, Math.max(40, node.x + node.width - sx - rightReserve)),
+            sx,
             iy + 18.5
           )
+
+          if (isPingPong && s.isNewWorker && stepColors) {
+            const newTxt =
+              s.workerRole === 'review'
+                ? t(locale, 'workerNewReviewBadge')
+                : t(locale, 'workerNewBadge')
+            ctx.font = `600 9.4px ${palette.fontSans}`
+            const nw = ctx.measureText(newTxt).width + 10
+            const nx = node.x + node.width - 70 - nw
+            drawRoundedRect(ctx, nx, iy + 9.5, nw, 17, 8.5)
+            ctx.fillStyle = stepColors.soft
+            ctx.fill()
+            ctx.strokeStyle = stepColors.border
+            ctx.lineWidth = 1
+            ctx.stroke()
+            ctx.fillStyle = stepColors.accent
+            ctx.fillText(newTxt, nx + 5, iy + 18.5)
+          }
 
           ctx.fillStyle = statusStrokeColor(s.status, palette)
           ctx.beginPath()
@@ -1071,7 +1233,8 @@ export function renderGraphToPngArrayBuffer(params: {
           const foldLabel = formatWorkerFoldPillLabel(
             locale,
             item.hiddenStepCount,
-            item.hiddenQaCount
+            item.hiddenQaCount,
+            item.hiddenWorkerCount
           )
           drawRoundedRect(ctx, node.x + 11, iy, node.width - 22, 32, 999)
           ctx.fillStyle = palette.mutedBg
@@ -1157,8 +1320,17 @@ export function renderGraphToPngArrayBuffer(params: {
 
     // Standard chain node card (Worker, Subagent, Cross-Bot, PR/MR Link, Blocker)
     const isDashed = node.kind === 'subagent' || node.kind === 'cross_bot'
+    const isIndexedSingleWorker =
+      node.kind === 'worker' &&
+      !node.isSubWorker &&
+      (node.workerCollabMode === 'serial_relay' || node.workerCollabMode === 'parallel_workers') &&
+      node.workerIndex !== undefined
+    const singleWorkerColors = isIndexedSingleWorker
+      ? getWorkerPaletteColors(node.workerIndex, node.workerRole, theme)
+      : null
     const borderCol =
-      node.kind === 'subagent'
+      singleWorkerColors?.border ??
+      (node.kind === 'subagent'
         ? palette.edgeSubagent
         : node.kind === 'cross_bot'
           ? node.crossKind === 'handoff'
@@ -1172,7 +1344,7 @@ export function renderGraphToPngArrayBuffer(params: {
               ? palette.needsYou
               : node.status === 'working'
                 ? palette.working
-                : palette.border
+                : palette.border)
 
     drawRoundedRect(ctx, node.x, node.y, node.width, node.height, 12)
     ctx.fillStyle =
@@ -1190,11 +1362,37 @@ export function renderGraphToPngArrayBuffer(params: {
     ctx.stroke()
     ctx.setLineDash([])
 
-    // Head kind & status dot
-    const kindLbl = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
-    ctx.fillStyle = palette.fgMuted
-    ctx.font = `500 11.2px ${palette.fontSans}`
-    ctx.fillText(kindLbl, node.x + 12, node.y + 18)
+    // Head kind / Worker badge & status dot
+    if (isIndexedSingleWorker && node.workerIndex !== undefined && singleWorkerColors) {
+      const wLabel =
+        node.workerRole === 'review'
+          ? `W${node.workerIndex} · ${t(locale, 'workerRoleReview')}`
+          : `W${node.workerIndex}`
+      ctx.font = `600 10.2px ${palette.fontSans}`
+      const bw = ctx.measureText(wLabel).width + 12
+      drawRoundedRect(ctx, node.x + 11, node.y + 9, bw, 18, 5.5)
+      ctx.fillStyle = singleWorkerColors.soft
+      ctx.fill()
+      ctx.strokeStyle = singleWorkerColors.border
+      ctx.lineWidth = 1
+      ctx.stroke()
+      ctx.fillStyle = singleWorkerColors.accent
+      ctx.fillText(wLabel, node.x + 17, node.y + 18.5)
+      if (node.workerGroupLabel) {
+        ctx.fillStyle = palette.fgMuted
+        ctx.font = `400 10px ${palette.fontMono}`
+        ctx.fillText(
+          truncateCanvasText(ctx, node.workerGroupLabel, Math.max(40, node.width - bw - 42)),
+          node.x + 17 + bw,
+          node.y + 18.5
+        )
+      }
+    } else {
+      const kindLbl = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
+      ctx.fillStyle = palette.fgMuted
+      ctx.font = `500 11.2px ${palette.fontSans}`
+      ctx.fillText(kindLbl, node.x + 12, node.y + 18)
+    }
 
     ctx.fillStyle = statusStrokeColor(node.status, palette)
     ctx.beginPath()

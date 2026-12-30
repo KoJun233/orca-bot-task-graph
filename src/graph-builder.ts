@@ -38,6 +38,12 @@ import {
   layoutTaskGraph,
   pickDefaultTaskId
 } from './layout.ts'
+import {
+  classifyTaskWorkers,
+  formatShortSessionId,
+  resolveWorkerSessionKey,
+  type TaskWorkerClassificationResult
+} from './worker-collab.ts'
 
 export { pickDefaultTaskId }
 
@@ -872,6 +878,9 @@ export function buildGraphSnapshot(
       emittedQaGroupIds?: Set<string>
       triggerQaNode?: GraphNode
       workerIdentities?: Map<string, { groupKey: string; groupLabel?: string }>
+      workerClassification?: TaskWorkerClassificationResult
+      handoffRole?: 'review' | 'handoff'
+      parallelWorker?: boolean
     }
   ): { node: GraphNode | null; spineTailId: string; subagentCount: number } => {
     if (visitedDispatches.has(dispatch.dispatchId)) {
@@ -884,7 +893,12 @@ export function buildGraphSnapshot(
     const emittedQaGroupIds = options?.emittedQaGroupIds
     const triggerQaNode = options?.triggerQaNode
     const workerIdentities = options?.workerIdentities
+    const workerClassification = options?.workerClassification
     const workerIdentity = workerIdentities?.get(dispatch.dispatchId)
+    const workerCls = workerClassification?.byDispatchId.get(dispatch.dispatchId)
+    const isSubWorker = workerClassification?.subWorkerDispatchIds.has(dispatch.dispatchId) ?? false
+    const rawSessionKey = workerCls?.sessionKey ?? resolveWorkerSessionKey(dispatch)
+    const shortSessionId = workerCls?.shortSessionId ?? formatShortSessionId(rawSessionKey)
 
     const dStatus = inferDispatchStatus(dispatch)
     const startAt = dispatch.dispatchedAt ?? dispatch.createdAt
@@ -905,9 +919,15 @@ export function buildGraphSnapshot(
     searchTokens.push(cleanedTitle)
     if (dispatch.model) searchTokens.push(dispatch.model)
     if (dispatch.agent) searchTokens.push(dispatch.agent)
-    const wtSearchLabel = workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId)
+    const wtSearchLabel =
+      workerCls?.groupLabel ?? workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId)
     if (wtSearchLabel) searchTokens.push(wtSearchLabel)
     if (dispatch.worktreeId) searchTokens.push(truncateText(dispatch.worktreeId, 160))
+    if (shortSessionId) searchTokens.push(shortSessionId)
+    if (workerCls) {
+      searchTokens.push(`W${workerCls.workerIndex}`)
+      if (workerCls.workerRole === 'review') searchTokens.push('审查', 'review')
+    }
 
     const workerTimeline: TimelineEntry[] = [
       {
@@ -964,8 +984,24 @@ export function buildGraphSnapshot(
       summary: dispatch.progressNote ?? dispatch.reason ?? dispatch.title,
       links: [],
       timeline: workerTimeline,
-      workerGroupKey: workerIdentity?.groupKey ?? `wg:${dispatch.dispatchId}`,
-      workerGroupLabel: workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId),
+      workerGroupKey: workerCls?.groupKey ?? workerIdentity?.groupKey ?? `wg:${dispatch.dispatchId}`,
+      workerGroupLabel:
+        workerCls?.groupLabel ?? workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId),
+      workerSessionKey: rawSessionKey,
+      shortSessionId,
+      ...(workerCls
+        ? {
+            workerIndex: workerCls.workerIndex,
+            workerRole: workerCls.workerRole,
+            workerCollabMode: workerCls.collabMode,
+            workerStepTransition: workerCls.stepTransition,
+            ...(workerCls.isNewWorker ? { isNewWorker: true } : {}),
+            ...(workerCls.isSessionSwitch ? { isSessionSwitch: true } : {}),
+            workerSessions: workerClassification?.sessions
+          }
+        : isSubWorker
+          ? { isSubWorker: true }
+          : {}),
       layer,
       x: 0,
       y: 0,
@@ -1001,7 +1037,9 @@ export function buildGraphSnapshot(
       to: nodeId,
       kind: edgeKind,
       label: edgeLabel,
-      at: startAt
+      at: startAt,
+      ...(options?.handoffRole ? { handoffRole: options.handoffRole } : {}),
+      ...(options?.parallelWorker ? { parallelWorker: true } : {})
     })
 
     if (dispatch.assigneeOrcaSessionId) {
@@ -1154,11 +1192,27 @@ export function buildGraphSnapshot(
           nextLayer += 1
         }
 
+        const childCls = workerClassification?.byDispatchId.get(act.child.dispatchId)
+        const isSerialCrossSession =
+          workerClassification?.mode === 'serial_relay' &&
+          Boolean(workerCls && childCls && workerCls.sessionKey !== childCls.sessionKey)
+        const childHandoffRole: 'review' | 'handoff' | undefined =
+          isSerialCrossSession && !childTriggerQa
+            ? childCls?.workerRole === 'review'
+              ? 'review'
+              : 'handoff'
+            : undefined
         const childOnMainSpine = onMainSpine && act.kind === 'follow_up' && followUpCount === 1
         // Compact QA pill already carries the "decision triggered next round" semantic:
         // keep the orange follow_up arrow while omitting the redundant `追派 ?` edge pill.
         const childEdgeLabel =
-          act.kind === 'follow_up' && childTriggerQa ? undefined : act.label
+          act.kind === 'follow_up' && childTriggerQa
+            ? undefined
+            : childHandoffRole
+              ? childHandoffRole === 'review'
+                ? '审查'
+                : '交接'
+              : act.label
         const res = attachDispatchSubtree(
           tb,
           act.child,
@@ -1175,7 +1229,9 @@ export function buildGraphSnapshot(
             edgeQaGroups,
             emittedQaGroupIds,
             triggerQaNode: childTriggerQa,
-            workerIdentities
+            workerIdentities,
+            workerClassification,
+            handoffRole: childHandoffRole
           }
         )
         subagentCount += res.subagentCount
@@ -1339,18 +1395,30 @@ export function buildGraphSnapshot(
     const visitedDispatches = new Set<string>()
     const itemDispatchIds = new Set(itemDispatches.map((d) => d.dispatchId))
     const itemTaskIds = new Set(itemDispatches.map((d) => d.taskId))
-    const rootDispatches = itemDispatches.filter((d) => {
-      if (d.followUpOfDispatchId && itemDispatchIds.has(d.followUpOfDispatchId)) return false
-      if (d.retryOfDispatchId && itemDispatchIds.has(d.retryOfDispatchId)) return false
-      if (d.creatorDispatchId && itemDispatchIds.has(d.creatorDispatchId)) return false
-      if (d.parentTaskId && itemTaskIds.has(d.parentTaskId)) return false
-      return true
-    })
+    const itemWorkerClassification = classifyTaskWorkers(itemDispatches, taskId, nowMs)
+    const rootDispatches = itemDispatches
+      .filter((d) => {
+        if (d.followUpOfDispatchId && itemDispatchIds.has(d.followUpOfDispatchId)) return false
+        if (d.retryOfDispatchId && itemDispatchIds.has(d.retryOfDispatchId)) return false
+        if (d.creatorDispatchId && itemDispatchIds.has(d.creatorDispatchId)) return false
+        if (d.parentTaskId && itemTaskIds.has(d.parentTaskId)) return false
+        return true
+      })
+      .sort((a, b) => {
+        const cDiff = a.createdAt - b.createdAt
+        if (cDiff !== 0) return cDiff
+        return dispatchStartAt(a) - dispatchStartAt(b)
+      })
 
-    // Keep up to 5 root workers on the horizontal spine (first + last 4 if very long)
+    // Keep up to 24 roots for multi-Worker relay/handoff timelines (folding handles long timelines cleanly)
+    const maxKeptRoots =
+      itemWorkerClassification.mode === 'pingpong_handoff' ||
+      itemWorkerClassification.mode === 'serial_relay'
+        ? 24
+        : 8
     const keptRoots =
-      rootDispatches.length > 5
-        ? [rootDispatches[0], ...rootDispatches.slice(-4)]
+      rootDispatches.length > maxKeptRoots
+        ? [rootDispatches[0], ...rootDispatches.slice(-(maxKeptRoots - 1))]
         : rootDispatches
 
     // Collect follow_up / retry parent-child dispatch edges for exact inter-stage Q&A splicing
@@ -1475,8 +1543,9 @@ export function buildGraphSnapshot(
       firstRootTriggerQa = appendSpineQaGroup(grp) ?? firstRootTriggerQa
     }
 
-    // 2b. Root Workers + horizontal follow_up continuations + spliced inter-stage Q&As
+    // 2b. Root Workers + 4 collaboration modes (single_session, serial_relay, pingpong_handoff, parallel_workers)
     const itemWorkerIdentities = buildWorkerIdentityMap(itemDispatches)
+    const parallelBranchParentId = tb.spineIds[tb.spineIds.length - 1]
     for (let rIdx = 0; rIdx < keptRoots.length; rIdx += 1) {
       const rootDisp = keptRoots[rIdx]
       let triggerQa: GraphNode | undefined = rIdx === 0 ? firstRootTriggerQa : undefined
@@ -1485,28 +1554,48 @@ export function buildGraphSnapshot(
         triggerQa = appendSpineQaGroup(grp) ?? triggerQa
       }
 
-      const prevId = tb.spineIds[tb.spineIds.length - 1]
+      const rootCls = itemWorkerClassification.byDispatchId.get(rootDisp.dispatchId)
+      const isParallelBranch = itemWorkerClassification.mode === 'parallel_workers' && rIdx > 0
+      const isSerialRelay = itemWorkerClassification.mode === 'serial_relay' && rIdx > 0
+      const relayRole: 'review' | 'handoff' | undefined = isSerialRelay
+        ? rootCls?.workerRole === 'review'
+          ? 'review'
+          : 'handoff'
+        : undefined
+      const rootEdgeLabel = isParallelBranch
+        ? '并行'
+        : relayRole === 'review'
+          ? '审查'
+          : relayRole === 'handoff'
+            ? '交接'
+            : undefined
+      const prevId = isParallelBranch
+        ? parallelBranchParentId
+        : tb.spineIds[tb.spineIds.length - 1]
       const res = attachDispatchSubtree(
         tb,
         rootDisp,
         prevId,
         'flow',
-        undefined,
+        rootEdgeLabel,
         spineLayer,
         itemDispatches,
         visitedDispatches,
         bot?.workspaceId,
         searchTokens,
         {
-          onMainSpine: true,
+          onMainSpine: !isParallelBranch,
           edgeQaGroups,
           emittedQaGroupIds,
           triggerQaNode: triggerQa,
-          workerIdentities: itemWorkerIdentities
+          workerIdentities: itemWorkerIdentities,
+          workerClassification: itemWorkerClassification,
+          handoffRole: relayRole,
+          parallelWorker: isParallelBranch
         }
       )
       totalSubagents += res.subagentCount
-      if (res.node) {
+      if (res.node && !isParallelBranch) {
         tb.spineIds.push(res.spineTailId)
         spineLayer += 1
       }
@@ -2043,23 +2132,50 @@ export function buildGraphSnapshot(
     let lyr = 1
     let totalSubs = 0
     const unlinkedWorkerIdentities = buildWorkerIdentityMap(sorted)
-    for (const root of roots.slice(-5)) {
-      const prevId = tb.spineIds[tb.spineIds.length - 1]
+    const unlinkedWorkerClassification = classifyTaskWorkers(sorted, taskId, nowMs)
+    const unlinkedParallelParentId = tb.spineIds[tb.spineIds.length - 1]
+    const unlinkedRoots = roots.slice(-12)
+    for (let rIdx = 0; rIdx < unlinkedRoots.length; rIdx += 1) {
+      const root = unlinkedRoots[rIdx]
+      const rootCls = unlinkedWorkerClassification.byDispatchId.get(root.dispatchId)
+      const isParallelBranch = unlinkedWorkerClassification.mode === 'parallel_workers' && rIdx > 0
+      const isSerialRelay = unlinkedWorkerClassification.mode === 'serial_relay' && rIdx > 0
+      const relayRole: 'review' | 'handoff' | undefined = isSerialRelay
+        ? rootCls?.workerRole === 'review'
+          ? 'review'
+          : 'handoff'
+        : undefined
+      const rootEdgeLabel = isParallelBranch
+        ? '并行'
+        : relayRole === 'review'
+          ? '审查'
+          : relayRole === 'handoff'
+            ? '交接'
+            : undefined
+      const prevId = isParallelBranch
+        ? unlinkedParallelParentId
+        : tb.spineIds[tb.spineIds.length - 1]
       const res = attachDispatchSubtree(
         tb,
         root,
         prevId,
         'flow',
-        undefined,
+        rootEdgeLabel,
         lyr,
         sorted,
         visited,
         bot?.workspaceId,
         searchTokens,
-        { onMainSpine: true, workerIdentities: unlinkedWorkerIdentities }
+        {
+          onMainSpine: !isParallelBranch,
+          workerIdentities: unlinkedWorkerIdentities,
+          workerClassification: unlinkedWorkerClassification,
+          handoffRole: relayRole,
+          parallelWorker: isParallelBranch
+        }
       )
       totalSubs += res.subagentCount
-      if (res.node) {
+      if (res.node && !isParallelBranch) {
         tb.spineIds.push(res.spineTailId)
         lyr += 1
       }

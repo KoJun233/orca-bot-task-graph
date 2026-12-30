@@ -122,6 +122,28 @@ export interface QaRound {
   questions?: PendingDecisionQuestion[]
 }
 
+export type WorkerCollabMode =
+  | 'single_session'
+  | 'serial_relay'
+  | 'pingpong_handoff'
+  | 'parallel_workers'
+
+export type WorkerRole = 'worker' | 'review'
+
+export type WorkerStepTransition = 'new_worker' | 'return_session' | 'same_session'
+
+export interface WorkerSessionSummary {
+  sessionKey: string
+  shortSessionId: string
+  index: number
+  role: WorkerRole
+  worktreeLabel?: string
+  stepCount: number
+  durationMs: number
+  firstStartedAt: number
+  lastEndedAt?: number
+}
+
 export type WorkerContainerItem =
   | {
       kind: 'step'
@@ -141,6 +163,7 @@ export type WorkerContainerItem =
       id: string
       hiddenStepCount: number
       hiddenQaCount: number
+      hiddenWorkerCount?: number
       hiddenNodeIds: string[]
       startStepIndex: number
       endStepIndex: number
@@ -190,6 +213,16 @@ export interface GraphNode {
   triggeredByReplySummary?: string
   workerGroupKey?: string
   workerGroupLabel?: string
+  workerSessionKey?: string
+  shortSessionId?: string
+  workerIndex?: number
+  workerRole?: WorkerRole
+  workerCollabMode?: WorkerCollabMode
+  workerStepTransition?: WorkerStepTransition
+  isNewWorker?: boolean
+  isSessionSwitch?: boolean
+  isSubWorker?: boolean
+  workerSessions?: WorkerSessionSummary[]
   isWorkerContainer?: boolean
   workerStepsCount?: number
   workerCanFold?: boolean
@@ -218,6 +251,8 @@ export interface GraphEdge {
   originFromNodeId?: string
   anchoredCollapsedGroupId?: string
   anchorOffsetY?: number
+  handoffRole?: 'review' | 'handoff'
+  parallelWorker?: boolean
 }
 
 export type LifecycleStageState = 'done' | 'current' | 'blocked' | 'pending'

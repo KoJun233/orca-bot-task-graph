@@ -54,7 +54,9 @@ export const L2_QA_NODE_HEIGHT = 36
 export const L2_QA_EXPANDED_WIDTH = 264
 export const L2_QA_EXPANDED_HEIGHT = 104
 export const L2_WORKER_CONTAINER_WIDTH = 356
+export const L2_HANDOFF_CONTAINER_WIDTH = 408
 export const L2_CONTAINER_HEADER_H = 46
+export const L2_CONTAINER_LEGEND_H = 28
 export const L2_CONTAINER_PAD_TOP = 10
 export const L2_CONTAINER_PAD_BOTTOM = 12
 export const L2_CONTAINER_STEP_H = 36
@@ -123,10 +125,12 @@ function workerContainerGapBetween(
  */
 export function computeWorkerContainerHeight(
   items: readonly WorkerContainerItem[],
-  qaDisplay: QaDisplayMode = 'compact'
+  qaDisplay: QaDisplayMode = 'compact',
+  hasSessionLegend = false
 ): number {
   if (items.length === 0) return L2_NODE_HEIGHT
-  let h = L2_CONTAINER_HEADER_H + L2_CONTAINER_PAD_TOP + L2_CONTAINER_PAD_BOTTOM + 4
+  const headH = L2_CONTAINER_HEADER_H + (hasSessionLegend ? L2_CONTAINER_LEGEND_H : 0)
+  let h = headH + L2_CONTAINER_PAD_TOP + L2_CONTAINER_PAD_BOTTOM + 4
   for (let i = 0; i < items.length; i += 1) {
     h += workerContainerItemHeight(items[i], qaDisplay)
     if (i < items.length - 1) {
@@ -143,9 +147,10 @@ export function computeWorkerContainerHeight(
 export function computeWorkerContainerItemCenterY(
   items: readonly WorkerContainerItem[],
   targetId: string,
-  qaDisplay: QaDisplayMode = 'compact'
+  qaDisplay: QaDisplayMode = 'compact',
+  hasSessionLegend = false
 ): number | undefined {
-  let y = L2_CONTAINER_HEADER_H + L2_CONTAINER_PAD_TOP
+  let y = L2_CONTAINER_HEADER_H + (hasSessionLegend ? L2_CONTAINER_LEGEND_H : 0) + L2_CONTAINER_PAD_TOP
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]
     const itemH = workerContainerItemHeight(item, qaDisplay)
@@ -183,6 +188,9 @@ function buildContainerItemSearchHaystack(item: WorkerContainerItem): string {
   const parts: string[] = [n.title, n.summary ?? '', n.model ?? '', n.agent ?? '', n.dispatchId ?? '']
   if (item.kind === 'step') {
     parts.push(`#${item.index}`)
+    if (n.workerIndex !== undefined) parts.push(`w${n.workerIndex}`)
+    if (n.shortSessionId) parts.push(n.shortSessionId)
+    if (n.workerRole === 'review') parts.push('审查', 'review')
   } else {
     if (n.qaQuestionPreview) parts.push(n.qaQuestionPreview)
     if (n.qaAnswerPreview) parts.push(n.qaAnswerPreview)
@@ -356,9 +364,13 @@ export function foldWorkerContainerItems(
 
     let hiddenQaCount = 0
     const hiddenNodeIds: string[] = []
+    const hiddenWorkerSessions = new Set<string>()
     for (const rItem of run) {
       if (rItem.kind === 'step') {
         hiddenNodeIds.push(rItem.nodeId)
+        if (rItem.node.workerSessionKey) {
+          hiddenWorkerSessions.add(rItem.node.workerSessionKey)
+        }
       } else if (rItem.kind === 'qa') {
         hiddenNodeIds.push(rItem.nodeId)
         hiddenQaCount += Math.max(1, rItem.node.qaRounds?.length ?? rItem.node.eventCount ?? 1)
@@ -376,6 +388,7 @@ export function foldWorkerContainerItems(
       id: groupId,
       hiddenStepCount: runSteps.length,
       hiddenQaCount,
+      ...(hiddenWorkerSessions.size >= 2 ? { hiddenWorkerCount: hiddenWorkerSessions.size } : {}),
       hiddenNodeIds,
       startStepIndex: runSteps[0].index,
       endStepIndex: runSteps[runSteps.length - 1].index
@@ -576,7 +589,8 @@ export function estimateEdgePillWidth(label: string | undefined, withHelpIcon = 
 }
 
 function branchIndentForEdge(edge: GraphEdge | undefined): number {
-  const pillW = estimateEdgePillWidth(edge?.label, true)
+  const compactPill = Boolean(edge?.parallelWorker || edge?.handoffRole)
+  const pillW = estimateEdgePillWidth(edge?.label, !compactPill)
   if (pillW === 0) return BASE_BRANCH_INDENT
   // Trunk at +24, corner radius ~10, breathing margins + arrowhead -> pillW + 44
   return Math.max(BASE_BRANCH_INDENT, L2_TRUNK_OFFSET_X + pillW + 44)
@@ -588,9 +602,10 @@ function horizontalSpineGapForEdge(
   toNode?: Pick<GraphNode, 'kind'>
 ): number {
   if (edge && shouldShowEdgeLabel(edge, fromNode)) {
-    const pillW = estimateEdgePillWidth(edge.label, true)
+    const compactPill = Boolean(edge.handoffRole || edge.parallelWorker)
+    const pillW = estimateEdgePillWidth(edge.label, !compactPill)
     // Pill centered on horizontal line + clean breathing margins + arrowhead
-    return Math.max(SPINE_COL_GAP, pillW + 20)
+    return Math.max(SPINE_COL_GAP, pillW + (compactPill ? 28 : 20))
   }
   if (fromNode?.kind === 'qa' || toNode?.kind === 'qa') {
     return QA_SPINE_GAP
@@ -856,10 +871,13 @@ export function layoutTaskGraph(
           node.height = L2_QA_NODE_HEIGHT
         }
       } else if (node.isWorkerContainer && node.containerItems) {
-        node.width = L2_WORKER_CONTAINER_WIDTH
+        const isPingPong =
+          node.workerCollabMode === 'pingpong_handoff' && (node.workerSessions?.length ?? 0) >= 2
+        node.width = isPingPong ? L2_HANDOFF_CONTAINER_WIDTH : L2_WORKER_CONTAINER_WIDTH
         node.height = computeWorkerContainerHeight(
           node.containerItems,
-          options?.qaDisplay ?? 'compact'
+          options?.qaDisplay ?? 'compact',
+          isPingPong
         )
       }
     }
@@ -1278,35 +1296,86 @@ export function buildDisplayTaskGraph(
   const containerByGroupKey = new Map<string, GraphNode>()
   const foldAnchorByContainerId = new Map<
     string,
-    { hiddenNodeToGroupId: Map<string, string>; items: WorkerContainerItem[] }
+    { hiddenNodeToGroupId: Map<string, string>; items: WorkerContainerItem[]; hasSessionLegend: boolean }
   >()
 
   for (const [gKey, steps] of multiGroups.entries()) {
     const containerId = `wcontainer:${gKey}`
-    const fullItems: WorkerContainerItem[] = []
-    let stepIndex = 0
-    for (const step of steps) {
-      stepIndex += 1
-      innerToContainerId.set(step.id, containerId)
-      fullItems.push({
-        kind: 'step',
-        index: stepIndex,
-        nodeId: step.id,
-        node: { ...step }
-      })
-      const attachedQas = qaAfterStepId.get(step.id) ?? []
-      for (const qa of attachedQas) {
-        innerToContainerId.set(qa.id, containerId)
-        fullItems.push({
-          kind: 'qa',
-          nodeId: qa.id,
-          node: { ...qa }
-        })
-      }
-    }
-
     const firstStep = steps[0]
     const lastStep = steps[steps.length - 1]
+    const isPingPong =
+      firstStep.workerCollabMode === 'pingpong_handoff' &&
+      (firstStep.workerSessions?.length ?? 0) >= 2
+    const fullItems: WorkerContainerItem[] = []
+    const stepById = new Map<string, GraphNode>(steps.map((s) => [s.id, s]))
+
+    if (isPingPong) {
+      // Interleave steps & internal Q&As strictly by chronology for ping-pong handoff timelines
+      const internalQas: GraphNode[] = []
+      for (const s of steps) {
+        const attached = qaAfterStepId.get(s.id) ?? []
+        for (const q of attached) internalQas.push(q)
+      }
+      const qaBucketAfterStepIdx = new Map<number, GraphNode[]>()
+      for (const qa of internalQas) {
+        const qaAt = qa.startedAt ?? qa.updatedAt ?? 0
+        let targetIdx = 0
+        for (let si = 0; si < steps.length; si += 1) {
+          if ((steps[si].startedAt ?? 0) <= qaAt) {
+            targetIdx = si
+          }
+        }
+        const bucket = qaBucketAfterStepIdx.get(targetIdx) ?? []
+        bucket.push(qa)
+        qaBucketAfterStepIdx.set(targetIdx, bucket)
+      }
+      let stepIndex = 0
+      for (let si = 0; si < steps.length; si += 1) {
+        const step = steps[si]
+        stepIndex += 1
+        innerToContainerId.set(step.id, containerId)
+        fullItems.push({
+          kind: 'step',
+          index: stepIndex,
+          nodeId: step.id,
+          node: { ...step }
+        })
+        const bucket = (qaBucketAfterStepIdx.get(si) ?? []).sort(
+          (a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)
+        )
+        for (const qa of bucket) {
+          innerToContainerId.set(qa.id, containerId)
+          fullItems.push({
+            kind: 'qa',
+            nodeId: qa.id,
+            node: { ...qa }
+          })
+        }
+      }
+    } else {
+      let stepIndex = 0
+      for (const step of steps) {
+        stepIndex += 1
+        innerToContainerId.set(step.id, containerId)
+        fullItems.push({
+          kind: 'step',
+          index: stepIndex,
+          nodeId: step.id,
+          node: { ...step }
+        })
+        const attachedQas = qaAfterStepId.get(step.id) ?? []
+        for (const qa of attachedQas) {
+          innerToContainerId.set(qa.id, containerId)
+          fullItems.push({
+            kind: 'qa',
+            nodeId: qa.id,
+            node: { ...qa }
+          })
+        }
+      }
+    }
+    void stepById
+
     const overallStatus = summarizeWorkerContainerStatus(steps)
     const groupLabel = steps.find((s) => s.workerGroupLabel)?.workerGroupLabel
     const model = [...steps].reverse().find((s) => s.model)?.model
@@ -1324,10 +1393,12 @@ export function buildDisplayTaskGraph(
     const mergedTimeline: TimelineEntry[] = []
     for (const item of fullItems) {
       if (item.kind === 'step') {
+        const wPrefix =
+          isPingPong && item.node.workerIndex !== undefined ? `W${item.node.workerIndex} · ` : ''
         mergedTimeline.push({
           id: `wc-step:${item.nodeId}`,
           kind: item.node.status,
-          actorLabel: `第 ${item.index} 轮`,
+          actorLabel: `${wPrefix}第 ${item.index} 轮`,
           summary: item.node.title,
           detail: item.node.summary !== item.node.title ? item.node.summary : undefined,
           at: item.node.startedAt ?? item.node.updatedAt ?? 0
@@ -1362,9 +1433,20 @@ export function buildDisplayTaskGraph(
     if (foldResult.isFolded) {
       foldAnchorByContainerId.set(containerId, {
         hiddenNodeToGroupId: foldResult.hiddenNodeToGroupId,
-        items: foldResult.items
+        items: foldResult.items,
+        hasSessionLegend: isPingPong
       })
     }
+
+    const containerTitle = isPingPong
+      ? locale === 'en'
+        ? `Handoff · ${firstStep.workerSessions?.length ?? 2} Workers`
+        : `协作交接 · ${firstStep.workerSessions?.length ?? 2} Worker`
+      : groupLabel
+        ? `Worker · ${groupLabel}`
+        : locale === 'en'
+          ? `Worker (${steps.length} steps)`
+          : `Worker（${steps.length} 轮迭代）`
 
     const containerNode: GraphNode = {
       id: containerId,
@@ -1375,11 +1457,7 @@ export function buildDisplayTaskGraph(
       itemNumber: firstStep.itemNumber,
       dispatchId: lastStep.dispatchId,
       sessionId: lastStep.sessionId ?? firstStep.sessionId,
-      title: groupLabel
-        ? `Worker · ${groupLabel}`
-        : locale === 'en'
-          ? `Worker (${steps.length} steps)`
-          : `Worker（${steps.length} 轮迭代）`,
+      title: containerTitle,
       badge: 'Worker',
       status: overallStatus,
       isCurrent: overallStatus === 'working',
@@ -1397,6 +1475,18 @@ export function buildDisplayTaskGraph(
       eventCount: steps.length,
       workerGroupKey: gKey,
       workerGroupLabel: groupLabel,
+      ...(firstStep.workerSessionKey && !isPingPong
+        ? { workerSessionKey: firstStep.workerSessionKey }
+        : {}),
+      ...(firstStep.shortSessionId && !isPingPong
+        ? { shortSessionId: firstStep.shortSessionId }
+        : {}),
+      ...(firstStep.workerIndex !== undefined && !isPingPong
+        ? { workerIndex: firstStep.workerIndex }
+        : {}),
+      ...(firstStep.workerRole && !isPingPong ? { workerRole: firstStep.workerRole } : {}),
+      ...(firstStep.workerCollabMode ? { workerCollabMode: firstStep.workerCollabMode } : {}),
+      ...(firstStep.workerSessions ? { workerSessions: firstStep.workerSessions } : {}),
       isWorkerContainer: true,
       workerStepsCount: steps.length,
       ...(foldResult.canFold ? { workerCanFold: true } : {}),
@@ -1407,8 +1497,8 @@ export function buildDisplayTaskGraph(
       layer: firstStep.layer,
       x: 0,
       y: 0,
-      width: L2_WORKER_CONTAINER_WIDTH,
-      height: computeWorkerContainerHeight(foldResult.items, qaDisplay)
+      width: isPingPong ? L2_HANDOFF_CONTAINER_WIDTH : L2_WORKER_CONTAINER_WIDTH,
+      height: computeWorkerContainerHeight(foldResult.items, qaDisplay, isPingPong)
     }
 
     containerByGroupKey.set(gKey, containerNode)
@@ -1454,7 +1544,12 @@ export function buildDisplayTaskGraph(
       const hitGroupId = foldAnchor?.hiddenNodeToGroupId.get(origFrom)
       if (hitGroupId && foldAnchor) {
         anchoredCollapsedGroupId = hitGroupId
-        anchorOffsetY = computeWorkerContainerItemCenterY(foldAnchor.items, hitGroupId, qaDisplay)
+        anchorOffsetY = computeWorkerContainerItemCenterY(
+          foldAnchor.items,
+          hitGroupId,
+          qaDisplay,
+          foldAnchor.hasSessionLegend
+        )
       }
     }
 
@@ -1646,6 +1741,8 @@ export interface UnifiedEdge {
   originFromNodeId?: string
   anchoredCollapsedGroupId?: string
   anchorOffsetY?: number
+  handoffRole?: 'review' | 'handoff'
+  parallelWorker?: boolean
 }
 
 export interface UnifiedBotBand {
@@ -1897,7 +1994,7 @@ function summarizeTaskChainBrief(
   const roundCount = workerNodes.length
   const physicalGroups = new Set<string>()
   for (const w of workerNodes) {
-    physicalGroups.add(w.workerGroupKey ?? `wg:${w.dispatchId ?? w.id}`)
+    physicalGroups.add(w.workerSessionKey ?? w.workerGroupKey ?? `wg:${w.dispatchId ?? w.id}`)
   }
   const workerCount = workerGrouping === 'grouped' ? physicalGroups.size : roundCount
   const qaCount = baseTg.nodes.filter((n) => n.kind === 'qa').length
@@ -2506,7 +2603,9 @@ export function layoutUnifiedCanvas(
           wrapCorridorY: e.wrapCorridorY !== undefined ? e.wrapCorridorY + dy : undefined,
           originFromNodeId: e.originFromNodeId,
           anchoredCollapsedGroupId: e.anchoredCollapsedGroupId,
-          anchorOffsetY: e.anchorOffsetY
+          anchorOffsetY: e.anchorOffsetY,
+          ...(e.handoffRole ? { handoffRole: e.handoffRole } : {}),
+          ...(e.parallelWorker ? { parallelWorker: true } : {})
         })
       }
 
