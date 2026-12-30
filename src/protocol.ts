@@ -81,6 +81,31 @@ export interface CrossBotLinkRef {
   at: number
 }
 
+export interface DecisionOption {
+  label: string
+  detail?: string
+  recommended?: boolean
+}
+
+export interface PendingDecisionQuestion {
+  questionId?: string
+  questionText: string
+  options: DecisionOption[]
+  multiSelect?: boolean
+}
+
+export interface PendingDecision {
+  itemNumber?: number
+  botName: string
+  questionId?: string
+  questionText: string
+  contextText?: string
+  options: DecisionOption[]
+  multiSelect: boolean
+  gateId?: string
+  questions?: PendingDecisionQuestion[]
+}
+
 export interface QaRound {
   askEventId: string
   prompts: string[]
@@ -91,6 +116,10 @@ export interface QaRound {
   answerText?: string
   answeredAt?: number
   responseDurationMs?: number
+  questionId?: string
+  options?: DecisionOption[]
+  multiSelect?: boolean
+  questions?: PendingDecisionQuestion[]
 }
 
 export type WorkerContainerItem =
@@ -99,11 +128,22 @@ export type WorkerContainerItem =
       index: number
       nodeId: string
       node: GraphNode
+      isSearchMatch?: boolean
     }
   | {
       kind: 'qa'
       nodeId: string
       node: GraphNode
+      isSearchMatch?: boolean
+    }
+  | {
+      kind: 'collapsed_group'
+      id: string
+      hiddenStepCount: number
+      hiddenQaCount: number
+      hiddenNodeIds: string[]
+      startStepIndex: number
+      endStepIndex: number
     }
 
 export interface GraphNode {
@@ -145,13 +185,18 @@ export interface GraphNode {
   qaRounds?: QaRound[]
   qaQuestionPreview?: string
   qaAnswerPreview?: string
+  pendingDecision?: PendingDecision
   triggeredByQaNodeId?: string
   triggeredByReplySummary?: string
   workerGroupKey?: string
   workerGroupLabel?: string
   isWorkerContainer?: boolean
   workerStepsCount?: number
+  workerCanFold?: boolean
+  workerIsFolded?: boolean
+  workerAutoExpandedBySearch?: boolean
   containerItems?: WorkerContainerItem[]
+  allContainerItems?: WorkerContainerItem[]
   layer: number
   x: number
   y: number
@@ -170,6 +215,9 @@ export interface GraphEdge {
   isCrossBot?: boolean
   wrapTurnX?: number
   wrapCorridorY?: number
+  originFromNodeId?: string
+  anchoredCollapsedGroupId?: string
+  anchorOffsetY?: number
 }
 
 export type LifecycleStageState = 'done' | 'current' | 'blocked' | 'pending'
@@ -347,6 +395,38 @@ export interface NavigateResult {
   error?: string
 }
 
+export interface SubmitDecisionInput {
+  botName?: string
+  itemNumber?: number
+  answerText: string
+  questionText?: string
+  questionId?: string
+  gateId?: string
+}
+
+export interface SubmitDecisionResult {
+  ok: boolean
+  mode?: 'bot_item' | 'decision_gate'
+  botName?: string
+  itemNumber?: number
+  gateId?: string
+  messageId?: string
+  error?: string
+}
+
+export type SidebarSide = 'left' | 'right'
+
+export interface ToggleSidebarInput {
+  side: SidebarSide
+}
+
+export interface ToggleSidebarResult {
+  ok: boolean
+  side: SidebarSide
+  ran: boolean
+  error?: string
+}
+
 export interface GraphUpdatedEvent {
   revision: number
   generatedAt: number
@@ -414,6 +494,14 @@ declare module 'orca' {
     }
     'graph.consumeFocusIntent': {
       output: FocusIntent | null
+    }
+    submitDecision: {
+      input: SubmitDecisionInput
+      output: SubmitDecisionResult
+    }
+    toggleSidebar: {
+      input: ToggleSidebarInput
+      output: ToggleSidebarResult
     }
   }
 

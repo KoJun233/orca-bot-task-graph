@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, posix, resolve, win32 } from 'node:path'
-import type { SourceStatus } from './protocol.ts'
+import type { DecisionOption, PendingDecisionQuestion, SourceStatus } from './protocol.ts'
 import { getFilesFingerprint, querySqliteReadOnly, type SqliteReadOptions } from './sqlite-reader.ts'
 
 export interface WorkspaceHint {
@@ -82,6 +82,20 @@ export interface RawItemQaPair {
   answerText?: string
   answeredAt?: number
   responseDurationMs?: number
+  questionId?: string
+  options?: DecisionOption[]
+  multiSelect?: boolean
+  questions?: PendingDecisionQuestion[]
+}
+
+export interface RawDecisionGate {
+  id: string
+  runId: string
+  taskId: string
+  question: string
+  options: DecisionOption[]
+  status: 'pending' | 'resolved' | 'timeout'
+  createdAt: number
 }
 
 export interface RawDispatch {
@@ -186,6 +200,7 @@ export interface CollectedData {
   crossMessages: RawCrossMessage[]
   sessions: RawSessionMeta[]
   subagents: RawSubagentRun[]
+  decisionGates?: RawDecisionGate[]
   sessionToBotId: Record<string, string>
   sourceStatus: SourceStatus
 }
@@ -346,56 +361,127 @@ function extractFirstSentence(raw: string, maxLen = 140): string {
   return `${sentence.slice(0, maxLen - 1)}…`
 }
 
+const LEADING_REC_RE = /^\s*[(（]\s*(?:推荐|recommended)\s*[)）]\s*/i
+const TRAILING_REC_RE = /\s*[(（]\s*(?:推荐|recommended)\s*[)）]\s*$/i
+
+export function parseDecisionOptions(
+  rawOptions: unknown,
+  recommendedRaw?: unknown
+): DecisionOption[] {
+  if (!Array.isArray(rawOptions)) return []
+  const recIdx =
+    typeof recommendedRaw === 'number' && Number.isInteger(recommendedRaw) && recommendedRaw >= 0
+      ? recommendedRaw
+      : undefined
+  const recLabel =
+    typeof recommendedRaw === 'string' && recommendedRaw.trim().length > 0
+      ? recommendedRaw.trim()
+      : undefined
+
+  const out: DecisionOption[] = []
+  for (let idx = 0; idx < rawOptions.length; idx += 1) {
+    const entry = rawOptions[idx]
+    if (typeof entry === 'string') {
+      const raw = entry.trim()
+      if (!raw) continue
+      const inlineRec = LEADING_REC_RE.test(raw) || TRAILING_REC_RE.test(raw)
+      const cleaned = raw.replace(LEADING_REC_RE, '').replace(TRAILING_REC_RE, '').trim() || raw
+      const isRec =
+        inlineRec ||
+        recIdx === idx ||
+        (recLabel !== undefined && (raw === recLabel || cleaned === recLabel))
+      const opt: DecisionOption = { label: cleaned }
+      if (isRec) opt.recommended = true
+      out.push(opt)
+    } else if (isRecord(entry)) {
+      const rawLabel = asString(entry.label ?? entry.title ?? entry.text ?? entry.value)
+      if (!rawLabel) continue
+      const inlineRec = LEADING_REC_RE.test(rawLabel) || TRAILING_REC_RE.test(rawLabel)
+      const cleaned =
+        rawLabel.replace(LEADING_REC_RE, '').replace(TRAILING_REC_RE, '').trim() || rawLabel
+      const detail = asString(entry.detail ?? entry.description ?? entry.hint)
+      const isRec =
+        Boolean(entry.recommended) ||
+        inlineRec ||
+        recIdx === idx ||
+        (recLabel !== undefined && (rawLabel === recLabel || cleaned === recLabel))
+      const opt: DecisionOption = { label: cleaned }
+      if (detail) opt.detail = detail
+      if (isRec) opt.recommended = true
+      out.push(opt)
+    }
+  }
+  return out
+}
+
+function parseSingleAskQuestion(
+  q: unknown,
+  parentMultiSelect: boolean
+): PendingDecisionQuestion | null {
+  if (typeof q === 'string') {
+    const s = asString(q)
+    return s ? { questionText: s, options: [], multiSelect: parentMultiSelect } : null
+  }
+  if (!isRecord(q)) return null
+  const questionText = asString(q.prompt ?? q.question ?? q.title ?? q.text)
+  if (!questionText) return null
+  const questionId = asString(q.id ?? q.questionId)
+  const options = parseDecisionOptions(q.options ?? q.choices, q.recommended)
+  const multiSelect = Boolean(
+    q.multiSelect ?? q.isMultiSelect ?? q.allowMultiple ?? q.multiple ?? parentMultiSelect
+  )
+  const parsed: PendingDecisionQuestion = { questionText, options }
+  if (questionId) parsed.questionId = questionId
+  if (multiSelect) parsed.multiSelect = true
+  return parsed
+}
+
 function extractPromptsFromAskData(data: Record<string, unknown>): {
   isStructured: boolean
   prompts: string[]
   context: string
+  questionId?: string
+  options: DecisionOption[]
+  multiSelect: boolean
+  questions: PendingDecisionQuestion[]
 } | null {
   const askObj = isRecord(data.ask) ? data.ask : undefined
   const asksArr = Array.isArray(data.asks) ? data.asks : undefined
   const asksObj = !asksArr && isRecord(data.asks) ? data.asks : undefined
   if (!askObj && !asksArr && !asksObj) return null
 
-  const prompts: string[] = []
-  const pushPrompt = (v: unknown): void => {
-    const s = asString(v)
-    if (s) prompts.push(s)
+  const parentMulti = Boolean(
+    askObj?.multiSelect ??
+      askObj?.isMultiSelect ??
+      askObj?.allowMultiple ??
+      asksObj?.multiSelect ??
+      asksObj?.isMultiSelect ??
+      data.multiSelect
+  )
+
+  const parsedQuestions: PendingDecisionQuestion[] = []
+  const pushQuestion = (q: unknown): void => {
+    const parsed = parseSingleAskQuestion(q, parentMulti)
+    if (parsed) parsedQuestions.push(parsed)
   }
 
   if (askObj) {
     if (Array.isArray(askObj.questions)) {
-      for (const q of askObj.questions) {
-        if (typeof q === 'string') {
-          pushPrompt(q)
-        } else if (isRecord(q)) {
-          pushPrompt(q.prompt ?? q.question ?? q.title ?? q.text)
-        }
-      }
+      for (const q of askObj.questions) pushQuestion(q)
     } else {
-      pushPrompt(askObj.prompt ?? askObj.question ?? askObj.title)
+      pushQuestion(askObj)
     }
   } else if (asksArr) {
-    for (const q of asksArr) {
-      if (typeof q === 'string') {
-        pushPrompt(q)
-      } else if (isRecord(q)) {
-        pushPrompt(q.prompt ?? q.question ?? q.title ?? q.text)
-      }
-    }
+    for (const q of asksArr) pushQuestion(q)
   } else if (asksObj) {
     if (Array.isArray(asksObj.questions)) {
-      for (const q of asksObj.questions) {
-        if (typeof q === 'string') {
-          pushPrompt(q)
-        } else if (isRecord(q)) {
-          pushPrompt(q.prompt ?? q.question ?? q.title ?? q.text)
-        }
-      }
+      for (const q of asksObj.questions) pushQuestion(q)
     } else {
-      pushPrompt(asksObj.prompt ?? asksObj.question ?? asksObj.title)
+      pushQuestion(asksObj)
     }
   }
 
+  const prompts = parsedQuestions.map((q) => q.questionText)
   const rawText = asString(data.text) ?? ''
   const context =
     asString(askObj?.context) ??
@@ -405,13 +491,43 @@ function extractPromptsFromAskData(data: Record<string, unknown>): {
 
   if (prompts.length === 0) {
     const fallbackPrompt = extractFirstSentence(rawText || context)
-    if (fallbackPrompt) prompts.push(fallbackPrompt)
+    if (fallbackPrompt) {
+      prompts.push(fallbackPrompt)
+      const fallbackOptions = parseDecisionOptions(
+        askObj?.options ?? asksObj?.options ?? data.options,
+        askObj?.recommended ?? asksObj?.recommended ?? data.recommended
+      )
+      parsedQuestions.push({
+        questionText: fallbackPrompt,
+        options: fallbackOptions,
+        ...(parentMulti ? { multiSelect: true } : {})
+      })
+    }
   }
+
+  const firstQ = parsedQuestions[0]
+  const questionId =
+    firstQ?.questionId ??
+    asString(askObj?.id ?? askObj?.questionId) ??
+    asString(asksObj?.id ?? asksObj?.questionId) ??
+    asString(data.questionId)
+  const options =
+    firstQ?.options && firstQ.options.length > 0
+      ? firstQ.options
+      : parseDecisionOptions(
+          askObj?.options ?? asksObj?.options ?? data.options,
+          askObj?.recommended ?? asksObj?.recommended ?? data.recommended
+        )
+  const multiSelect = Boolean(firstQ?.multiSelect ?? parentMulti)
 
   return {
     isStructured: true,
     prompts,
-    context
+    context,
+    questionId,
+    options,
+    multiSelect,
+    questions: parsedQuestions
   }
 }
 
@@ -432,6 +548,10 @@ export function extractItemQaPairs(
     prompts: string[]
     context: string
     structured: boolean
+    questionId?: string
+    options?: DecisionOption[]
+    multiSelect?: boolean
+    questions?: PendingDecisionQuestion[]
     needsYouEventId?: number
     answerEventId?: string
     answerEventNum?: number
@@ -484,6 +604,10 @@ export function extractItemQaPairs(
             prompts: askInfo.prompts.length > 0 ? askInfo.prompts : ['等待确认决策'],
             context: askInfo.context,
             structured: true,
+            questionId: askInfo.questionId,
+            options: askInfo.options.length > 0 ? askInfo.options : undefined,
+            multiSelect: askInfo.multiSelect || undefined,
+            questions: askInfo.questions.length > 0 ? askInfo.questions : undefined,
             answerTexts: []
           }
           candidates.push(cand)
@@ -645,7 +769,7 @@ export function extractItemQaPairs(
 
     for (const cand of candidates) {
       if (cand.answerTexts.length > 0 && cand.answeredAt !== undefined) {
-        results.push({
+        const pair: RawItemQaPair = {
           itemUid,
           askEventId: `e${cand.ev.id}`,
           askEventNum: cand.ev.id,
@@ -658,9 +782,14 @@ export function extractItemQaPairs(
           answerText: cand.answerTexts.join('\n'),
           answeredAt: cand.answeredAt,
           responseDurationMs: Math.max(0, cand.answeredAt - cand.ev.createdAt)
-        })
+        }
+        if (cand.questionId) pair.questionId = cand.questionId
+        if (cand.options && cand.options.length > 0) pair.options = cand.options
+        if (cand.multiSelect) pair.multiSelect = true
+        if (cand.questions && cand.questions.length > 0) pair.questions = cand.questions
+        results.push(pair)
       } else if (itemMeta?.status === 'needs_you' && cand.ev.id === activePendingId) {
-        results.push({
+        const pair: RawItemQaPair = {
           itemUid,
           askEventId: `e${cand.ev.id}`,
           askEventNum: cand.ev.id,
@@ -668,7 +797,12 @@ export function extractItemQaPairs(
           context: cand.context,
           askedAt: cand.ev.createdAt,
           status: 'pending'
-        })
+        }
+        if (cand.questionId) pair.questionId = cand.questionId
+        if (cand.options && cand.options.length > 0) pair.options = cand.options
+        if (cand.multiSelect) pair.multiSelect = true
+        if (cand.questions && cand.questions.length > 0) pair.questions = cand.questions
+        results.push(pair)
       }
     }
   }
@@ -808,6 +942,7 @@ export async function collectLocalBotData(options?: {
     delegationsRes,
     messagesRes,
     runsRes,
+    gatesRes,
     botWorkRes,
     sessionsRes,
     subagentsRes
@@ -897,6 +1032,14 @@ export async function collectLocalBotData(options?: {
     querySqliteReadOnly(
       paths.orchestrationDb,
       `SELECT id, coordinator_orca_session_id FROM runs WHERE coordinator_orca_session_id IS NOT NULL`,
+      sqliteOpts
+    ),
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT id, run_id, task_id, question, options, status, created_at
+       FROM decision_gates
+       WHERE status = 'pending'
+       ORDER BY created_at DESC`,
       sqliteOpts
     ),
     querySqliteReadOnly(
@@ -1114,6 +1257,34 @@ export async function collectLocalBotData(options?: {
     })
     .filter((x): x is RawDispatch => x !== null)
 
+  // Parse pending orchestration decision gates (optional table)
+  const decisionGates: RawDecisionGate[] = gatesRes.rows
+    .map((r) => {
+      const id = asString(r.id)
+      const taskId = asString(r.task_id)
+      const question = asString(r.question)
+      if (!id || !taskId || !question) return null
+      let parsedOptions: DecisionOption[] = []
+      if (typeof r.options === 'string' && r.options.trim()) {
+        try {
+          parsedOptions = parseDecisionOptions(JSON.parse(r.options))
+        } catch {
+          parsedOptions = []
+        }
+      }
+      const status = (asString(r.status) ?? 'pending') as RawDecisionGate['status']
+      return {
+        id,
+        runId: asString(r.run_id) ?? '',
+        taskId,
+        question,
+        options: parsedOptions,
+        status,
+        createdAt: parseTimestampMs(r.created_at) ?? 0
+      } satisfies RawDecisionGate
+    })
+    .filter((x): x is RawDecisionGate => x !== null)
+
   // Parse bot_work
   const botWorks: RawBotWork[] = botWorkRes.rows
     .map((r) => {
@@ -1291,6 +1462,7 @@ export async function collectLocalBotData(options?: {
     crossMessages,
     sessions,
     subagents,
+    decisionGates,
     sessionToBotId,
     sourceStatus: {
       botsOk: botScan.ok,

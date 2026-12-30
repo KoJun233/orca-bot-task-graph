@@ -938,7 +938,7 @@ test('QA hover overview popover renders multi-round summary, clamps inside viewp
   assert.equal(popoverEl.classList.contains('visible'), true)
 })
 
-test('Simplified DisplayPrefs persists showCrossBotLines cleanly and ignores removed legacy keys', () => {
+test('Simplified DisplayPrefs persists showCrossBotLines & autoCollapseSidebars cleanly and ignores removed legacy keys', () => {
   const mem = new Map<string, string>()
   const storage = {
     getItem: (k: string) => mem.get(k) ?? null,
@@ -948,18 +948,18 @@ test('Simplified DisplayPrefs persists showCrossBotLines cleanly and ignores rem
   }
 
   assert.equal(DISPLAY_PREFS_STORAGE_KEY, 'btg.displayPrefs.v2')
-  assert.deepEqual(DEFAULT_DISPLAY_PREFS, { showCrossBotLines: true })
-  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true })
+  assert.deepEqual(DEFAULT_DISPLAY_PREFS, { showCrossBotLines: true, autoCollapseSidebars: true })
+  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true, autoCollapseSidebars: true })
   assert.equal(isDefaultDisplayPrefs(DEFAULT_DISPLAY_PREFS), true)
 
-  // Save custom toggle & reload
-  const custom = { showCrossBotLines: false }
+  // Save custom toggles & reload
+  const custom = { showCrossBotLines: false, autoCollapseSidebars: false }
   saveDisplayPrefs(custom, storage)
   assert.ok(mem.has(DISPLAY_PREFS_STORAGE_KEY))
   assert.deepEqual(loadDisplayPrefs(storage), custom)
   assert.equal(isDefaultDisplayPrefs(custom), false)
 
-  // Legacy payloads containing old keys normalize strictly to { showCrossBotLines }
+  // Legacy payloads containing old keys normalize strictly to { showCrossBotLines, autoCollapseSidebars }
   assert.deepEqual(
     normalizeDisplayPrefs({
       workerGrouping: 'flat',
@@ -967,13 +967,20 @@ test('Simplified DisplayPrefs persists showCrossBotLines cleanly and ignores rem
       wrapMode: 'viewport',
       showCrossBotLines: false
     }),
-    { showCrossBotLines: false }
+    { showCrossBotLines: false, autoCollapseSidebars: true }
   )
-  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision' }), { showCrossBotLines: true })
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision', autoCollapseSidebars: false }), {
+    showCrossBotLines: true,
+    autoCollapseSidebars: false
+  })
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision' }), {
+    showCrossBotLines: true,
+    autoCollapseSidebars: true
+  })
 
   // Malformed JSON falls back safely
   mem.set(DISPLAY_PREFS_STORAGE_KEY, '{broken-json')
-  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true })
+  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true, autoCollapseSidebars: true })
 })
 
 test('FilterState persists multi-facet selections, normalizes invalid tokens, counts active conditions, and prunes stale botIds', () => {

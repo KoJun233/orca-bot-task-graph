@@ -19,7 +19,7 @@ import {
   nodeKindLabel,
   statusLabel
 } from '../shared/format.ts'
-import { t } from '../shared/i18n.ts'
+import { formatWorkerFoldPillLabel, t } from '../shared/i18n.ts'
 import { formatQaCompactLabel } from './qa-popover.ts'
 
 export function buildExportFilename(ext: 'png' | 'md', nowMs = Date.now()): string {
@@ -768,6 +768,36 @@ export function renderGraphToPngArrayBuffer(params: {
       arrowTipY = y2
       labelX = edge.labelX ?? cx
       labelY = edge.labelY ?? (y1 + y2) / 2
+    } else if (
+      edge.anchoredCollapsedGroupId &&
+      edge.anchorOffsetY !== undefined &&
+      edge.kind !== 'flow' &&
+      to.y >= from.y + from.height - 2
+    ) {
+      const x1 = from.x
+      const rawAnchorY = from.y + edge.anchorOffsetY
+      const fromMidY = from.y + from.height / 2
+      const y1 =
+        Math.abs(rawAnchorY - fromMidY) < 16
+          ? Math.min(from.y + from.height - 14, fromMidY + 18)
+          : rawAnchorY
+      const gutterX = from.x - 14
+      const x2 = to.x - 1
+      const y2 = to.y + to.height / 2
+      const r1 = Math.min(8, Math.abs(y2 - y1) / 2, Math.abs(x1 - gutterX))
+      const r2 = Math.min(11, Math.max(5, (x2 - gutterX) * 0.25, Math.abs(y2 - y1) * 0.25))
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(gutterX + r1, y1)
+      ctx.quadraticCurveTo(gutterX, y1, gutterX, y1 + r1)
+      ctx.lineTo(gutterX, y2 - r2)
+      ctx.quadraticCurveTo(gutterX, y2, gutterX + r2, y2)
+      ctx.lineTo(x2, y2)
+      arrowFromX = gutterX + r2
+      arrowFromY = y2
+      arrowTipX = x2
+      arrowTipY = y2
+      labelX = (from.x + L2_TRUNK_OFFSET_X + 12 + x2 - 8) / 2
+      labelY = y2
     } else if (edge.kind !== 'flow' && to.y >= from.y + from.height - 2) {
       const trunkX = from.x + L2_TRUNK_OFFSET_X
       const y1 = from.y + from.height
@@ -1037,6 +1067,31 @@ export function renderGraphToPngArrayBuffer(params: {
             ctx.textAlign = 'left'
           }
           iy += 36
+        } else if (item.kind === 'collapsed_group') {
+          const foldLabel = formatWorkerFoldPillLabel(
+            locale,
+            item.hiddenStepCount,
+            item.hiddenQaCount
+          )
+          drawRoundedRect(ctx, node.x + 11, iy, node.width - 22, 32, 999)
+          ctx.fillStyle = palette.mutedBg
+          ctx.fill()
+          ctx.save()
+          ctx.strokeStyle = palette.border
+          ctx.lineWidth = 1.15
+          ctx.setLineDash([4, 3])
+          ctx.stroke()
+          ctx.restore()
+          ctx.fillStyle = palette.fgMuted
+          ctx.font = `500 11px ${palette.fontSans}`
+          ctx.textAlign = 'center'
+          ctx.fillText(
+            truncateCanvasText(ctx, foldLabel, node.width - 42),
+            node.x + node.width / 2,
+            iy + 16.5
+          )
+          ctx.textAlign = 'left'
+          iy += 32
         } else {
           const q = item.node
           const qaStatus = q.qaStatus ?? (q.status === 'needs_you' ? 'pending' : 'answered')
@@ -1060,7 +1115,13 @@ export function renderGraphToPngArrayBuffer(params: {
         }
         if (idx < node.containerItems.length - 1) {
           const next = node.containerItems[idx + 1]
-          const gap = item.kind === 'qa' || next.kind === 'qa' ? 8 : 12
+          const gap =
+            item.kind === 'qa' ||
+            next.kind === 'qa' ||
+            item.kind === 'collapsed_group' ||
+            next.kind === 'collapsed_group'
+              ? 8
+              : 12
           ctx.strokeStyle = palette.border
           ctx.lineWidth = 1.2
           ctx.beginPath()

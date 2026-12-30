@@ -79,6 +79,10 @@ export const I18N_MESSAGES = {
     displayCrossBotAria: '切换跨 Bot 协作线显示',
     displayCrossBotHintOn: '在最左列外廊绘制 Bot 间派发、回传与问询连线',
     displayCrossBotHintOff: '已隐藏最左列外廊的跨 Bot 协作连线',
+    displayAutoCollapseLabel: '打开图谱自动收起侧边栏',
+    displayAutoCollapseAria: '切换打开图谱时自动收起左右侧边栏',
+    displayAutoCollapseHintOn: '打开时自动收起左右侧边栏，按 Z 可随时切换专注模式',
+    displayAutoCollapseHintOff: '打开时保持当前侧边栏状态，仍可随时按 Z 切换专注模式',
     displayLanguageLabel: '语言 / Language',
     displayLanguageAuto: '自动',
     displayLanguageZh: '中文',
@@ -107,6 +111,9 @@ export const I18N_MESSAGES = {
     taskCollapseTitle: '收起该任务右侧执行链路',
     workerContainerDefaultTitle: 'Worker 执行容器',
     workerContainerHeadTitle: '查看该 Worker 容器汇总与工作区跳转',
+    workerCollapseMiddle: '收起中间',
+    workerCollapseMiddleTitle: '折叠中间步骤，仅保留首步与最后 2 步',
+    workerExpandMiddleTitle: '点击展开被折叠的中间执行步骤',
     stepLiveTag: '当前',
     currentTagActive: '当前',
     mrMiniBadge: 'MR',
@@ -173,6 +180,22 @@ export const I18N_MESSAGES = {
     inspectorTimelineHeading: '完整进展时间线',
     inspectorExpandPeerTask: '展开对方任务',
 
+    // Inline Quick Decision (Needs you)
+    decisionTitle: '原地拍板',
+    decisionRecommendedBadge: '推荐',
+    decisionMultiHint: '可多选',
+    decisionContextToggle: '查看背景上下文',
+    decisionInputLabel: '自定义回复 / 补充说明',
+    decisionInputPlaceholder: '可直接点选上方选项，或输入自定义拍板回复 / 补充说明…',
+    decisionSubmitBtn: '发送拍板并唤醒 Bot',
+    decisionSubmittingBtn: '正在发送并唤醒…',
+    decisionFallbackOpenWs: '打开工作区',
+    decisionEmptyError: '请先选择至少一个选项，或输入自定义回复',
+    decisionUnavailableError: '当前处于离线快照模式，无法发送拍板指令',
+    decisionFailedPrefix: '拍板发送失败',
+    decisionGateSuccess: '已提交门禁拍板，正在恢复任务推进',
+    decisionSentBadge: '已发送拍板',
+
     // Q&A Hover Popover
     qaCompactPending: '待拍板',
     qaCompactAnswered: '问答',
@@ -202,6 +225,9 @@ export const I18N_MESSAGES = {
     toastFocusedTerminal: '已聚焦目标终端',
     toastSwitchedWorkspace: '已切换至目标工作区',
     toastNavigateFailed: '跳转失败',
+    toastSidebarsCollapsed: '已收起侧边栏（按 Z 恢复）',
+    toastSidebarsRestored: '已恢复侧边栏（按 Z 进入专注）',
+    toastSidebarsUnchanged: '未检测到可切换的侧边栏',
 
     // Glossary aria
     glossaryAriaPrefix: '名词解释：'
@@ -269,6 +295,10 @@ export const I18N_MESSAGES = {
     displayCrossBotAria: 'Toggle cross-Bot collaboration arcs',
     displayCrossBotHintOn: 'Show handoff, sync-back & question arcs in the left corridor',
     displayCrossBotHintOff: 'Left-corridor cross-Bot collaboration arcs hidden',
+    displayAutoCollapseLabel: 'Auto-collapse sidebars on open',
+    displayAutoCollapseAria: 'Toggle auto-collapsing left and right sidebars on open',
+    displayAutoCollapseHintOn: 'Collapse left & right sidebars on open (press Z to toggle Zen mode)',
+    displayAutoCollapseHintOff: 'Keep current sidebars on open (press Z anytime to toggle Zen mode)',
     displayLanguageLabel: '语言 / Language',
     displayLanguageAuto: 'Auto',
     displayLanguageZh: '中文',
@@ -297,6 +327,9 @@ export const I18N_MESSAGES = {
     taskCollapseTitle: 'Collapse execution chain',
     workerContainerDefaultTitle: 'Worker Container',
     workerContainerHeadTitle: 'View Worker container summary & open workspace',
+    workerCollapseMiddle: 'Collapse',
+    workerCollapseMiddleTitle: 'Fold middle steps, keeping first step and last 2 steps',
+    workerExpandMiddleTitle: 'Click to expand hidden middle steps',
     stepLiveTag: 'Live',
     currentTagActive: 'Active',
     mrMiniBadge: 'PR',
@@ -363,6 +396,22 @@ export const I18N_MESSAGES = {
     inspectorTimelineHeading: 'Timeline',
     inspectorExpandPeerTask: 'Expand Peer Task',
 
+    // Inline Quick Decision (Needs you)
+    decisionTitle: 'Quick Decision',
+    decisionRecommendedBadge: 'Recommended',
+    decisionMultiHint: 'Multi-select',
+    decisionContextToggle: 'View context',
+    decisionInputLabel: 'Custom reply / additional note',
+    decisionInputPlaceholder: 'Pick an option above, or enter a custom reply / note…',
+    decisionSubmitBtn: 'Send Decision & Wake Bot',
+    decisionSubmittingBtn: 'Sending & waking…',
+    decisionFallbackOpenWs: 'Open Workspace',
+    decisionEmptyError: 'Please select an option or type a custom reply first',
+    decisionUnavailableError: 'Cannot send decision in offline snapshot mode',
+    decisionFailedPrefix: 'Failed to send decision',
+    decisionGateSuccess: 'Decision gate resolved — resuming task',
+    decisionSentBadge: 'Decision Sent',
+
     // Q&A Hover Popover
     qaCompactPending: 'Needs you',
     qaCompactAnswered: 'Q&A',
@@ -392,6 +441,9 @@ export const I18N_MESSAGES = {
     toastFocusedTerminal: 'Focused target terminal',
     toastSwitchedWorkspace: 'Switched to target workspace',
     toastNavigateFailed: 'Navigation failed',
+    toastSidebarsCollapsed: 'Sidebars collapsed (press Z to restore)',
+    toastSidebarsRestored: 'Sidebars restored (press Z for focus mode)',
+    toastSidebarsUnchanged: 'No toggleable sidebars detected',
 
     // Glossary aria
     glossaryAriaPrefix: 'Glossary: '
@@ -480,4 +532,27 @@ export function formatEmptyQueryTitle(
   return hasFilters
     ? `未找到同时匹配「${query}」与当前筛选的任务`
     : `未找到匹配「${query}」的任务或 Bot`
+}
+
+export function formatWorkerFoldPillLabel(
+  locale: ResolvedLocale,
+  hiddenStepCount: number,
+  hiddenQaCount: number
+): string {
+  if (locale === 'en') {
+    const stepWord = pluralEn(hiddenStepCount, 'step')
+    return hiddenQaCount > 0
+      ? `⋯ Show ${hiddenStepCount} hidden ${stepWord} (${hiddenQaCount} Q&A) ⋯`
+      : `⋯ Show ${hiddenStepCount} hidden ${stepWord} ⋯`
+  }
+  return hiddenQaCount > 0
+    ? `⋯ 展开中间 ${hiddenStepCount} 轮步骤（含 ${hiddenQaCount} 轮问答） ⋯`
+    : `⋯ 展开中间 ${hiddenStepCount} 轮步骤 ⋯`
+}
+
+export function formatDecisionSuccessMessage(locale: ResolvedLocale, botName: string): string {
+  if (locale === 'en') {
+    return `Decision sent — waking ${botName} to proceed`
+  }
+  return `已发送拍板指令，正在唤醒 ${botName} 处理`
 }

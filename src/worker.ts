@@ -11,6 +11,7 @@ import {
   type CollectorPaths,
   type WorkspaceHint
 } from './collector.ts'
+import { executeDecisionCommand } from './decision-cli.ts'
 import { buildGraphSnapshot } from './graph-builder.ts'
 import type {
   FocusIntent,
@@ -22,8 +23,10 @@ import type {
   OpenFullGraphResult,
   OverviewPayload,
   ResolvedLocale,
+  SubmitDecisionResult,
   ThemeOverride,
-  TimeRange
+  TimeRange,
+  ToggleSidebarResult
 } from './protocol.ts'
 import { normalizeLanguagePref, PREF_LANGUAGE_STORAGE_KEY } from './shared/i18n.ts'
 
@@ -685,6 +688,48 @@ export default function activate(orca: OrcaWorkerApi): void {
       return {
         ok: false,
         error: '缺少可定位的目标工作区或活跃终端'
+      }
+    }),
+
+    orca.panels.handle('submitDecision', async (input): Promise<SubmitDecisionResult> => {
+      const res = await executeDecisionCommand(input)
+      if (res.ok) {
+        orca.log(
+          `[submitDecision] ok mode=${res.mode ?? '-'} bot=${res.botName ?? '-'} item=${res.itemNumber ?? '-'} gate=${res.gateId ?? '-'}`
+        )
+        scheduleDebouncedRefresh()
+      } else {
+        orca.log(`[submitDecision] failed error=${res.error ?? '-'}`)
+      }
+      return toPlainJson(res)
+    }),
+
+    orca.panels.handle('toggleSidebar', async (input): Promise<ToggleSidebarResult> => {
+      const side = input?.side === 'left' || input?.side === 'right' ? input.side : null
+      if (!side) {
+        return {
+          ok: false,
+          side: 'left',
+          ran: false,
+          error: 'Invalid sidebar side (expected left or right)'
+        }
+      }
+      if (!orca.host.has('commands.run')) {
+        return {
+          ok: false,
+          side,
+          ran: false,
+          error: 'commands.run is unavailable in this Orca host'
+        }
+      }
+      const action = side === 'left' ? 'sidebar.left.toggle' : 'sidebar.right.toggle'
+      try {
+        const res = await orca.host.call('commands.run', { action })
+        return toPlainJson({ ok: true, side, ran: Boolean(res?.ran) })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        orca.log(`[toggleSidebar] side=${side} failed: ${msg}`)
+        return toPlainJson({ ok: false, side, ran: false, error: msg })
       }
     }),
 

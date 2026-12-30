@@ -1,6 +1,11 @@
 import type { FitBox, UnifiedCanvasGraph, UnifiedTaskNode } from '../layout.ts'
 
-export type CanvasShortcutAction = 'focus_search' | 'next_attention' | 'fit_all' | 'escape'
+export type CanvasShortcutAction =
+  | 'focus_search'
+  | 'next_attention'
+  | 'fit_all'
+  | 'toggle_zen'
+  | 'escape'
 
 export interface ShortcutKeyLike {
   key: string
@@ -51,6 +56,9 @@ export function classifyCanvasShortcut(ev: ShortcutKeyLike): CanvasShortcutActio
   }
   if (ev.key === 'f' || ev.key === 'F' || ev.key === '0') {
     return 'fit_all'
+  }
+  if (ev.key === 'z' || ev.key === 'Z') {
+    return 'toggle_zen'
   }
   return null
 }

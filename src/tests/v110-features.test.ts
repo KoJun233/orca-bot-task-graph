@@ -356,7 +356,7 @@ test('buildReviewMarkdown & PNG export utilities generate complete bilingual rep
   assert.ok(hugeLayout.pixelHeight <= 8192)
 })
 
-test('v1.1.0 manifest keeps exact zero-new-permission contract and canvas HTML wires new controls cleanly', () => {
+test('manifest keeps exact zero-new-permission contract and canvas HTML wires controls cleanly', () => {
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'orca-plugin.json'), 'utf8')) as {
     version: string
     manifestVersion: number
@@ -369,7 +369,7 @@ test('v1.1.0 manifest keeps exact zero-new-permission contract and canvas HTML w
       keybindings: Array<{ key: string }>
     }
   }
-  assert.equal(manifest.version, '1.1.0')
+  assert.equal(manifest.version, '1.2.0')
   assert.equal(manifest.manifestVersion, 2)
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.license, 'MIT')

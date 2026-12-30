@@ -13,6 +13,7 @@ import type {
   GraphSnapshot,
   LifecycleStage,
   NodeStatus,
+  PendingDecision,
   QaRound,
   TaskGraph,
   TimelineEntry,
@@ -21,6 +22,7 @@ import type {
 import type {
   CollectedData,
   RawBot,
+  RawDecisionGate,
   RawDispatch,
   RawItem,
   RawItemEvent,
@@ -539,6 +541,14 @@ export function buildGraphSnapshot(
     }
   }
 
+  // Index pending decision gates by orchestration taskId
+  const pendingGateByTaskId = new Map<string, RawDecisionGate>()
+  for (const gate of data.decisionGates ?? []) {
+    if (gate.status === 'pending' && !pendingGateByTaskId.has(gate.taskId)) {
+      pendingGateByTaskId.set(gate.taskId, gate)
+    }
+  }
+
   // Index subagents by parent sessionId
   const subagentsBySession = new Map<string, RawSubagentRun[]>()
   for (const sub of data.subagents) {
@@ -749,6 +759,10 @@ export function buildGraphSnapshot(
       if (r.answerText) round.answerText = truncateMultiline(r.answerText, 1200)
       if (r.answeredAt !== undefined) round.answeredAt = r.answeredAt
       if (r.responseDurationMs !== undefined) round.responseDurationMs = r.responseDurationMs
+      if (r.questionId) round.questionId = r.questionId
+      if (r.options && r.options.length > 0) round.options = r.options
+      if (r.multiSelect) round.multiSelect = true
+      if (r.questions && r.questions.length > 0) round.questions = r.questions
       return round
     })
 
@@ -822,6 +836,18 @@ export function buildGraphSnapshot(
     }
     if (isPending) {
       node.milestoneKind = 'needs_you'
+      const rawCtx = last.context ? truncateMultiline(last.context, 1200) : undefined
+      const decision: PendingDecision = {
+        botName: tb.botName,
+        questionText: truncateMultiline(primaryPrompt, 600),
+        options: last.options ? [...last.options] : [],
+        multiSelect: Boolean(last.multiSelect)
+      }
+      if (tb.itemNumber !== undefined) decision.itemNumber = tb.itemNumber
+      if (last.questionId ?? last.askEventId) decision.questionId = last.questionId ?? last.askEventId
+      if (rawCtx && rawCtx !== decision.questionText) decision.contextText = rawCtx
+      if (last.questions && last.questions.length > 0) decision.questions = last.questions
+      node.pendingDecision = decision
     } else if (last.answeredAt !== undefined) {
       node.endedAt = last.answeredAt
     }
@@ -945,6 +971,18 @@ export function buildGraphSnapshot(
       y: 0,
       width: L2_NODE_WIDTH,
       height: L2_NODE_HEIGHT
+    }
+
+    const matchingGate = pendingGateByTaskId.get(dispatch.taskId)
+    if (matchingGate) {
+      node.pendingDecision = {
+        botName: tb.botName,
+        ...(tb.itemNumber !== undefined ? { itemNumber: tb.itemNumber } : {}),
+        questionText: truncateMultiline(matchingGate.question, 600),
+        options: [...matchingGate.options],
+        multiSelect: false,
+        gateId: matchingGate.id
+      }
     }
 
     if (triggerQaNode) {
@@ -1602,6 +1640,10 @@ export function buildGraphSnapshot(
     }
 
     // 4. Active Blocking Node — ONLY when task is CURRENTLY in `needs_you` or `waiting`!
+    const itemPendingGate = itemDispatches
+      .map((d) => pendingGateByTaskId.get(d.taskId))
+      .find((g): g is RawDecisionGate => Boolean(g))
+
     let activeBlockerLabel: string | undefined
     if (item.status === 'needs_you') {
       const nyId = `ms:${item.uid}:needs_you`
@@ -1616,6 +1658,15 @@ export function buildGraphSnapshot(
           workspaceId: bot?.workspaceId,
           searchTokens
         })
+        if (itemPendingGate && pendingNode.pendingDecision) {
+          pendingNode.pendingDecision.gateId = itemPendingGate.id
+          if (pendingNode.pendingDecision.options.length === 0 && itemPendingGate.options.length > 0) {
+            pendingNode.pendingDecision.options = [...itemPendingGate.options]
+          }
+        }
+        if (pendingNode.pendingDecision) {
+          rootNode.pendingDecision = { ...pendingNode.pendingDecision }
+        }
         addTaskNode(tb, pendingNode)
         addTaskEdge(tb, {
           id: `edge:${prevId}->${nyId}`,
@@ -1629,12 +1680,24 @@ export function buildGraphSnapshot(
         const prevBotComment = [...events]
           .reverse()
           .find((ev) => (!latestNy || ev.id <= latestNy.id) && ev.kind === 'commented')
-        const note =
+        const rawNote =
           String(safeParseObj(latestNy?.data ?? '{}').note ?? '').trim() ||
-          truncateText(String(safeParseObj(prevBotComment?.data ?? '{}').text ?? ''), 120) ||
+          String(safeParseObj(prevBotComment?.data ?? '{}').text ?? '').trim() ||
+          itemPendingGate?.question ||
           '等待主人决策拍板'
-        searchTokens.push(truncateText(note, 200))
+        const note = truncateText(rawNote, 120)
+        searchTokens.push(truncateText(rawNote, 200))
         const at = latestNy?.createdAt ?? item.updatedAt
+        const fallbackDecision: PendingDecision = {
+          itemNumber: item.number,
+          botName,
+          questionText: truncateMultiline(rawNote, 600),
+          options: itemPendingGate ? [...itemPendingGate.options] : [],
+          multiSelect: false,
+          ...(prevBotComment ? { questionId: `e${prevBotComment.id}` } : {}),
+          ...(itemPendingGate ? { gateId: itemPendingGate.id } : {})
+        }
+        rootNode.pendingDecision = { ...fallbackDecision }
         addTaskNode(tb, {
           id: nyId,
           kind: 'milestone',
@@ -1651,6 +1714,7 @@ export function buildGraphSnapshot(
           durationMs: Math.max(0, nowMs - at),
           workspaceId: bot?.workspaceId,
           summary: note,
+          pendingDecision: fallbackDecision,
           links: [],
           timeline: timeline.filter((t) => t.at >= at - 10 * 60_000).slice(-6),
           eventCount: Math.max(1, needsYouEvents.length),
@@ -1671,7 +1735,17 @@ export function buildGraphSnapshot(
       tb.spineIds.push(nyId)
       spineLayer += 1
       activeBlockerLabel = '待拍板'
-    } else if (item.status === 'waiting') {
+    } else if (itemPendingGate && !rootNode.pendingDecision) {
+      rootNode.pendingDecision = {
+        itemNumber: item.number,
+        botName,
+        questionText: truncateMultiline(itemPendingGate.question, 600),
+        options: [...itemPendingGate.options],
+        multiSelect: false,
+        gateId: itemPendingGate.id
+      }
+    }
+    if (item.status === 'waiting') {
       const latestW = waitingEvents[waitingEvents.length - 1]
       const note =
         String(safeParseObj(latestW?.data ?? '{}').note ?? '').trim() ||

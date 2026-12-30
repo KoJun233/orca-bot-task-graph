@@ -51,7 +51,8 @@ function queryViaCli<T>(
     const raw = execFileSync(bin, ['-readonly', '-json', dbPath, sql], {
       encoding: 'utf8',
       timeout: options.timeoutMs ?? 5000,
-      maxBuffer: 16 * 1024 * 1024
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe']
     })
     const trimmed = raw.trim()
     if (!trimmed) {

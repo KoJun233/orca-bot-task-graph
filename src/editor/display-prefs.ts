@@ -1,15 +1,21 @@
 export interface DisplayPrefs {
   showCrossBotLines: boolean
+  autoCollapseSidebars: boolean
 }
 
 export const DISPLAY_PREFS_STORAGE_KEY = 'btg.displayPrefs.v2'
+export const PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY = 'pref.autoCollapseSidebars'
 
 export const DEFAULT_DISPLAY_PREFS: Readonly<DisplayPrefs> = Object.freeze({
-  showCrossBotLines: true
+  showCrossBotLines: true,
+  autoCollapseSidebars: true
 })
 
 export function isDefaultDisplayPrefs(prefs: DisplayPrefs): boolean {
-  return prefs.showCrossBotLines === DEFAULT_DISPLAY_PREFS.showCrossBotLines
+  return (
+    prefs.showCrossBotLines === DEFAULT_DISPLAY_PREFS.showCrossBotLines &&
+    prefs.autoCollapseSidebars === DEFAULT_DISPLAY_PREFS.autoCollapseSidebars
+  )
 }
 
 export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
@@ -21,7 +27,11 @@ export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
     typeof obj.showCrossBotLines === 'boolean'
       ? obj.showCrossBotLines
       : DEFAULT_DISPLAY_PREFS.showCrossBotLines
-  return { showCrossBotLines }
+  const autoCollapseSidebars: boolean =
+    typeof obj.autoCollapseSidebars === 'boolean'
+      ? obj.autoCollapseSidebars
+      : DEFAULT_DISPLAY_PREFS.autoCollapseSidebars
+  return { showCrossBotLines, autoCollapseSidebars }
 }
 
 export function loadDisplayPrefs(

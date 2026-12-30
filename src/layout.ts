@@ -61,7 +61,9 @@ export const L2_CONTAINER_STEP_H = 36
 export const L2_CONTAINER_STEP_GAP = 12
 export const L2_CONTAINER_QA_COMPACT_H = 28
 export const L2_CONTAINER_QA_EXPANDED_H = 76
+export const L2_CONTAINER_FOLD_PILL_H = 32
 export const L2_CONTAINER_QA_CONN_GAP = 8
+export const WORKER_FOLD_STEP_THRESHOLD = 4
 export const L2_TRUNK_OFFSET_X = 24
 export const DEFAULT_MAX_ROW_WIDTH = 1240
 export const QA_SPINE_GAP = 28
@@ -88,31 +90,305 @@ export interface TaskLayoutOptions {
 
 export interface DisplayTaskGraphOptions extends TaskLayoutOptions {
   workerGrouping?: WorkerGroupingMode
+  expandedWorkerContainerIds?: ReadonlySet<string> | readonly string[]
+  collapsedWorkerContainerIds?: ReadonlySet<string> | readonly string[]
+  searchQuery?: string
+  visibleContextHaystack?: string
+}
+
+function workerContainerItemHeight(
+  item: WorkerContainerItem,
+  qaDisplay: QaDisplayMode = 'compact'
+): number {
+  if (item.kind === 'step') return L2_CONTAINER_STEP_H
+  if (item.kind === 'collapsed_group') return L2_CONTAINER_FOLD_PILL_H
+  return qaDisplay === 'expanded' ? L2_CONTAINER_QA_EXPANDED_H : L2_CONTAINER_QA_COMPACT_H
+}
+
+function workerContainerGapBetween(
+  curr: WorkerContainerItem,
+  next: WorkerContainerItem
+): number {
+  return curr.kind === 'qa' ||
+    next.kind === 'qa' ||
+    curr.kind === 'collapsed_group' ||
+    next.kind === 'collapsed_group'
+    ? L2_CONTAINER_QA_CONN_GAP
+    : L2_CONTAINER_STEP_GAP
 }
 
 /**
  * Computes exact pixel height for a grouped multi-round Worker Container box so its rendered
- * vertical stack of steps and interleaved Q&A pills has zero overflow and zero internal scrollbars.
+ * vertical stack of steps, interleaved Q&A pills, and optional fold capsules has zero overflow.
  */
 export function computeWorkerContainerHeight(
   items: readonly WorkerContainerItem[],
   qaDisplay: QaDisplayMode = 'compact'
 ): number {
   if (items.length === 0) return L2_NODE_HEIGHT
-  const qaH = qaDisplay === 'expanded' ? L2_CONTAINER_QA_EXPANDED_H : L2_CONTAINER_QA_COMPACT_H
   let h = L2_CONTAINER_HEADER_H + L2_CONTAINER_PAD_TOP + L2_CONTAINER_PAD_BOTTOM + 4
   for (let i = 0; i < items.length; i += 1) {
-    const item = items[i]
-    h += item.kind === 'step' ? L2_CONTAINER_STEP_H : qaH
+    h += workerContainerItemHeight(items[i], qaDisplay)
     if (i < items.length - 1) {
-      const next = items[i + 1]
-      h +=
-        item.kind === 'qa' || next.kind === 'qa'
-          ? L2_CONTAINER_QA_CONN_GAP
-          : L2_CONTAINER_STEP_GAP
+      h += workerContainerGapBetween(items[i], items[i + 1])
     }
   }
   return Math.max(L2_NODE_HEIGHT, h)
+}
+
+/**
+ * Computes vertical center offset (relative to container top) of an item or collapsed pill inside
+ * a Worker Container, used to anchor outgoing edges from hidden middle steps onto their fold capsule.
+ */
+export function computeWorkerContainerItemCenterY(
+  items: readonly WorkerContainerItem[],
+  targetId: string,
+  qaDisplay: QaDisplayMode = 'compact'
+): number | undefined {
+  let y = L2_CONTAINER_HEADER_H + L2_CONTAINER_PAD_TOP
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    const itemH = workerContainerItemHeight(item, qaDisplay)
+    const id = item.kind === 'collapsed_group' ? item.id : item.nodeId
+    if (id === targetId) {
+      return Math.round(y + itemH / 2)
+    }
+    y += itemH
+    if (i < items.length - 1) {
+      y += workerContainerGapBetween(item, items[i + 1])
+    }
+  }
+  return undefined
+}
+
+export interface FoldWorkerContainerOptions {
+  containerId: string
+  expanded?: boolean
+  manuallyCollapsed?: boolean
+  searchQuery?: string
+  visibleContextHaystack?: string
+}
+
+export interface FoldWorkerContainerResult {
+  items: WorkerContainerItem[]
+  canFold: boolean
+  isFolded: boolean
+  autoExpandedBySearch: boolean
+  hiddenNodeToGroupId: Map<string, string>
+}
+
+function buildContainerItemSearchHaystack(item: WorkerContainerItem): string {
+  if (item.kind === 'collapsed_group') return ''
+  const n = item.node
+  const parts: string[] = [n.title, n.summary ?? '', n.model ?? '', n.agent ?? '', n.dispatchId ?? '']
+  if (item.kind === 'step') {
+    parts.push(`#${item.index}`)
+  } else {
+    if (n.qaQuestionPreview) parts.push(n.qaQuestionPreview)
+    if (n.qaAnswerPreview) parts.push(n.qaAnswerPreview)
+    if (n.qaRounds) {
+      for (const r of n.qaRounds) {
+        parts.push(...r.prompts)
+        if (r.context) parts.push(r.context)
+        if (r.answerText) parts.push(r.answerText)
+      }
+    }
+  }
+  return parts.join(' ').toLowerCase()
+}
+
+/**
+ * Pure display-layer folding for long multi-round Worker Containers (> 4 steps):
+ * - Keeps step #1 + last 2 steps visible by default
+ * - Always protects live (`working`) steps and unanswered (`pending` / `needs_you`) Q&A checkpoints
+ *   in the middle, naturally splitting hidden runs around them
+ * - Automatically expands and highlights matching steps/Q&As when topbar search hits hidden items
+ * - Maps every hidden inner nodeId -> its collapsed_group id so outgoing Subagent/Handoff edges
+ *   anchor cleanly onto the fold capsule instead of dangling
+ */
+export function foldWorkerContainerItems(
+  fullItems: readonly WorkerContainerItem[],
+  options: FoldWorkerContainerOptions
+): FoldWorkerContainerResult {
+  const stepPositions: number[] = []
+  for (let i = 0; i < fullItems.length; i += 1) {
+    if (fullItems[i].kind === 'step') {
+      stepPositions.push(i)
+    }
+  }
+
+  const totalSteps = stepPositions.length
+  const queryTokens = (options.searchQuery ?? '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+
+  const itemHaystacks = fullItems.map((item) => buildContainerItemSearchHaystack(item))
+  const keepMask = new Array<boolean>(fullItems.length).fill(true)
+
+  if (totalSteps > WORKER_FOLD_STEP_THRESHOLD) {
+    keepMask.fill(false)
+    const firstStepIdx = stepPositions[0]
+    const secondLastStepIdx = stepPositions[totalSteps - 2]
+    const lastStepIdx = stepPositions[totalSteps - 1]
+
+    for (let i = 0; i < fullItems.length; i += 1) {
+      const item = fullItems[i]
+      if (item.kind === 'step') {
+        if (
+          i === firstStepIdx ||
+          i === secondLastStepIdx ||
+          i === lastStepIdx ||
+          item.node.status === 'working' ||
+          item.node.status === 'needs_you'
+        ) {
+          keepMask[i] = true
+        }
+      } else if (item.kind === 'qa') {
+        const qaStatus =
+          item.node.qaStatus ?? (item.node.status === 'needs_you' ? 'pending' : 'answered')
+        const isPending = qaStatus === 'pending' || item.node.status === 'needs_you'
+        const betweenLastTwoSteps = i > secondLastStepIdx && i < lastStepIdx
+        if (isPending || betweenLastTwoSteps) {
+          keepMask[i] = true
+        }
+      }
+    }
+  }
+
+  // Evaluate search hits against visible context + kept items vs hidden middle items
+  const keptParts: string[] = [options.visibleContextHaystack?.toLowerCase() ?? '']
+  for (let i = 0; i < fullItems.length; i += 1) {
+    if (keepMask[i]) keptParts.push(itemHaystacks[i])
+  }
+  const keptHaystack = keptParts.join(' ')
+  const unmatchedTokens = queryTokens.filter((tok) => !keptHaystack.includes(tok))
+
+  const itemMatches = new Array<boolean>(fullItems.length).fill(false)
+  let searchHitsHidden = false
+  if (queryTokens.length > 0) {
+    for (let i = 0; i < fullItems.length; i += 1) {
+      const hay = itemHaystacks[i]
+      const directAllMatch = queryTokens.every((tok) => hay.includes(tok))
+      const suppliesMissingToken =
+        unmatchedTokens.length > 0 && unmatchedTokens.some((tok) => hay.includes(tok))
+      if (directAllMatch || suppliesMissingToken) {
+        itemMatches[i] = true
+        if (!keepMask[i]) {
+          searchHitsHidden = true
+        }
+      }
+    }
+  }
+
+  const cloneWithSearch = (item: WorkerContainerItem, matched: boolean): WorkerContainerItem => {
+    if (item.kind === 'collapsed_group') return { ...item }
+    return matched ? { ...item, isSearchMatch: true } : { ...item }
+  }
+
+  if (totalSteps <= WORKER_FOLD_STEP_THRESHOLD) {
+    return {
+      items: fullItems.map((it, idx) => cloneWithSearch(it, itemMatches[idx])),
+      canFold: false,
+      isFolded: false,
+      autoExpandedBySearch: false,
+      hiddenNodeToGroupId: new Map()
+    }
+  }
+
+  // Check if folding would actually hide at least 1 step
+  let foldableStepExists = false
+  for (let i = 0; i < fullItems.length; i += 1) {
+    if (!keepMask[i] && fullItems[i].kind === 'step') {
+      foldableStepExists = true
+      break
+    }
+  }
+  if (!foldableStepExists) {
+    return {
+      items: fullItems.map((it, idx) => cloneWithSearch(it, itemMatches[idx])),
+      canFold: false,
+      isFolded: false,
+      autoExpandedBySearch: false,
+      hiddenNodeToGroupId: new Map()
+    }
+  }
+
+  const autoExpandBySearch = searchHitsHidden && !options.manuallyCollapsed
+  if (options.expanded || autoExpandBySearch) {
+    return {
+      items: fullItems.map((it, idx) => cloneWithSearch(it, itemMatches[idx])),
+      canFold: true,
+      isFolded: false,
+      autoExpandedBySearch: !options.expanded && autoExpandBySearch,
+      hiddenNodeToGroupId: new Map()
+    }
+  }
+
+  // Build folded sequence with natural segmentation around protected middle checkpoints
+  const folded: WorkerContainerItem[] = []
+  const hiddenNodeToGroupId = new Map<string, string>()
+  let segCounter = 0
+  let i = 0
+  while (i < fullItems.length) {
+    if (keepMask[i]) {
+      folded.push(cloneWithSearch(fullItems[i], itemMatches[i]))
+      i += 1
+      continue
+    }
+
+    const runStart = i
+    while (i < fullItems.length && !keepMask[i]) {
+      i += 1
+    }
+    const run = fullItems.slice(runStart, i)
+    const runSteps = run.filter(
+      (x): x is Extract<WorkerContainerItem, { kind: 'step' }> => x.kind === 'step'
+    )
+    if (runSteps.length === 0) {
+      // Never emit a "0 hidden steps" capsule: keep lone answered QAs between two kept steps
+      for (let j = runStart; j < i; j += 1) {
+        folded.push(cloneWithSearch(fullItems[j], itemMatches[j]))
+      }
+      continue
+    }
+
+    let hiddenQaCount = 0
+    const hiddenNodeIds: string[] = []
+    for (const rItem of run) {
+      if (rItem.kind === 'step') {
+        hiddenNodeIds.push(rItem.nodeId)
+      } else if (rItem.kind === 'qa') {
+        hiddenNodeIds.push(rItem.nodeId)
+        hiddenQaCount += Math.max(1, rItem.node.qaRounds?.length ?? rItem.node.eventCount ?? 1)
+      }
+    }
+
+    const groupId = `wfold:${options.containerId}:${segCounter}`
+    segCounter += 1
+    for (const nid of hiddenNodeIds) {
+      hiddenNodeToGroupId.set(nid, groupId)
+    }
+
+    folded.push({
+      kind: 'collapsed_group',
+      id: groupId,
+      hiddenStepCount: runSteps.length,
+      hiddenQaCount,
+      hiddenNodeIds,
+      startStepIndex: runSteps[0].index,
+      endStepIndex: runSteps[runSteps.length - 1].index
+    })
+  }
+
+  return {
+    items: folded,
+    canFold: true,
+    isFolded: hiddenNodeToGroupId.size > 0,
+    autoExpandedBySearch: false,
+    hiddenNodeToGroupId
+  }
 }
 
 /**
@@ -995,18 +1271,24 @@ export function buildDisplayTaskGraph(
     }
   }
 
-  // 3. Build each Worker Container Node & inner->container ID mapping
+  // 3. Build each Worker Container Node & inner->container ID mapping (with smart middle-step folding)
+  const expandedWorkerSet = toStringSet(options.expandedWorkerContainerIds)
+  const collapsedWorkerSet = toStringSet(options.collapsedWorkerContainerIds)
   const innerToContainerId = new Map<string, string>()
   const containerByGroupKey = new Map<string, GraphNode>()
+  const foldAnchorByContainerId = new Map<
+    string,
+    { hiddenNodeToGroupId: Map<string, string>; items: WorkerContainerItem[] }
+  >()
 
   for (const [gKey, steps] of multiGroups.entries()) {
     const containerId = `wcontainer:${gKey}`
-    const items: WorkerContainerItem[] = []
+    const fullItems: WorkerContainerItem[] = []
     let stepIndex = 0
     for (const step of steps) {
       stepIndex += 1
       innerToContainerId.set(step.id, containerId)
-      items.push({
+      fullItems.push({
         kind: 'step',
         index: stepIndex,
         nodeId: step.id,
@@ -1015,7 +1297,7 @@ export function buildDisplayTaskGraph(
       const attachedQas = qaAfterStepId.get(step.id) ?? []
       for (const qa of attachedQas) {
         innerToContainerId.set(qa.id, containerId)
-        items.push({
+        fullItems.push({
           kind: 'qa',
           nodeId: qa.id,
           node: { ...qa }
@@ -1040,7 +1322,7 @@ export function buildDisplayTaskGraph(
     const durationMs = stepDurSum > 0 ? stepDurSum : spanMs
 
     const mergedTimeline: TimelineEntry[] = []
-    for (const item of items) {
+    for (const item of fullItems) {
       if (item.kind === 'step') {
         mergedTimeline.push({
           id: `wc-step:${item.nodeId}`,
@@ -1050,7 +1332,7 @@ export function buildDisplayTaskGraph(
           detail: item.node.summary !== item.node.title ? item.node.summary : undefined,
           at: item.node.startedAt ?? item.node.updatedAt ?? 0
         })
-      } else {
+      } else if (item.kind === 'qa') {
         const qaRoundsCnt = item.node.qaRounds?.length ?? item.node.eventCount ?? 1
         mergedTimeline.push({
           id: `wc-qa:${item.nodeId}`,
@@ -1061,6 +1343,27 @@ export function buildDisplayTaskGraph(
           at: item.node.updatedAt ?? item.node.startedAt ?? 0
         })
       }
+    }
+
+    const isExpanded = expandedWorkerSet.has(containerId) || expandedWorkerSet.has(gKey)
+    const isManuallyCollapsed =
+      collapsedWorkerSet.has(containerId) || collapsedWorkerSet.has(gKey)
+    const foldResult = foldWorkerContainerItems(fullItems, {
+      containerId,
+      expanded: isExpanded,
+      manuallyCollapsed: isManuallyCollapsed,
+      searchQuery: options.searchQuery,
+      visibleContextHaystack: [
+        options.visibleContextHaystack ?? '',
+        groupLabel ?? '',
+        baseGraph.title
+      ].join(' ')
+    })
+    if (foldResult.isFolded) {
+      foldAnchorByContainerId.set(containerId, {
+        hiddenNodeToGroupId: foldResult.hiddenNodeToGroupId,
+        items: foldResult.items
+      })
     }
 
     const containerNode: GraphNode = {
@@ -1096,12 +1399,16 @@ export function buildDisplayTaskGraph(
       workerGroupLabel: groupLabel,
       isWorkerContainer: true,
       workerStepsCount: steps.length,
-      containerItems: items,
+      ...(foldResult.canFold ? { workerCanFold: true } : {}),
+      ...(foldResult.isFolded ? { workerIsFolded: true } : {}),
+      ...(foldResult.autoExpandedBySearch ? { workerAutoExpandedBySearch: true } : {}),
+      containerItems: foldResult.items,
+      ...(foldResult.canFold ? { allContainerItems: fullItems } : {}),
       layer: firstStep.layer,
       x: 0,
       y: 0,
       width: L2_WORKER_CONTAINER_WIDTH,
-      height: computeWorkerContainerHeight(items, qaDisplay)
+      height: computeWorkerContainerHeight(foldResult.items, qaDisplay)
     }
 
     containerByGroupKey.set(gKey, containerNode)
@@ -1131,19 +1438,35 @@ export function buildDisplayTaskGraph(
   const projNodeIds = new Set(projectedNodes.map((n) => n.id))
 
   for (const edge of baseGraph.edges) {
-    const from = innerToContainerId.get(edge.from) ?? edge.from
+    const origFrom = edge.from
+    const from = innerToContainerId.get(origFrom) ?? origFrom
     const to = innerToContainerId.get(edge.to) ?? edge.to
     if (from === to) continue
     if (!projNodeIds.has(from) || !projNodeIds.has(to)) continue
     const dedupKey = `${from}|${to}|${edge.kind}`
     if (edgeDedup.has(dedupKey)) continue
     edgeDedup.add(dedupKey)
+
+    let anchoredCollapsedGroupId: string | undefined
+    let anchorOffsetY: number | undefined
+    if (from !== origFrom) {
+      const foldAnchor = foldAnchorByContainerId.get(from)
+      const hitGroupId = foldAnchor?.hiddenNodeToGroupId.get(origFrom)
+      if (hitGroupId && foldAnchor) {
+        anchoredCollapsedGroupId = hitGroupId
+        anchorOffsetY = computeWorkerContainerItemCenterY(foldAnchor.items, hitGroupId, qaDisplay)
+      }
+    }
+
     projectedEdges.push({
       ...edge,
       id: `edge:${from}->${to}:${edge.kind}`,
       from,
       to,
-      label: localizeEdgeLabel(edge.kind, edge.label, locale)
+      label: localizeEdgeLabel(edge.kind, edge.label, locale),
+      ...(from !== origFrom ? { originFromNodeId: origFrom } : {}),
+      ...(anchoredCollapsedGroupId ? { anchoredCollapsedGroupId } : {}),
+      ...(anchorOffsetY !== undefined ? { anchorOffsetY } : {})
     })
   }
 
@@ -1209,6 +1532,8 @@ const UNIFIED_CONTINUATION_INDENT_X = UNIFIED_TASK_WIDTH + 48
 export interface UnifiedCanvasOptions {
   expandedTaskIds?: ReadonlySet<string> | readonly string[]
   collapsedBotIds?: ReadonlySet<string> | readonly string[]
+  expandedWorkerContainerIds?: ReadonlySet<string> | readonly string[]
+  collapsedWorkerContainerIds?: ReadonlySet<string> | readonly string[]
   searchQuery?: string
   filter?: Partial<GraphFilterState>
   workerGrouping?: WorkerGroupingMode
@@ -1318,6 +1643,9 @@ export interface UnifiedEdge {
   toPortY?: number
   labelX?: number
   labelY?: number
+  originFromNodeId?: string
+  anchoredCollapsedGroupId?: string
+  anchorOffsetY?: number
 }
 
 export interface UnifiedBotBand {
@@ -2054,7 +2382,11 @@ export function layoutUnifiedCanvas(
         maxRowWidth: maxChainRowWidth,
         rootWidth: UNIFIED_TASK_WIDTH,
         rootHeight: UNIFIED_TASK_HEIGHT,
-        continuationIndentX: UNIFIED_CONTINUATION_INDENT_X
+        continuationIndentX: UNIFIED_CONTINUATION_INDENT_X,
+        expandedWorkerContainerIds: options.expandedWorkerContainerIds,
+        collapsedWorkerContainerIds: options.collapsedWorkerContainerIds,
+        searchQuery: q,
+        visibleContextHaystack: `${bot.name} ${taskBrief.title} ${taskBrief.number ? `#${taskBrief.number}` : ''}`
       })
       const rootNode = proj.nodes.find((n) => n.kind === 'item') ?? proj.nodes[0]
 
@@ -2171,7 +2503,10 @@ export function layoutUnifiedCanvas(
           isCrossBot: e.isCrossBot,
           isActiveFlow: activeChainEdges.has(e.id),
           wrapTurnX: e.wrapTurnX !== undefined ? e.wrapTurnX + dx : undefined,
-          wrapCorridorY: e.wrapCorridorY !== undefined ? e.wrapCorridorY + dy : undefined
+          wrapCorridorY: e.wrapCorridorY !== undefined ? e.wrapCorridorY + dy : undefined,
+          originFromNodeId: e.originFromNodeId,
+          anchoredCollapsedGroupId: e.anchoredCollapsedGroupId,
+          anchorOffsetY: e.anchorOffsetY
         })
       }
 

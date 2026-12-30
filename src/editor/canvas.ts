@@ -9,7 +9,9 @@ import type {
   GraphNode,
   GraphSnapshot,
   LanguagePref,
+  PendingDecision,
   ResolvedLocale,
+  SidebarSide,
   TaskGraph,
   TimeRange,
   WorkerContainerItem
@@ -50,10 +52,12 @@ import {
   nodeToGlossaryTerm
 } from '../shared/glossary.ts'
 import {
+  formatDecisionSuccessMessage,
   formatEmptyQueryTitle,
   formatFilterHitSummary,
   formatIdleDividerLabel,
   formatTopbarStats,
+  formatWorkerFoldPillLabel,
   LOCAL_LANGUAGE_STORAGE_KEY,
   normalizeLanguagePref,
   pluralEn,
@@ -66,9 +70,11 @@ import {
   DEFAULT_DISPLAY_PREFS,
   isDefaultDisplayPrefs,
   loadDisplayPrefs,
+  PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY,
   saveDisplayPrefs,
   type DisplayPrefs
 } from './display-prefs.ts'
+import { createSidebarZenController } from './sidebar-zen.ts'
 import {
   buildExportFilename,
   buildReviewMarkdown,
@@ -153,6 +159,11 @@ const btnResetDisplayPrefs = document.getElementById('btn-reset-display-prefs') 
 const displayCrossBotLabelEl = document.getElementById('display-cross-bot-label') as HTMLElement
 const btnToggleCrossBot = document.getElementById('btn-toggle-cross-bot') as HTMLButtonElement
 const crossBotHintEl = document.getElementById('cross-bot-hint') as HTMLElement
+const displayAutoCollapseLabelEl = document.getElementById('display-auto-collapse-label') as HTMLElement
+const btnToggleAutoCollapseSidebars = document.getElementById(
+  'btn-toggle-auto-collapse-sidebars'
+) as HTMLButtonElement
+const autoCollapseHintEl = document.getElementById('auto-collapse-hint') as HTMLElement
 const displayLangLabelEl = document.getElementById('display-lang-label') as HTMLElement
 const languageSegmentEl = document.getElementById('language-segment') as HTMLElement
 const btnKeepSingleExpanded = document.getElementById('btn-keep-single-expanded') as HTMLButtonElement
@@ -229,10 +240,13 @@ let userCollapsedAll = false
 let lastInteractedTaskId: string | null = null
 let lastAttentionTaskId: string | null = null
 let collapsedBotIds = new Set<string>()
+let expandedWorkerContainerIds = new Set<string>()
+let collapsedWorkerContainerIds = new Set<string>()
 let selectedNodeId: string | null = null
 let hoveredNodeId: string | null = null
 let hoveredCrossEdgeId: string | null = null
 let isSnapshotMode = false
+let hasAutoCollapsedOnOpen = false
 let currentUnifiedGraph: UnifiedCanvasGraph | null = null
 let displayPrefs: DisplayPrefs = loadDisplayPrefs()
 let displayPopoverOpen = false
@@ -241,6 +255,28 @@ let minimapCollapsed = false
 let lastMinimapGeom: MinimapGeometry | null = null
 let isMinimapDragging = false
 let minimapDragMoved = false
+
+interface DecisionDraftState {
+  selectedByQuestion: Record<number, string[]>
+  customText: string
+  submitting: boolean
+  status: 'idle' | 'success' | 'error'
+  feedbackText?: string
+}
+
+const decisionDrafts = new Map<string, DecisionDraftState>()
+let decisionRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+const sidebarZen = createSidebarZenController({
+  toggleSidebar: async (side: SidebarSide) => {
+    if (typeof orca === 'undefined' || !orca.plugin?.request) {
+      return { ok: false, side, ran: false, error: 'orca.plugin.request unavailable' }
+    }
+    return orca.plugin.request('toggleSidebar', { side })
+  },
+  getViewportWidth: () => window.innerWidth,
+  getOuterWidth: () => window.outerWidth
+})
 
 // Camera Pan & Zoom State
 let tx = 48
@@ -467,6 +503,8 @@ function applyLocaleUi(): void {
   btnResetDisplayPrefs.textContent = t(locale, 'displayReset')
   displayCrossBotLabelEl.textContent = t(locale, 'displayCrossBotLabel')
   btnToggleCrossBot.setAttribute('aria-label', t(locale, 'displayCrossBotAria'))
+  displayAutoCollapseLabelEl.textContent = t(locale, 'displayAutoCollapseLabel')
+  btnToggleAutoCollapseSidebars.setAttribute('aria-label', t(locale, 'displayAutoCollapseAria'))
   displayLangLabelEl.textContent = t(locale, 'displayLanguageLabel')
   btnKeepSingleExpanded.textContent = t(locale, 'displayKeepSingle')
   btnCollapseAllChains.textContent = t(locale, 'displayCollapseAll')
@@ -534,6 +572,15 @@ function syncDisplaySettingsUi(): void {
   crossBotHintEl.textContent = displayPrefs.showCrossBotLines
     ? t(locale, 'displayCrossBotHintOn')
     : t(locale, 'displayCrossBotHintOff')
+
+  btnToggleAutoCollapseSidebars.classList.toggle('active', displayPrefs.autoCollapseSidebars)
+  btnToggleAutoCollapseSidebars.setAttribute(
+    'aria-checked',
+    String(displayPrefs.autoCollapseSidebars)
+  )
+  autoCollapseHintEl.textContent = displayPrefs.autoCollapseSidebars
+    ? t(locale, 'displayAutoCollapseHintOn')
+    : t(locale, 'displayAutoCollapseHintOff')
 
   const expandedCnt = currentUnifiedGraph?.expandedTaskIds.length ?? expandedTaskIds.size
   btnKeepSingleExpanded.disabled = expandedCnt <= 1
@@ -661,21 +708,70 @@ function setDisplayPopoverOpen(open: boolean): void {
 
 function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
   const next: DisplayPrefs = {
-    showCrossBotLines: patch.showCrossBotLines ?? displayPrefs.showCrossBotLines
+    showCrossBotLines: patch.showCrossBotLines ?? displayPrefs.showCrossBotLines,
+    autoCollapseSidebars: patch.autoCollapseSidebars ?? displayPrefs.autoCollapseSidebars
   }
-  if (next.showCrossBotLines === displayPrefs.showCrossBotLines) {
+  const crossChanged = next.showCrossBotLines !== displayPrefs.showCrossBotLines
+  const autoCollapseChanged = next.autoCollapseSidebars !== displayPrefs.autoCollapseSidebars
+  if (!crossChanged && !autoCollapseChanged) {
     return
   }
   displayPrefs = next
   if (!isSnapshotMode) {
     saveDisplayPrefs(displayPrefs)
+    if (autoCollapseChanged && typeof orca !== 'undefined' && orca.storage?.set) {
+      void orca.storage
+        .set(PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY, displayPrefs.autoCollapseSidebars)
+        .catch(() => {
+          // ignore if storage unavailable
+        })
+    }
   }
   syncDisplaySettingsUi()
-  qaPopover.hide()
-  hideCrossPopover()
-  renderUnifiedCanvas({ animateFlip: true })
-  if (!hasManualTransform) {
-    requestAnimationFrame(() => fitView('focus', { animate: true }))
+  if (crossChanged) {
+    qaPopover.hide()
+    hideCrossPopover()
+    renderUnifiedCanvas({ animateFlip: true })
+    if (!hasManualTransform) {
+      requestAnimationFrame(() => fitView('focus', { animate: true }))
+    }
+  }
+}
+
+async function runAutoCollapseSidebarsOnOpen(): Promise<void> {
+  if (isSnapshotMode || hasAutoCollapsedOnOpen || !displayPrefs.autoCollapseSidebars) return
+  hasAutoCollapsedOnOpen = true
+  // Wait a frame so webview width is accurately settled before measuring wBefore
+  await new Promise<void>((resolveFrame) => {
+    requestAnimationFrame(() => resolveFrame())
+  })
+  if (window.innerWidth < 120) return
+  const res = await sidebarZen.autoCollapseBoth()
+  if (res.collapsedSides.length > 0) {
+    showToast(t(getLocale(), 'toastSidebarsCollapsed'), 'neutral')
+    if (!hasManualTransform) {
+      requestAnimationFrame(() => fitView('focus', { animate: true }))
+    }
+  }
+}
+
+async function handleToggleZenMode(): Promise<void> {
+  const locale = getLocale()
+  if (isSnapshotMode) return
+  const res = await sidebarZen.toggleZenMode()
+  if (res.skipped) return
+  if (res.action === 'collapsed') {
+    showToast(t(locale, 'toastSidebarsCollapsed'), 'neutral')
+    if (!hasManualTransform) {
+      requestAnimationFrame(() => fitView('focus', { animate: true }))
+    }
+  } else if (res.action === 'restored') {
+    showToast(t(locale, 'toastSidebarsRestored'), 'neutral')
+    if (!hasManualTransform) {
+      requestAnimationFrame(() => fitView('focus', { animate: true }))
+    }
+  } else {
+    showToast(t(locale, 'toastSidebarsUnchanged'), 'neutral')
   }
 }
 
@@ -688,6 +784,8 @@ function reconcileExpansionForCurrentFilters(): void {
   const probe = layoutUnifiedCanvas(snapshot, {
     expandedTaskIds,
     collapsedBotIds,
+    expandedWorkerContainerIds,
+    collapsedWorkerContainerIds,
     searchQuery: q,
     filter: filterState,
     workerGrouping: 'grouped',
@@ -802,8 +900,10 @@ function findInspectableNode(
       if (cn.id === nodeId) {
         return { node: cn.node, taskId: cn.taskId }
       }
-      if (cn.node.isWorkerContainer && cn.node.containerItems) {
-        for (const item of cn.node.containerItems) {
+      if (cn.node.isWorkerContainer) {
+        const allItems = cn.node.allContainerItems ?? cn.node.containerItems ?? []
+        for (const item of allItems) {
+          if (item.kind === 'collapsed_group') continue
           if (item.nodeId === nodeId) {
             return {
               node: item.node,
@@ -834,8 +934,9 @@ function resolveTopNodeId(graph: UnifiedCanvasGraph | null, nodeId: string | nul
   if (graph.tasks.some((tItem) => tItem.id === nodeId)) return nodeId
   for (const cn of graph.chainNodes) {
     if (cn.id === nodeId) return nodeId
-    if (cn.node.isWorkerContainer && cn.node.containerItems) {
-      if (cn.node.containerItems.some((item) => item.nodeId === nodeId)) {
+    if (cn.node.isWorkerContainer) {
+      const allItems = cn.node.allContainerItems ?? cn.node.containerItems ?? []
+      if (allItems.some((item) => item.kind !== 'collapsed_group' && item.nodeId === nodeId)) {
         return cn.id
       }
     }
@@ -1485,7 +1586,7 @@ function buildUnifiedEdgePath(
   edge: UnifiedEdge,
   from: FitBox,
   to: FitBox
-): { d: string; labelX: number; labelY: number } {
+): { d: string; labelX: number; labelY: number; anchorDot?: { x: number; y: number } } {
   // 1. Col 1 Bot -> Col 2 Task horizontal tree bus (zero crossing!)
   if (edge.category === 'owns') {
     const x1 = from.x + from.width
@@ -1565,6 +1666,57 @@ function buildUnifiedEdgePath(
       `L ${x2} ${y2}`
     ].join(' ')
     return { d, labelX: (entryX + turnX) / 2, labelY: corrY }
+  }
+
+  if (edge.anchoredCollapsedGroupId && edge.anchorOffsetY !== undefined) {
+    const rawAnchorY = from.y + edge.anchorOffsetY
+    const fromMidY = from.y + from.height / 2
+    if (edge.kind !== 'flow' && to.y >= from.y + from.height - 2) {
+      // Keep the left-border exit clear of the incoming horizontal spine arrow at container midpoint
+      const anchorY =
+        Math.abs(rawAnchorY - fromMidY) < 16
+          ? Math.min(from.y + from.height - 14, fromMidY + 18)
+          : rawAnchorY
+      const x1 = from.x
+      const gutterX = from.x - 14
+      const x2 = to.x - 1
+      const y2 = to.y + to.height / 2
+      const r1 = Math.min(8, Math.max(3, Math.abs(y2 - anchorY) / 2, Math.abs(x1 - gutterX)))
+      const r2 = Math.min(11, Math.max(5, (x2 - gutterX) * 0.25, Math.abs(y2 - anchorY) * 0.25))
+      const d = [
+        `M ${x1} ${anchorY}`,
+        `L ${gutterX + r1} ${anchorY} Q ${gutterX} ${anchorY}, ${gutterX} ${anchorY + r1}`,
+        `L ${gutterX} ${y2 - r2} Q ${gutterX} ${y2}, ${gutterX + r2} ${y2}`,
+        `L ${x2} ${y2}`
+      ].join(' ')
+      const armStart = from.x + L2_TRUNK_OFFSET_X + 12
+      const armEnd = x2 - 8
+      return {
+        d,
+        labelX: (armStart + armEnd) / 2,
+        labelY: y2,
+        anchorDot: { x: x1, y: anchorY }
+      }
+    }
+    const anchorY = rawAnchorY
+    const x1 = from.x + from.width
+    const x2 = to.x - 1
+    const y2 = to.y + to.height / 2
+    if (Math.abs(y2 - anchorY) <= 2) {
+      return {
+        d: `M ${x1} ${anchorY} L ${x2} ${y2}`,
+        labelX: (x1 + x2 - 6) / 2,
+        labelY: (anchorY + y2) / 2,
+        anchorDot: { x: x1, y: anchorY }
+      }
+    }
+    const dx = Math.max(24, Math.abs(x2 - x1) * 0.45)
+    return {
+      d: `M ${x1} ${anchorY} C ${x1 + dx} ${anchorY}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
+      labelX: (x1 + x2 - 6) / 2,
+      labelY: (anchorY + y2) / 2,
+      anchorDot: { x: x1, y: anchorY }
+    }
   }
 
   if (edge.kind !== 'flow' && to.y >= from.y + from.height - 2) {
@@ -1747,7 +1899,10 @@ function renderTaskCard(task: UnifiedTaskNode): string {
   `
 }
 
-function renderWorkerContainerNode(node: GraphNode): string {
+function renderWorkerContainerNode(
+  node: GraphNode,
+  anchoredGroupCounts?: ReadonlyMap<string, number>
+): string {
   const locale = getLocale()
   const isEn = locale === 'en'
   const items = node.containerItems ?? []
@@ -1760,6 +1915,7 @@ function renderWorkerContainerNode(node: GraphNode): string {
     'kind-worker',
     'kind-worker-container',
     node.isCurrent ? 'is-current' : '',
+    node.workerIsFolded ? 'is-folded' : '',
     isDirectSelected ? 'selected' : ''
   ]
     .filter(Boolean)
@@ -1769,17 +1925,45 @@ function renderWorkerContainerNode(node: GraphNode): string {
     ? `Worker · ${node.workerGroupLabel}`
     : t(locale, 'workerContainerDefaultTitle')
   const countPillText = isEn ? `${stepCount} ${pluralEn(stepCount, 'step')}` : `共 ${stepCount} 轮`
+  const collapseMiddleBtnHtml =
+    node.workerCanFold && !node.workerIsFolded
+      ? `<button type="button"
+                 class="wc-collapse-btn"
+                 data-collapse-worker-container="${escapeHtml(node.id)}"
+                 title="${escapeHtml(t(locale, 'workerCollapseMiddleTitle'))}">${escapeHtml(t(locale, 'workerCollapseMiddle'))}</button>`
+      : ''
 
   const renderInnerItem = (item: WorkerContainerItem): string => {
+    if (item.kind === 'collapsed_group') {
+      const foldLabel = formatWorkerFoldPillLabel(
+        locale,
+        item.hiddenStepCount,
+        item.hiddenQaCount
+      )
+      const anchoredCnt = anchoredGroupCounts?.get(item.id) ?? 0
+      const hasAnchored = anchoredCnt > 0
+      return `
+        <button type="button"
+                class="wc-fold-pill ${hasAnchored ? 'has-anchored-edge' : ''}"
+                data-expand-worker-container="${escapeHtml(node.id)}"
+                data-collapsed-group-id="${escapeHtml(item.id)}"
+                title="${escapeHtml(t(locale, 'workerExpandMiddleTitle'))}">
+          ${hasAnchored ? '<span class="wc-fold-anchor-dot" aria-hidden="true"></span>' : ''}
+          <span class="wc-fold-pill-text">${escapeHtml(foldLabel)}</span>
+        </button>
+      `
+    }
+
     if (item.kind === 'step') {
       const s = item.node
       const sDur = s.durationMs ? formatDuration(s.durationMs) : ''
       const sPulse = s.status === 'working' ? 'pulse' : ''
       const isStepSel = s.id === selectedNodeId
       const isStepCurrent = s.status === 'working'
+      const isSearchHit = Boolean(item.isSearchMatch)
       return `
         <button type="button"
-                class="wc-step ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''}"
+                class="wc-step ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''} ${isSearchHit ? 'is-search-match' : ''}"
                 data-inner-node-id="${escapeHtml(s.id)}"
                 data-status="${escapeHtml(s.status)}"
                 title="${escapeHtml(s.title)}">
@@ -1799,6 +1983,7 @@ function renderWorkerContainerNode(node: GraphNode): string {
     const isPending = qaStatus === 'pending'
     const roundCount = q.qaRounds?.length ?? q.eventCount ?? 1
     const isQaSel = q.id === selectedNodeId
+    const isSearchHit = Boolean(item.isSearchMatch)
 
     const compactLabel = formatQaCompactLabel(qaStatus, roundCount, locale)
     const leadingMarker = isPending
@@ -1821,7 +2006,7 @@ function renderWorkerContainerNode(node: GraphNode): string {
     return `
       <div class="wc-qa-wrap">
         <button type="button"
-                class="wc-qa-btn qa-pill-trigger ${isQaSel ? 'selected' : ''}"
+                class="wc-qa-btn qa-pill-trigger ${isQaSel ? 'selected' : ''} ${isSearchHit ? 'is-search-match' : ''}"
                 data-inner-node-id="${escapeHtml(q.id)}"
                 data-qa-node-id="${escapeHtml(q.id)}"
                 data-qa-status="${escapeHtml(qaStatus)}"
@@ -1847,6 +2032,14 @@ function renderWorkerContainerNode(node: GraphNode): string {
           <div class="wc-conn wc-conn-step" aria-hidden="true">
             <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
               <path d="M6 0.5V9.5M3.2 6.8L6 9.8L8.8 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        `)
+      } else if (curr.kind === 'collapsed_group' || next.kind === 'collapsed_group') {
+        bodyParts.push(`
+          <div class="wc-conn wc-conn-fold" aria-hidden="true">
+            <svg viewBox="0 0 12 8" width="12" height="8" fill="none">
+              <path d="M6 0V8" stroke="currentColor" stroke-width="1.35" stroke-dasharray="2 2" stroke-linecap="round"/>
             </svg>
           </div>
         `)
@@ -1876,32 +2069,37 @@ function renderWorkerContainerNode(node: GraphNode): string {
          data-status="${escapeHtml(node.status)}"
          data-worker-container="true"
          style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
-      <button type="button"
-              class="wc-head"
-              data-container-head="true"
-              data-node-id="${escapeHtml(node.id)}"
-              title="${escapeHtml(t(locale, 'workerContainerHeadTitle'))}">
+      <div class="wc-head"
+           role="button"
+           tabindex="0"
+           data-container-head="true"
+           data-node-id="${escapeHtml(node.id)}"
+           title="${escapeHtml(t(locale, 'workerContainerHeadTitle'))}">
         <span class="wc-head-left">
           <span class="wc-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
           <span class="wc-name">${escapeHtml(headerTitle)}</span>
           <span class="wc-count-pill">${escapeHtml(countPillText)}</span>
+          ${collapseMiddleBtnHtml}
         </span>
         <span class="wc-head-right">
           <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
           ${durText ? `<span class="wc-dur">${escapeHtml(durText)}</span>` : ''}
         </span>
-      </button>
+      </div>
       <div class="wc-body">${bodyParts.join('')}</div>
     </div>
   `
 }
 
-function renderChainNode(node: GraphNode): string {
+function renderChainNode(
+  node: GraphNode,
+  anchoredGroupCounts?: ReadonlyMap<string, number>
+): string {
   const locale = getLocale()
   const isEn = locale === 'en'
 
   if (node.isWorkerContainer && node.containerItems && node.containerItems.length > 0) {
-    return renderWorkerContainerNode(node)
+    return renderWorkerContainerNode(node, anchoredGroupCounts)
   }
 
   if (node.kind === 'qa') {
@@ -2173,6 +2371,8 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
   const g = layoutUnifiedCanvas(snapshot, {
     expandedTaskIds: getEffectiveExpandedSet(),
     collapsedBotIds,
+    expandedWorkerContainerIds,
+    collapsedWorkerContainerIds,
     searchQuery: q,
     filter: filterState,
     workerGrouping: 'grouped',
@@ -2270,13 +2470,23 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
     return (boxMap.get(b.to)?.y ?? 0) - (boxMap.get(a.to)?.y ?? 0)
   })
 
+  const anchoredGroupCounts = new Map<string, number>()
+  for (const e of g.edges) {
+    if (e.anchoredCollapsedGroupId) {
+      anchoredGroupCounts.set(
+        e.anchoredCollapsedGroupId,
+        (anchoredGroupCounts.get(e.anchoredCollapsedGroupId) ?? 0) + 1
+      )
+    }
+  }
+
   const edgeLabelParts: string[] = []
   const edgeSvgParts = sortedEdges
     .map((edge) => {
       const from = boxMap.get(edge.from)
       const to = boxMap.get(edge.to)
       if (!from || !to) return ''
-      const { d, labelX, labelY } = buildUnifiedEdgePath(edge, from, to)
+      const { d, labelX, labelY, anchorDot } = buildUnifiedEdgePath(edge, from, to)
       const isActiveFlow = Boolean(edge.isActiveFlow)
       const isCrossCorridor = edge.category === 'cross_bot_corridor'
       const fromKind = nodeKindMap.get(edge.from)
@@ -2316,6 +2526,9 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
           </circle>
         `
         : ''
+      const anchorDotSvg = anchorDot
+        ? `<circle class="edge-anchor-dot" cx="${anchorDot.x}" cy="${anchorDot.y}" r="3.4" fill="${signalColor}" stroke="var(--btg-surface)" stroke-width="1.3"></circle>`
+        : ''
       const hitPathSvg = isCrossCorridor
         ? `<path class="edge-hit-path" d="${d}"></path>`
         : ''
@@ -2334,6 +2547,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
           ${hitPathSvg}
           <path class="edge-path kind-${edge.kind}" d="${d}"${markerAttr}></path>
           <path class="edge-flow-dash kind-${edge.kind}" d="${d}"></path>
+          ${anchorDotSvg}
           ${signalDotSvg}
         </g>
       `
@@ -2347,7 +2561,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
   const nodeHtmlParts: string[] = [
     ...g.bots.map(renderBotCard),
     ...g.tasks.map(renderTaskCard),
-    ...g.chainNodes.map((cn) => renderChainNode(cn.node))
+    ...g.chainNodes.map((cn) => renderChainNode(cn.node, anchoredGroupCounts))
   ]
   nodesLayer.innerHTML = nodeHtmlParts.join('')
 
@@ -2364,10 +2578,17 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
   updateMinimap()
 
   if (selectedNodeId) {
-    if (selectedNodeId.startsWith('bot:')) {
-      renderBotInspector(selectedNodeId.slice(4))
-    } else {
-      renderNodeInspector(selectedNodeId)
+    const activeInsideDecision = Boolean(
+      document.activeElement &&
+        inspectorBodyEl.contains(document.activeElement) &&
+        (document.activeElement as HTMLElement).closest?.('.qd-card')
+    )
+    if (!activeInsideDecision) {
+      if (selectedNodeId.startsWith('bot:')) {
+        renderBotInspector(selectedNodeId.slice(4))
+      } else {
+        renderNodeInspector(selectedNodeId)
+      }
     }
   }
 }
@@ -2472,6 +2693,7 @@ function collapseAllChains(): void {
 
 function handleSearchChange(rawVal: string): void {
   searchQuery = rawVal
+  collapsedWorkerContainerIds.clear()
   btnClearSearch.hidden = searchQuery.length === 0
   qaPopover.hide()
   hideCrossPopover()
@@ -2732,6 +2954,314 @@ function renderBotInspector(botId: string): void {
   `
 }
 
+function resolvePendingDecisionForNode(
+  node: GraphNode,
+  baseTg: TaskGraph | undefined
+): PendingDecision | null {
+  if (node.pendingDecision) return node.pendingDecision
+  if (node.kind === 'item' && node.status === 'needs_you' && baseTg) {
+    for (const candidate of baseTg.nodes) {
+      if (candidate.pendingDecision) return candidate.pendingDecision
+    }
+  }
+  return null
+}
+
+function decisionDraftKey(decision: PendingDecision, fallbackNodeId: string): string {
+  if (decision.gateId) return `gate:${decision.gateId}`
+  return `item:${decision.botName}:${decision.itemNumber ?? fallbackNodeId}:${decision.questionId ?? ''}`
+}
+
+function getOrCreateDecisionDraft(key: string): DecisionDraftState {
+  let draft = decisionDrafts.get(key)
+  if (!draft) {
+    draft = {
+      selectedByQuestion: {},
+      customText: '',
+      submitting: false,
+      status: 'idle'
+    }
+    decisionDrafts.set(key, draft)
+  }
+  return draft
+}
+
+function getDecisionQuestionBlocks(decision: PendingDecision) {
+  if (decision.questions && decision.questions.length > 1) {
+    return decision.questions
+  }
+  return [
+    {
+      questionId: decision.questionId,
+      questionText: decision.questionText,
+      options: decision.options,
+      multiSelect: decision.multiSelect
+    }
+  ]
+}
+
+function composeDecisionAnswerText(
+  decision: PendingDecision,
+  draft: DecisionDraftState,
+  locale: ResolvedLocale
+): string {
+  const blocks = getDecisionQuestionBlocks(decision)
+  const sep = locale === 'en' ? '; ' : '；'
+  const selectionLines: string[] = []
+  if (blocks.length === 1) {
+    const picks = draft.selectedByQuestion[0] ?? []
+    if (picks.length > 0) {
+      selectionLines.push(picks.join(sep))
+    }
+  } else {
+    for (let qIdx = 0; qIdx < blocks.length; qIdx += 1) {
+      const picks = draft.selectedByQuestion[qIdx] ?? []
+      if (picks.length > 0) {
+        selectionLines.push(`${blocks[qIdx].questionText} → ${picks.join(sep)}`)
+      }
+    }
+  }
+  const custom = draft.customText.trim()
+  if (selectionLines.length > 0 && custom) {
+    const noteLabel = locale === 'en' ? 'Note' : '补充说明'
+    return `${selectionLines.join('\n')}\n${noteLabel}：${custom}`
+  }
+  if (selectionLines.length > 0) return selectionLines.join('\n')
+  return custom
+}
+
+function renderQuickDecisionCardHtml(
+  decision: PendingDecision,
+  draftKey: string,
+  workspaceId: string | undefined,
+  locale: ResolvedLocale
+): string {
+  const draft = getOrCreateDecisionDraft(draftKey)
+  const blocks = getDecisionQuestionBlocks(decision)
+  const composed = composeDecisionAnswerText(decision, draft, locale)
+  const canSubmit = !draft.submitting && composed.length > 0
+
+  const targetMeta = decision.gateId
+    ? `Gate · ${decision.gateId}`
+    : decision.itemNumber !== undefined
+      ? `→ ${decision.botName} · #${decision.itemNumber}`
+      : `→ ${decision.botName}`
+
+  const trimmedCtx = decision.contextText?.trim() ?? ''
+  const showContext = trimmedCtx.length > 0 && trimmedCtx !== decision.questionText.trim()
+  const contextHtml = showContext
+    ? `
+      <details class="qd-context">
+        <summary>${escapeHtml(t(locale, 'decisionContextToggle'))}</summary>
+        <div class="qd-context-body">${escapeHtml(trimmedCtx)}</div>
+      </details>
+    `
+    : ''
+
+  const questionsHtml = blocks
+    .map((block, qIdx) => {
+      const selected = draft.selectedByQuestion[qIdx] ?? []
+      const isMulti = Boolean(block.multiSelect)
+      const qHeading =
+        blocks.length > 1
+          ? `<div class="qd-q-head"><span class="qd-q-num">${qIdx + 1}.</span><span class="qd-q-text">${escapeHtml(block.questionText)}</span>${isMulti ? `<span class="qd-multi-badge">${escapeHtml(t(locale, 'decisionMultiHint'))}</span>` : ''}</div>`
+          : `<div class="qd-q-head"><span class="qd-q-text">${escapeHtml(block.questionText)}</span>${isMulti ? `<span class="qd-multi-badge">${escapeHtml(t(locale, 'decisionMultiHint'))}</span>` : ''}</div>`
+
+      const optsHtml =
+        block.options.length > 0
+          ? `
+            <div class="qd-options" role="${isMulti ? 'group' : 'radiogroup'}">
+              ${block.options
+                .map((opt, oIdx) => {
+                  const isSel = selected.includes(opt.label)
+                  const recBadge = opt.recommended
+                    ? `<span class="qd-rec-badge">${escapeHtml(t(locale, 'decisionRecommendedBadge'))}</span>`
+                    : ''
+                  const detailHtml = opt.detail
+                    ? `<span class="qd-opt-detail">${escapeHtml(opt.detail)}</span>`
+                    : ''
+                  const indicator = isMulti
+                    ? `<span class="qd-opt-check is-multi ${isSel ? 'is-checked' : ''}" aria-hidden="true">${isSel ? '<svg viewBox="0 0 14 14" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5 5.5 10.5 11.5 3.5"/></svg>' : ''}</span>`
+                    : `<span class="qd-opt-check is-single ${isSel ? 'is-checked' : ''}" aria-hidden="true"></span>`
+                  return `
+                    <button type="button"
+                            class="qd-opt-btn ${isSel ? 'selected' : ''} ${opt.recommended ? 'is-recommended' : ''}"
+                            data-qd-option="true"
+                            data-qd-key="${escapeHtml(draftKey)}"
+                            data-qd-qidx="${qIdx}"
+                            data-qd-oidx="${oIdx}"
+                            data-qd-multi="${String(isMulti)}"
+                            data-qd-label="${escapeHtml(opt.label)}"
+                            aria-pressed="${String(isSel)}"
+                            ${draft.submitting ? 'disabled' : ''}>
+                      ${indicator}
+                      <span class="qd-opt-copy">
+                        <span class="qd-opt-top">
+                          <span class="qd-opt-label">${escapeHtml(opt.label)}</span>
+                          ${recBadge}
+                        </span>
+                        ${detailHtml}
+                      </span>
+                    </button>
+                  `
+                })
+                .join('')}
+            </div>
+          `
+          : ''
+
+      return `<div class="qd-q-block">${qHeading}${optsHtml}</div>`
+    })
+    .join('')
+
+  const feedbackHtml =
+    draft.status === 'success' && draft.feedbackText
+      ? `
+        <div class="qd-feedback is-success" role="status">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.5"></circle>
+            <path d="M5 8.2 7.1 10.3 11.2 5.8"></path>
+          </svg>
+          <span>${escapeHtml(draft.feedbackText)}</span>
+        </div>
+      `
+      : draft.status === 'error' && draft.feedbackText
+        ? `
+          <div class="qd-feedback is-error" role="alert">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5"></circle>
+              <path d="M8 4.8v3.6M8 11.2h.01"></path>
+            </svg>
+            <span>${escapeHtml(draft.feedbackText)}</span>
+          </div>
+        `
+        : ''
+
+  const submitLabel = draft.submitting
+    ? t(locale, 'decisionSubmittingBtn')
+    : t(locale, 'decisionSubmitBtn')
+
+  const wsFallbackBtn = workspaceId
+    ? `<button type="button" class="qd-ws-btn" data-nav="workspace" data-workspace-id="${escapeHtml(workspaceId)}">${escapeHtml(t(locale, 'decisionFallbackOpenWs'))}</button>`
+    : ''
+
+  return `
+    <section class="qd-card ${draft.status === 'success' ? 'is-sent' : ''}" data-qd-card="${escapeHtml(draftKey)}" aria-label="${escapeHtml(t(locale, 'decisionTitle'))}">
+      <div class="qd-head">
+        <span class="qd-head-left">
+          <span class="status-dot ${draft.status === 'success' ? '' : 'pulse-amber'}" data-status="${draft.status === 'success' ? 'done' : 'needs_you'}"></span>
+          <span class="qd-title">${escapeHtml(t(locale, 'decisionTitle'))}</span>
+          ${draft.status === 'success' ? `<span class="qd-sent-pill">${escapeHtml(t(locale, 'decisionSentBadge'))}</span>` : ''}
+        </span>
+        <span class="qd-target" title="${escapeHtml(targetMeta)}">${escapeHtml(targetMeta)}</span>
+      </div>
+
+      ${questionsHtml}
+      ${contextHtml}
+
+      <div class="qd-input-wrap">
+        <label class="qd-input-label" for="qd-textarea-active">${escapeHtml(t(locale, 'decisionInputLabel'))}</label>
+        <textarea id="qd-textarea-active"
+                  class="qd-textarea"
+                  data-qd-input="${escapeHtml(draftKey)}"
+                  rows="2"
+                  placeholder="${escapeHtml(t(locale, 'decisionInputPlaceholder'))}"
+                  ${draft.submitting ? 'disabled' : ''}>${escapeHtml(draft.customText)}</textarea>
+      </div>
+
+      <div class="qd-actions">
+        <button type="button"
+                class="qd-submit-btn ${draft.submitting ? 'is-loading' : ''}"
+                data-qd-submit="${escapeHtml(draftKey)}"
+                ${canSubmit ? '' : 'disabled'}>
+          ${draft.submitting ? '<span class="qd-spinner" aria-hidden="true"></span>' : `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>`}
+          <span>${escapeHtml(submitLabel)}</span>
+        </button>
+        ${wsFallbackBtn}
+      </div>
+
+      ${feedbackHtml}
+    </section>
+  `
+}
+
+async function handleQuickDecisionSubmit(draftKey: string): Promise<void> {
+  if (!selectedNodeId || !snapshot) return
+  const locale = getLocale()
+  const resolved = findInspectableNode(currentUnifiedGraph, selectedNodeId)
+  if (!resolved) return
+  const baseTg = snapshot.taskGraphs[resolved.taskId]
+  const decision = resolvePendingDecisionForNode(resolved.node, baseTg)
+  if (!decision) return
+
+  const draft = getOrCreateDecisionDraft(draftKey)
+  if (draft.submitting) return
+
+  const answerText = composeDecisionAnswerText(decision, draft, locale)
+  if (!answerText) {
+    draft.status = 'error'
+    draft.feedbackText = t(locale, 'decisionEmptyError')
+    renderNodeInspector(selectedNodeId)
+    return
+  }
+
+  if (isSnapshotMode || typeof orca === 'undefined' || !orca.plugin?.request) {
+    draft.status = 'error'
+    draft.feedbackText = t(locale, 'decisionUnavailableError')
+    renderNodeInspector(selectedNodeId)
+    showToast(draft.feedbackText, 'warning')
+    return
+  }
+
+  draft.submitting = true
+  draft.status = 'idle'
+  draft.feedbackText = undefined
+  renderNodeInspector(selectedNodeId)
+
+  try {
+    const res = await orca.plugin.request('submitDecision', {
+      botName: decision.botName,
+      itemNumber: decision.itemNumber,
+      answerText,
+      questionText: decision.questionText,
+      questionId: decision.questionId,
+      gateId: decision.gateId
+    })
+
+    draft.submitting = false
+    if (res.ok) {
+      draft.status = 'success'
+      draft.feedbackText =
+        res.mode === 'decision_gate'
+          ? t(locale, 'decisionGateSuccess')
+          : formatDecisionSuccessMessage(locale, decision.botName)
+      showToast(draft.feedbackText, 'success')
+      if (selectedNodeId) renderNodeInspector(selectedNodeId)
+
+      if (decisionRefreshTimer) clearTimeout(decisionRefreshTimer)
+      decisionRefreshTimer = setTimeout(() => {
+        decisionRefreshTimer = undefined
+        if (!isSnapshotMode) {
+          void fetchSnapshot(true, { resetExpansion: false, autoFit: false })
+        }
+      }, 1500)
+    } else {
+      const detail = res.error?.trim() || 'Unknown error'
+      draft.status = 'error'
+      draft.feedbackText = `${t(locale, 'decisionFailedPrefix')}: ${detail}`
+      showToast(draft.feedbackText, 'error')
+      if (selectedNodeId) renderNodeInspector(selectedNodeId)
+    }
+  } catch (err) {
+    draft.submitting = false
+    const detail = err instanceof Error ? err.message : String(err)
+    draft.status = 'error'
+    draft.feedbackText = `${t(locale, 'decisionFailedPrefix')}: ${detail}`
+    showToast(draft.feedbackText, 'error')
+    if (selectedNodeId) renderNodeInspector(selectedNodeId)
+  }
+}
+
 function renderNodeInspector(nodeId: string): void {
   if (!snapshot) return
   const locale = getLocale()
@@ -2801,6 +3331,16 @@ function renderNodeInspector(nodeId: string): void {
     inspStatusEl.dataset.status = node.status
   }
 
+  const pendingDecision = resolvePendingDecisionForNode(node, baseTg)
+  const quickDecisionHtml = pendingDecision
+    ? renderQuickDecisionCardHtml(
+        pendingDecision,
+        decisionDraftKey(pendingDecision, node.id),
+        node.workspaceId,
+        locale
+      )
+    : ''
+
   const httpLinks = node.links.filter((l) => isHttpUrl(l.ref))
   const isLinkMilestone = node.milestoneKind === 'link'
 
@@ -2828,7 +3368,7 @@ function renderNodeInspector(nodeId: string): void {
       `<button class="action-btn primary" type="button" data-drill-task="${escapeHtml(node.targetTaskId)}">${escapeHtml(peerLabel)}</button>`
     )
   }
-  if (node.workspaceId) {
+  if (node.workspaceId && !pendingDecision) {
     const cls =
       !isLinkMilestone && (actionButtons.length === 0 || (!parentContainer && !node.targetTaskId))
         ? 'primary'
@@ -2856,8 +3396,13 @@ function renderNodeInspector(nodeId: string): void {
   const isPendingQa =
     (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
 
+  const allInspectorContainerItems = (node.allContainerItems ?? node.containerItems ?? []).filter(
+    (i): i is Exclude<WorkerContainerItem, { kind: 'collapsed_group' }> =>
+      i.kind !== 'collapsed_group'
+  )
+
   const containerQaCount = isContainerNode
-    ? (node.containerItems?.filter((i) => i.kind === 'qa').length ?? 0)
+    ? allInspectorContainerItems.filter((i) => i.kind === 'qa').length
     : 0
 
   const roundsCountVal = Math.max(1, qaRounds.length)
@@ -2985,12 +3530,12 @@ function renderNodeInspector(nodeId: string): void {
     : `容器内迭代步骤 (${workerStepsVal} 轮${containerQaCount > 0 ? ` · ${containerQaCount} 次拍板` : ''})`
 
   const containerStepsHtml =
-    isContainerNode && node.containerItems && node.containerItems.length > 0
+    isContainerNode && allInspectorContainerItems.length > 0
       ? `
         <div class="insp-section">
           <h4>${escapeHtml(containerStepsHeading)}</h4>
           <div class="rel-list">
-            ${node.containerItems
+            ${allInspectorContainerItems
               .map((item) => {
                 if (item.kind === 'step') {
                   const s = item.node
@@ -3270,6 +3815,7 @@ function renderNodeInspector(nodeId: string): void {
 
   inspectorBodyEl.innerHTML = `
     <h3 class="insp-title">${escapeHtml(headingTitle)}</h3>
+    ${quickDecisionHtml}
     ${actionButtons.length > 0 ? `<div class="insp-actions">${actionButtons.join('')}</div>` : ''}
     <div id="insp-feedback" class="insp-feedback" hidden></div>
 
@@ -3430,7 +3976,8 @@ function applyDocument(doc: BotGraphDocument): void {
     userCollapsedAll = false
 
     displayPrefs = {
-      showCrossBotLines: doc.showCrossBotLines ?? DEFAULT_DISPLAY_PREFS.showCrossBotLines
+      showCrossBotLines: doc.showCrossBotLines ?? DEFAULT_DISPLAY_PREFS.showCrossBotLines,
+      autoCollapseSidebars: DEFAULT_DISPLAY_PREFS.autoCollapseSidebars
     }
     filterState = normalizeFilterState({
       statuses: doc.filterStatuses,
@@ -3517,6 +4064,7 @@ function applyDocument(doc: BotGraphDocument): void {
     } catch {
       // ignore if worker unavailable
     }
+    void runAutoCollapseSidebarsOnOpen()
   })()
 }
 
@@ -3642,6 +4190,11 @@ displaySettingsPopoverEl.addEventListener('click', (ev) => {
 
   if (target.closest('#btn-toggle-cross-bot')) {
     updateDisplayPrefs({ showCrossBotLines: !displayPrefs.showCrossBotLines })
+    return
+  }
+
+  if (target.closest('#btn-toggle-auto-collapse-sidebars')) {
+    updateDisplayPrefs({ autoCollapseSidebars: !displayPrefs.autoCollapseSidebars })
     return
   }
 
@@ -3958,6 +4511,33 @@ nodesLayer.addEventListener('click', (ev) => {
     return
   }
 
+  // 3b. Expand/Collapse middle steps inside a long grouped Worker Container
+  const expandWorkerBtn = target?.closest?.<HTMLElement>('[data-expand-worker-container]')
+  if (expandWorkerBtn?.dataset.expandWorkerContainer) {
+    ev.stopPropagation()
+    const cid = expandWorkerBtn.dataset.expandWorkerContainer
+    expandedWorkerContainerIds.add(cid)
+    collapsedWorkerContainerIds.delete(cid)
+    qaPopover.hide()
+    hideCrossPopover()
+    renderUnifiedCanvas({ animateFlip: true })
+    const box = getBoxForNodeId(currentUnifiedGraph, cid)
+    if (box) panToKeepBoxVisible(box)
+    return
+  }
+
+  const collapseWorkerBtn = target?.closest?.<HTMLElement>('[data-collapse-worker-container]')
+  if (collapseWorkerBtn?.dataset.collapseWorkerContainer) {
+    ev.stopPropagation()
+    const cid = collapseWorkerBtn.dataset.collapseWorkerContainer
+    expandedWorkerContainerIds.delete(cid)
+    collapsedWorkerContainerIds.add(cid)
+    qaPopover.hide()
+    hideCrossPopover()
+    renderUnifiedCanvas({ animateFlip: true })
+    return
+  }
+
   // 4. Inner step or embedded Q&A inside a grouped Worker Container
   const innerEl = target?.closest?.('[data-inner-node-id]') as HTMLElement | null
   if (innerEl?.dataset.innerNodeId) {
@@ -3986,7 +4566,10 @@ nodesLayer.addEventListener('click', (ev) => {
   if (card.dataset.treeKind === 'task' && card.dataset.taskId) {
     const taskId = card.dataset.taskId
     if (!getEffectiveExpandedSet().has(taskId)) {
-      expandTaskInPlace(taskId, { panIntoView: true, openDrawer: false })
+      expandTaskInPlace(taskId, {
+        panIntoView: true,
+        openDrawer: card.dataset.status === 'needs_you'
+      })
     } else {
       qaPopover.hide()
       openInspector(taskId)
@@ -4102,6 +4685,12 @@ window.addEventListener('keydown', (ev) => {
     return
   }
 
+  if (action === 'toggle_zen') {
+    ev.preventDefault()
+    void handleToggleZenMode()
+    return
+  }
+
   if (action === 'next_attention') {
     ev.preventDefault()
     const locale = getLocale()
@@ -4142,9 +4731,83 @@ window.addEventListener('keydown', (ev) => {
   }
 })
 
+nodesLayer.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter' && ev.key !== ' ') return
+  const head = (ev.target as Element | null)?.closest?.<HTMLElement>('[data-container-head="true"]')
+  if (!head?.dataset.nodeId) return
+  if ((ev.target as Element | null)?.closest?.('[data-collapse-worker-container]')) return
+  ev.preventDefault()
+  openInspector(head.dataset.nodeId)
+})
+
+inspectorBodyEl.addEventListener('input', (ev) => {
+  const textarea = (ev.target as HTMLElement)?.closest?.<HTMLTextAreaElement>('[data-qd-input]')
+  if (!textarea?.dataset.qdInput || !selectedNodeId || !snapshot) return
+  const key = textarea.dataset.qdInput
+  const draft = getOrCreateDecisionDraft(key)
+  draft.customText = textarea.value
+  if (draft.status === 'error') {
+    draft.status = 'idle'
+    draft.feedbackText = undefined
+    const errEl = inspectorBodyEl.querySelector('.qd-feedback.is-error')
+    errEl?.remove()
+  }
+  const resolved = findInspectableNode(currentUnifiedGraph, selectedNodeId)
+  const decision = resolved
+    ? resolvePendingDecisionForNode(resolved.node, snapshot.taskGraphs[resolved.taskId])
+    : null
+  const submitBtn = inspectorBodyEl.querySelector<HTMLButtonElement>(
+    `[data-qd-submit="${CSS.escape(key)}"]`
+  )
+  if (submitBtn && decision) {
+    submitBtn.disabled =
+      draft.submitting || composeDecisionAnswerText(decision, draft, getLocale()).length === 0
+  }
+})
+
+inspectorBodyEl.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter' || (!ev.metaKey && !ev.ctrlKey)) return
+  const textarea = (ev.target as HTMLElement)?.closest?.<HTMLTextAreaElement>('[data-qd-input]')
+  if (!textarea?.dataset.qdInput) return
+  ev.preventDefault()
+  void handleQuickDecisionSubmit(textarea.dataset.qdInput)
+})
+
 inspectorBodyEl.addEventListener('click', async (ev) => {
   const target = ev.target as HTMLElement
   if (target.closest('.help-dot')) return
+
+  // Inline Quick Decision option selection (single or multi-select)
+  const optBtn = target.closest<HTMLButtonElement>('[data-qd-option="true"]')
+  if (optBtn?.dataset.qdKey && optBtn.dataset.qdLabel !== undefined && selectedNodeId) {
+    const key = optBtn.dataset.qdKey
+    const qIdx = Number(optBtn.dataset.qdQidx ?? '0')
+    const isMulti = optBtn.dataset.qdMulti === 'true'
+    const label = optBtn.dataset.qdLabel
+    const draft = getOrCreateDecisionDraft(key)
+    if (draft.submitting) return
+    const current = draft.selectedByQuestion[qIdx] ?? []
+    if (isMulti) {
+      draft.selectedByQuestion[qIdx] = current.includes(label)
+        ? current.filter((l) => l !== label)
+        : [...current, label]
+    } else {
+      draft.selectedByQuestion[qIdx] = current.includes(label) ? [] : [label]
+    }
+    if (draft.status === 'error') {
+      draft.status = 'idle'
+      draft.feedbackText = undefined
+    }
+    renderNodeInspector(selectedNodeId)
+    return
+  }
+
+  // Inline Quick Decision submit & wake Bot
+  const qdSubmitBtn = target.closest<HTMLButtonElement>('[data-qd-submit]')
+  if (qdSubmitBtn?.dataset.qdSubmit) {
+    await handleQuickDecisionSubmit(qdSubmitBtn.dataset.qdSubmit)
+    return
+  }
 
   // External URL button / row: MUST run directly inside user click handler for Orca gesture check
   const extBtn = target.closest<HTMLButtonElement>('[data-external-url]')
@@ -4248,6 +4911,14 @@ if (typeof orca !== 'undefined' && typeof orca.storage?.onDidChange === 'functio
         applyLocaleUi()
         renderUnifiedCanvas()
       }
+    } else if (
+      change.key === PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY &&
+      typeof change.value === 'boolean' &&
+      change.value !== displayPrefs.autoCollapseSidebars
+    ) {
+      displayPrefs = { ...displayPrefs, autoCollapseSidebars: change.value }
+      saveDisplayPrefs(displayPrefs)
+      syncDisplaySettingsUi()
     }
   })
 }
@@ -4263,6 +4934,11 @@ async function boot(): Promise<void> {
         if (storedLang !== null && storedLang !== undefined) {
           languagePref = normalizeLanguagePref(storedLang)
           saveLocalLanguagePref(languagePref)
+        }
+        const storedAutoCollapse = await orca.storage.get(PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY)
+        if (typeof storedAutoCollapse === 'boolean') {
+          displayPrefs = { ...displayPrefs, autoCollapseSidebars: storedAutoCollapse }
+          saveDisplayPrefs(displayPrefs)
         }
       }
     } catch {

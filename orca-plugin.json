@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "bot-task-graph",
   "name": "Bot Task Graph",
-  "version": "1.1.0",
-  "description": "100% local, read-only full-canvas 3-column Bot task topology for Orca. Visualize all Bots, in-place multi-chain expansion, grouped multi-step Workers, compact Q&A pills, cross-bot collaboration arcs, and multi-facet composite filtering.",
+  "version": "1.2.0",
+  "description": "100% local, zero-telemetry full-canvas 3-column Bot task topology for Orca. Visualize all Bots, resolve Needs-you decisions inline via the official CLI to wake Bots, auto-collapse sidebars in Zen focus mode, and smart-fold long multi-round Workers.",
   "author": {
     "name": "KoJun233",
     "url": "https://github.com/KoJun233"
