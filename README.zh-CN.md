@@ -40,15 +40,15 @@
 ## 界面预览
 
 <p align="center">
-  <img src="./media/screenshot-overview-light.png" alt="浅色主题全英文主图：32 枚定制语义 SVG 图标、串行 W1 到远程审查 W2、自动化唤醒与显示设置" width="100%" />
+  <img src="./media/screenshot-worker-drawer-light.png" alt="浅色主题 v1.3.0 重构后的 Worker 容器抽屉、执行时间线手风琴与原地下钻、长 Worker 顶栏防挤叠及避让抽屉的鹰眼小地图" width="100%" />
   <br />
-  <sub><b>全英文主视图、32 枚定制语义 SVG 图标与显示设置（Light）</b> — 自动跟随 <code>orca.locale</code>，展示全新矢量状态/角色剪影、串行 <code>W1 → W2 Review (Remote)</code>、自动化唤醒节点、新版底部图例与「打开自动收起侧边栏」开关</sub>
+  <sub><b>紧凑重构的 Worker 容器抽屉与抽屉避让鹰眼小地图（Light · v1.3.0）</b> — 以 1~2 行 <code>tabular-nums</code> 元信息摘要条替代冗余 KV 大卡，首屏 75%+ 直达可筛选（<code>全部 / 拍板 / 追派与异常</code>）的手风琴执行时间线与原地下钻，同步修复长 Worker 顶栏按钮防重叠与小地图动态左移避让</sub>
 </p>
 
 | 浅色主题（Light） | 深色主题（Dark） |
 | :---: | :---: |
-| ![长 Worker 智能折叠、运行中追加消息悬浮速览、Worker 请示与主人拍板及中断恢复（浅色）](./media/screenshot-interactions-light.png)<br /><sub><b>12 轮单会话折叠与全量 Agent 交互</b> — <code>单会话 · 12 轮</code> 前 1 后 2 折叠、靛蓝运行中追加消息悬浮速览、蓝青色 <code>请示 ✓</code> 与橙色主人签批 <code>拍板 ✓</code> 三重区隔及 <code>中断已恢复</code> 标记</sub> | ![深色主题回合交接 W1 与审查 W2 悬浮身份详情、同源高亮与决策闸门](./media/screenshot-multi-dark.png)<br /><sub><b>回合交接、悬浮身份高亮与决策闸门</b> — <code>W1 ↔ W2 审查</code> 按真实时间排步，每步带角色图标与 <code>审查 · 新</code> 标记、远程主机标、决策闸门卡，悬浮图标联动高亮同源步骤并弹出身份详情</sub> |
-| ![浅色主题串行三阶段多 Worker 接力链、自动化唤醒、跨 Bot 已答待答与同 Bot 跨会话问询](./media/screenshot-serial-light.png)<br /><sub><b>串行多 Worker 接力、自动化唤醒与跨 Bot 状态</b> — 横向 <code>W1 开发 → W2 审查 → W3 发布 → PR</code> 接力链、等待任务挂载定时<code>自动化唤醒</code>、跨 Bot 弧线已答 <code>✓</code> / 待答脉冲与同 Bot <code>跨会话问询</code></sub> | ![深色主题抽屉原地拍板、按需加载中途指令与 Worker 请示全文及小地图避让](./media/screenshot-detail-dark.png)<br /><sub><b>抽屉原地拍板与按需加载完整交互详情</b> — 抽屉顶部一键选择推荐选项并唤醒 Bot，下方无闪烁按需加载完整中途追加指令与 Worker 内部请示正文，鹰眼小地图自动左移避让</sub> |
+| ![浅色主题延后待拍板原地拍板抽屉、筛选联动跨 Bot 计数 ×2、隐藏纯空闲 Bot 保留关联协作与折叠小地图胶囊](./media/screenshot-snoozed-filtered-light.png)<br /><sub><b>延后待拍板、筛选联动跨 Bot 计数与隐藏纯空闲 Bot</b> — 抽屉顶部置顶延后提醒横幅与原地拍板交互卡，左侧跨 Bot 弧线严格按当前筛选可见任务重算（<code>回传同步 ×2</code>），隐藏孤立空闲 Bot 同时精准保留关联协作 <code>任务Bot</code>，右下角小地图支持一键折叠成胶囊</sub> | ![深色主题 540px 宽阅单步原地下钻、顶部返回面包屑、中途追加指令与 Worker 请示、正文与展开技术详情一键复制](./media/screenshot-detail-dark.png)<br /><sub><b>宽阅原地下钻、交互正文与底部可复制技术 ID（Dark · 540px）</b> — 抽屉内原地下钻至单步完整派发指令、执行结果、中途追加指令与 Worker 请示，顶部带 <code>← 返回 Worker 容器</code> 面包屑，底部技术详情支持折叠与逐条一键复制，小地图自动避让 540px 宽抽屉</sub> |
+| ![浅色主题全英文主图：32 枚定制语义 SVG 图标、串行 W1 到远程审查 W2、自动化唤醒与显示设置](./media/screenshot-overview-light.png)<br /><sub><b>全英文主视图、32 枚定制语义 SVG 图标与显示设置</b> — 自动跟随 <code>orca.locale</code>，展示全新矢量状态/角色剪影、串行 <code>W1 → W2 Review (Remote)</code>、自动化唤醒节点与显示设置</sub> | ![浅色主题串行三阶段多 Worker 接力链、自动化唤醒、跨 Bot 已答待答与同 Bot 跨会话问询](./media/screenshot-serial-light.png)<br /><sub><b>串行多 Worker 接力、自动化唤醒与跨 Bot 状态</b> — 横向 <code>W1 开发 → W2 审查 → W3 发布 → PR</code> 接力链、等待任务挂载定时<code>自动化唤醒</code>、跨 Bot 弧线已答 <code>✓</code> / 待答脉冲与同 Bot <code>跨会话问询</code></sub> |
 
 ## 安装方式
 

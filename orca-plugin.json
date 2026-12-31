@@ -18,33 +18,33 @@
   },
   "screenshots": [
     {
-      "path": "media/screenshot-overview-light.png",
-      "alt": "Light English UI with 32 semantic SVG icons, serial W1 to Remote W2 Review chain, Automation wake node, icon legend, and Display Settings.",
-      "caption": "Full English UI, 32 semantic SVG icons, Remote Review & Display Settings (Light)",
+      "path": "media/screenshot-worker-drawer-light.png",
+      "alt": "Light canvas with redesigned v1.3.0 Worker drawer, compact Meta Ribbon, filterable timeline with in-place drill-down, and drawer-aware Minimap.",
+      "caption": "Streamlined Worker Drawer, Filterable Accordion Timeline & Drawer-Aware Minimap (Light)",
       "theme": "light"
-    },
-    {
-      "path": "media/screenshot-interactions-light.png",
-      "alt": "Light canvas with 12-round single-session folding, mid-run message hover preview, Teal Worker Ask vs Amber Owner Decision seal, and Recovered badge.",
-      "caption": "Long Worker folding, mid-run preview, Worker Ask vs Owner Decision & Recovery (Light)",
-      "theme": "light"
-    },
-    {
-      "path": "media/screenshot-multi-dark.png",
-      "alt": "Dark canvas showing W1/W2 Review ping-pong handoff timeline with step Worker icons, Remote host badge, Decision Gate, and W2 hover highlight.",
-      "caption": "Ping-pong W1/W2 handoff timeline, hover identity highlight & Decision Gate (Dark)",
-      "theme": "dark"
     },
     {
       "path": "media/screenshot-detail-dark.png",
-      "alt": "Dark right drawer with Inline Quick Decision, Send Decision & Wake Bot button, on-demand Mid-run Messages and Worker Asks, and drawer-aware Minimap.",
-      "caption": "Inline Quick Decision drawer, on-demand interaction details & Minimap (Dark)",
+      "alt": "Dark 540px wide-view step drill-down drawer with Back to Worker breadcrumb, Mid-run Messages, Worker Asks, prompt/output, and copyable Tech IDs.",
+      "caption": "Wide-View In-Place Step Drill-Down, Interaction Banners & Copyable Tech IDs (Dark)",
       "theme": "dark"
+    },
+    {
+      "path": "media/screenshot-snoozed-filtered-light.png",
+      "alt": "Light filtered view showing Snoozed Quick Decision drawer, filter-synced cross-Bot count, Hide idle bots retaining linked peer Bot, and Minimap pill.",
+      "caption": "Snoozed Quick Decision, Filter-Synced Cross-Bot Arcs & Linked Peer Retention (Light)",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-overview-light.png",
+      "alt": "Light English UI with 32 semantic SVG icons, serial W1 to Remote W2 Review chain, Automation wake node, icon legend, and Display Settings.",
+      "caption": "Full English UI, 32 Semantic SVG Icons, Remote Review & Display Settings (Light)",
+      "theme": "light"
     },
     {
       "path": "media/screenshot-serial-light.png",
       "alt": "Light canvas showing serial W1 to W2 Review to W3 Release to PR relay chain, Automation wake node, cross-Bot reply status, and Cross-chat card.",
-      "caption": "Serial W1->W2->W3 relay chain, Automation wake, cross-Bot status & Cross-chat (Light)",
+      "caption": "Serial W1->W2->W3 Relay Chain, Automation Wake, Cross-Bot Status & Cross-Chat (Light)",
       "theme": "light"
     }
   ],
