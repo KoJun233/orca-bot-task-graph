@@ -475,6 +475,7 @@ test('Zero-flash Sidebar Zen controller defaults off (even with legacy v1.2.0 ca
   assert.equal(
     isDefaultDisplayPrefs({
       showCrossBotLines: true,
+      hideIdleBots: false,
       autoCollapseLeftSidebar: false,
       showInlineGlossaryHints: false,
       showBottomLegend: false
@@ -484,6 +485,7 @@ test('Zero-flash Sidebar Zen controller defaults off (even with legacy v1.2.0 ca
   assert.equal(
     isDefaultDisplayPrefs({
       showCrossBotLines: true,
+      hideIdleBots: false,
       autoCollapseLeftSidebar: true,
       showInlineGlossaryHints: false,
       showBottomLegend: false
@@ -782,7 +784,7 @@ test('Worker RPCs toggleSidebar & submitDecision reuse existing 5 capabilities w
       keybindings: Array<{ key: string }>
     }
   }
-  assert.equal(manifest.version, '1.2.1')
+  assert.equal(manifest.version, '1.3.0')
   assert.equal(/read-only/i.test(manifest.description), false, 'v1.2.1 description must remove read-only wording')
   assert.equal(manifest.execution, 'trusted-worker')
   assert.deepEqual(

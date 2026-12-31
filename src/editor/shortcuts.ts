@@ -123,6 +123,43 @@ export function pickNextAttentionTask(
   return null
 }
 
+export type EscapeAction =
+  | 'close_filter_popover'
+  | 'close_display_popover'
+  | 'close_qa_popover'
+  | 'close_cross_popover'
+  | 'dismiss_tooltip'
+  | 'blur_editable'
+  | 'close_drawer'
+  | 'none'
+
+export interface EscapeContext {
+  filterPopoverOpen?: boolean
+  displayPopoverOpen?: boolean
+  qaPopoverOpen?: boolean
+  crossPopoverOpen?: boolean
+  tooltipPinned?: boolean
+  activeEditableTarget?: boolean
+  drawerOpen?: boolean
+}
+
+/**
+ * Deterministic Esc key priority:
+ * 1. Inner floating popovers / pinned tooltips close first
+ * 2. Focused editable inputs (search input, inline quick-decision textarea) blur before closing drawer
+ * 3. Open right detail drawer closes cleanly when no inner layer or input is active
+ */
+export function resolveEscapeAction(ctx: EscapeContext): EscapeAction {
+  if (ctx.filterPopoverOpen) return 'close_filter_popover'
+  if (ctx.displayPopoverOpen) return 'close_display_popover'
+  if (ctx.qaPopoverOpen) return 'close_qa_popover'
+  if (ctx.crossPopoverOpen) return 'close_cross_popover'
+  if (ctx.tooltipPinned) return 'dismiss_tooltip'
+  if (ctx.activeEditableTarget) return 'blur_editable'
+  if (ctx.drawerOpen) return 'close_drawer'
+  return 'none'
+}
+
 /**
  * Computes camera transform (scale, tx, ty) to smoothly fly and center a target box
  * inside the visible canvas viewport (accounting for an open right drawer).

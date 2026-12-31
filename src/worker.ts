@@ -285,13 +285,21 @@ export function compactSnapshotForIpc(
       }
     })
     const nextCollabs = compacted.collaborations
-      .map((c) => ({
-        ...c,
-        relatedTaskIds: c.relatedTaskIds.filter((id) => keepSet.has(id)),
-        taskLinks: c.taskLinks?.filter(
+      .map((c) => {
+        const keptLinks = c.taskLinks?.filter(
           (l) => (!l.fromTaskId || keepSet.has(l.fromTaskId)) && (!l.toTaskId || keepSet.has(l.toTaskId))
         )
-      }))
+        const recomputedCount =
+          keptLinks && keptLinks.length > 0
+            ? keptLinks.reduce((sum, l) => sum + l.count, 0)
+            : c.count
+        return {
+          ...c,
+          count: recomputedCount,
+          relatedTaskIds: c.relatedTaskIds.filter((id) => keepSet.has(id)),
+          taskLinks: keptLinks
+        }
+      })
       .filter((c) => c.relatedTaskIds.length > 0 || !c.primaryTaskId || keepSet.has(c.primaryTaskId))
 
     const truncated = Math.max(0, totalBefore - nextOrder.length)

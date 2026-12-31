@@ -961,8 +961,10 @@ export function renderGraphToPngArrayBuffer(params: {
     drawRoundedRect(ctx, bot.x, bot.y, bot.width, bot.height, 13)
     ctx.fillStyle = palette.elevated
     ctx.fill()
-    ctx.strokeStyle =
-      bot.status === 'working'
+    const isLinkedOnly = Boolean(bot.isCollabLinked && bot.totalVisibleTasks === 0)
+    ctx.strokeStyle = isLinkedOnly
+      ? palette.edgeSync
+      : bot.status === 'working'
         ? palette.working
         : bot.isSnoozedOnly
           ? palette.snoozedBorder
@@ -980,18 +982,26 @@ export function renderGraphToPngArrayBuffer(params: {
     drawRoundedRect(ctx, avX, avY, 32, 32, 9)
     ctx.fillStyle = bot.isIdle
       ? palette.mutedBg
-      : bot.isSnoozedOnly
-        ? palette.snoozedSoft
-        : palette.workingSoft
+      : isLinkedOnly
+        ? palette.mutedBg
+        : bot.isSnoozedOnly
+          ? palette.snoozedSoft
+          : palette.workingSoft
     ctx.fill()
-    ctx.strokeStyle = bot.isSnoozedOnly ? palette.snoozedBorder : palette.border
+    ctx.strokeStyle = isLinkedOnly
+      ? palette.edgeSync
+      : bot.isSnoozedOnly
+        ? palette.snoozedBorder
+        : palette.border
     ctx.lineWidth = 1
     ctx.stroke()
     ctx.fillStyle = bot.isIdle
       ? palette.fgMuted
-      : bot.isSnoozedOnly
-        ? palette.snoozedInk
-        : palette.workingInk
+      : isLinkedOnly
+        ? palette.edgeSync
+        : bot.isSnoozedOnly
+          ? palette.snoozedInk
+          : palette.workingInk
     ctx.font = `600 11px ${palette.fontMono}`
     ctx.textAlign = 'center'
     ctx.fillText(botInitials(bot.botName), avX + 16, avY + 16.5)
@@ -1001,11 +1011,19 @@ export function renderGraphToPngArrayBuffer(params: {
     const infoX = avX + 41
     drawSemanticIconOnCanvas(
       ctx,
-      bot.isSnoozedOnly ? 'status_snoozed' : statusToIconId(bot.status),
+      isLinkedOnly
+        ? 'cross_sync'
+        : bot.isSnoozedOnly
+          ? 'status_snoozed'
+          : statusToIconId(bot.status),
       infoX,
       bot.y + 19,
       12,
-      bot.isSnoozedOnly ? palette.snoozed : statusStrokeColor(bot.status, palette)
+      isLinkedOnly
+        ? palette.edgeSync
+        : bot.isSnoozedOnly
+          ? palette.snoozed
+          : statusStrokeColor(bot.status, palette)
     )
 
     ctx.fillStyle = palette.fg

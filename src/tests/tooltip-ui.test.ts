@@ -954,6 +954,7 @@ test('DisplayPrefs persists showCrossBotLines, autoCollapseLeftSidebar, showInli
 
   const expectedDefaults = {
     showCrossBotLines: true,
+    hideIdleBots: false,
     autoCollapseLeftSidebar: false,
     showInlineGlossaryHints: false,
     showBottomLegend: false
@@ -966,6 +967,7 @@ test('DisplayPrefs persists showCrossBotLines, autoCollapseLeftSidebar, showInli
   // Save custom toggles & reload
   const custom = {
     showCrossBotLines: false,
+    hideIdleBots: true,
     autoCollapseLeftSidebar: true,
     showInlineGlossaryHints: true,
     showBottomLegend: true
@@ -983,12 +985,13 @@ test('DisplayPrefs persists showCrossBotLines, autoCollapseLeftSidebar, showInli
   )
   assert.deepEqual(loadDisplayPrefs(storage), {
     showCrossBotLines: false,
+    hideIdleBots: false,
     autoCollapseLeftSidebar: false,
     showInlineGlossaryHints: false,
     showBottomLegend: false
   })
 
-  // Legacy payloads containing old keys normalize strictly to the 4 current keys with safe defaults
+  // Legacy payloads containing old keys normalize strictly to the 5 current keys with safe defaults
   assert.deepEqual(
     normalizeDisplayPrefs({
       workerGrouping: 'flat',
@@ -999,6 +1002,7 @@ test('DisplayPrefs persists showCrossBotLines, autoCollapseLeftSidebar, showInli
     }),
     {
       showCrossBotLines: false,
+      hideIdleBots: false,
       autoCollapseLeftSidebar: false,
       showInlineGlossaryHints: false,
       showBottomLegend: false
@@ -1006,12 +1010,14 @@ test('DisplayPrefs persists showCrossBotLines, autoCollapseLeftSidebar, showInli
   )
   assert.deepEqual(normalizeDisplayPrefs({ autoCollapseLeftSidebar: true }), {
     showCrossBotLines: true,
+    hideIdleBots: false,
     autoCollapseLeftSidebar: true,
     showInlineGlossaryHints: false,
     showBottomLegend: false
   })
   assert.deepEqual(normalizeDisplayPrefs({ showInlineGlossaryHints: true, showBottomLegend: true }), {
     showCrossBotLines: true,
+    hideIdleBots: false,
     autoCollapseLeftSidebar: false,
     showInlineGlossaryHints: true,
     showBottomLegend: true

@@ -2944,6 +2944,8 @@ export function buildGraphSnapshot(
     if (!ce.isSameBotCrossChat && ce.fromBotId !== ce.toBotId) {
       const collabKey = `${ce.fromBotId}->${ce.toBotId}:${ce.kind}`
       const taskLinkKey = `${ce.fromTaskId ?? ''}->${ce.toTaskId ?? ''}`
+      const fromItemNumber = ce.fromTaskId ? taskBuilds.get(ce.fromTaskId)?.itemNumber : undefined
+      const toItemNumber = ce.toTaskId ? taskBuilds.get(ce.toTaskId)?.itemNumber : undefined
       const existingCollab = collabMap.get(collabKey)
       if (existingCollab) {
         existingCollab.count += 1
@@ -2965,17 +2967,32 @@ export function buildGraphSnapshot(
         const existingPair = existingCollab.taskLinkMap.get(taskLinkKey)
         if (existingPair) {
           existingPair.count += 1
+          if (fromItemNumber !== undefined && existingPair.fromItemNumber === undefined) {
+            existingPair.fromItemNumber = fromItemNumber
+          }
+          if (toItemNumber !== undefined && existingPair.toItemNumber === undefined) {
+            existingPair.toItemNumber = toItemNumber
+          }
+          if (ce.replyStatus === 'pending') {
+            existingPair.replyStatus = 'pending'
+          } else if (ce.replyStatus === 'answered' && !existingPair.replyStatus) {
+            existingPair.replyStatus = 'answered'
+          }
           if (ce.at >= existingPair.latestAt) {
             existingPair.latestAt = ce.at
             existingPair.subject = ce.subject
+            if (ce.replyStatus) existingPair.replyStatus = ce.replyStatus
           }
         } else {
           existingCollab.taskLinkMap.set(taskLinkKey, {
             fromTaskId: ce.fromTaskId,
             toTaskId: ce.toTaskId,
+            ...(fromItemNumber !== undefined ? { fromItemNumber } : {}),
+            ...(toItemNumber !== undefined ? { toItemNumber } : {}),
             subject: ce.subject,
             count: 1,
-            latestAt: ce.at
+            latestAt: ce.at,
+            ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {})
           })
         }
       } else {
@@ -2986,9 +3003,12 @@ export function buildGraphSnapshot(
         taskLinkMap.set(taskLinkKey, {
           fromTaskId: ce.fromTaskId,
           toTaskId: ce.toTaskId,
+          ...(fromItemNumber !== undefined ? { fromItemNumber } : {}),
+          ...(toItemNumber !== undefined ? { toItemNumber } : {}),
           subject: ce.subject,
           count: 1,
-          latestAt: ce.at
+          latestAt: ce.at,
+          ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {})
         })
         collabMap.set(collabKey, {
           fromBotId: ce.fromBotId,

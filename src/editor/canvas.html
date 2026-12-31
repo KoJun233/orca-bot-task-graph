@@ -210,6 +210,23 @@
               <div class="display-divider"></div>
               <div class="display-group display-toggle-group">
                 <div class="display-toggle-row">
+                  <span id="display-hide-idle-label" class="display-toggle-label">隐藏纯空闲 Bot</span>
+                  <button
+                    id="btn-toggle-display-hide-idle"
+                    class="display-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="切换隐藏纯空闲 Bot"
+                  >
+                    <span class="display-switch-thumb"></span>
+                  </button>
+                </div>
+                <div id="display-hide-idle-hint" class="display-group-hint">自动隐藏无任务且无协作连线的孤立空闲 Bot（有数据往来的保留显示）</div>
+              </div>
+              <div class="display-divider"></div>
+              <div class="display-group display-toggle-group">
+                <div class="display-toggle-row">
                   <span id="display-auto-collapse-label" class="display-toggle-label">打开时收起左侧边栏</span>
                   <button
                     id="btn-toggle-auto-collapse-sidebars"
@@ -335,9 +352,9 @@
           <!-- Minimalist Floating Legend with `?` Term Explanations (collapsed to pill by default) -->
           <div id="legend-bar" class="legend-bar is-collapsed" aria-label="图例与名词说明"></div>
 
-          <!-- Auto Show/Hide Eagle-Eye Minimap (bottom-right, clear of legend & drawer) -->
+          <!-- Auto Show/Hide Eagle-Eye Minimap (bottom-right, collapsible & drawer-avoiding) -->
           <div id="minimap" class="minimap is-auto-hidden" aria-label="画布鹰眼小地图">
-            <div class="minimap-head">
+            <div id="minimap-head" class="minimap-head" role="button" tabindex="0" aria-expanded="true">
               <span id="minimap-title" class="minimap-title">鹰眼导航</span>
               <button id="btn-minimap-toggle" class="minimap-toggle-btn" type="button" title="收起小地图" aria-label="收起小地图" aria-expanded="true">
                 <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -352,17 +369,19 @@
           <div id="btg-toast" class="btg-toast" role="status" aria-live="polite" aria-hidden="true"></div>
         </main>
 
-        <!-- Right On-Demand Overlay Inspector Drawer (collapsed by default, zero canvas reflow!) -->
+        <!-- Right On-Demand Resizable Overlay Inspector Drawer (v1.3.0 compact info architecture) -->
         <aside id="inspector" class="inspector collapsed" aria-hidden="true">
-          <div class="inspector-head">
-            <div class="inspector-badges">
-              <span id="insp-kind-wrap" class="insp-kind-wrap">
-                <span id="insp-kind" class="insp-kind">节点详情</span>
-              </span>
-              <span id="insp-status" class="status-pill" data-status="idle">空闲</span>
-            </div>
-            <button id="btn-close-inspector" class="icon-btn compact" type="button" title="关闭详情 (Esc)">×</button>
+          <div
+            id="inspector-resize-handle"
+            class="inspector-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="左右拖拽调整抽屉宽度"
+            tabindex="0"
+          >
+            <span id="inspector-width-indicator" class="inspector-width-indicator">400px</span>
           </div>
+          <div id="inspector-header" class="d-header"></div>
           <div id="inspector-body" class="inspector-body"></div>
         </aside>
       </div>

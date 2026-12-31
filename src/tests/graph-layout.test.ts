@@ -321,18 +321,19 @@ test('Unified full-canvas tree lays out all Bots on leftmost column, expands def
   assert.equal(defaultTaskId, 'item:item-101')
 
   const g1 = layoutUnifiedCanvas(snap, { expandedTaskIds: [defaultTaskId] })
-  assert.equal(g1.bots.length, 4, 'All 4 Bots (including idle OpsBot) must appear in Column 1')
+  assert.equal(g1.bots.length, 4, 'All 4 Bots (including collab-linked OpsBot) must appear in Column 1')
   assert.equal(g1.taskedBotCount, 3)
-  assert.equal(g1.idleBotCount, 1)
+  assert.equal(g1.linkedBotCount, 1, 'OpsBot receives active cross-Bot question from DocsBot #103 so it is Linked, not pure idle')
+  assert.equal(g1.idleBotCount, 0)
   assert.equal(g1.visibleTaskCount, 4)
   assert.deepEqual(g1.expandedTaskIds, ['item:item-101'])
   assert.equal(g1.crossEdgeCount, 3)
-  assert.ok(g1.idleDividerY !== undefined, 'Expected idle divider above idle Bots')
 
-  // Active working Bot (ApiBot) first, idle OpsBot strictly last; all Bots aligned on exact Column 1 X
+  // Active working Bot (ApiBot) first, collab-linked OpsBot after tasked Bots; all Bots aligned on exact Column 1 X
   assert.equal(g1.bots[0].botName, 'ApiBot')
   assert.equal(g1.bots[g1.bots.length - 1].botName, 'OpsBot')
-  assert.equal(g1.bots[g1.bots.length - 1].isIdle, true)
+  assert.equal(g1.bots[g1.bots.length - 1].isCollabLinked, true)
+  assert.equal(g1.bots[g1.bots.length - 1].isIdle, false)
   const col1X = g1.bots[0].x
   for (const b of g1.bots) {
     assert.equal(b.x, col1X, `Bot ${b.botName} must align strictly on Column 1`)
@@ -376,6 +377,8 @@ test('Unified full-canvas tree lays out all Bots on leftmost column, expands def
     showCrossBotLines: false
   })
   assert.equal(gNoCross.crossEdgeCount, 0)
+  assert.equal(gNoCross.idleBotCount, 1, 'With cross-Bot lines off, unlinked OpsBot becomes pure idle')
+  assert.ok(gNoCross.idleDividerY !== undefined, 'Expected idle divider above pure idle OpsBot')
   assert.ok(gNoCross.bots[0].x < col1X, 'Disabling cross-Bot lines should reclaim left corridor margin')
 
   // 2. Collapsing a Bot hides its Column 2 tasks & Col 3+ chain without overlap
@@ -450,7 +453,9 @@ test('Unified full-canvas tree lays out all Bots on leftmost column, expands def
     ]
   }
   const gManyIdle = layoutUnifiedCanvas(snapManyIdle, { expandedTaskIds: [defaultTaskId] })
-  assert.equal(gManyIdle.idleBotCount, 7)
+  assert.equal(gManyIdle.linkedBotCount, 1)
+  assert.equal(gManyIdle.idleBotCount, 6)
+  assert.ok(gManyIdle.idleDividerY !== undefined, 'Expected idle divider above 6 pure idle Bots')
   assertNoBoxOverlaps(boxesOf(gManyIdle), 'unified-many-idle-bots')
 
   const focusFit = computeUnifiedFocusViewport(gManyIdle, 1400, 820, 'focus')
@@ -1450,7 +1455,9 @@ test('6 time ranges (including today & 30d), composite AND filters, hideIdleBots
     ['ApiBot', 'PlannerBot']
   )
 
-  // 2. Specified Bot multi-select + feature AND combo (ApiBot + has_mr + has_qa => strictly #101!)
+  // 2. Specified Bot multi-select + feature AND combo (ApiBot + PlannerBot, has_mr + has_qa => #101)
+  //    Under v1.3.0 "Linked != Idle", PlannerBot handed off #101 to ApiBot so PlannerBot stays linked when cross lines are ON,
+  //    and hides cleanly when cross lines are OFF.
   const gCombo = layoutUnifiedCanvas(snap24h, {
     expandedTaskIds: ['item:item-101'],
     filter: {
@@ -1459,10 +1466,25 @@ test('6 time ranges (including today & 30d), composite AND filters, hideIdleBots
       hideIdleBots: true
     }
   })
-  assert.equal(gCombo.bots.length, 1)
+  assert.equal(gCombo.bots.length, 2)
   assert.equal(gCombo.bots[0].botName, 'ApiBot')
+  assert.equal(gCombo.bots[1].botName, 'PlannerBot')
+  assert.equal(gCombo.bots[1].isCollabLinked, true)
   assert.deepEqual(gCombo.tasks.map((t) => t.itemNumber), [101])
-  assert.equal(gCombo.crossEdgeCount, 0, 'Hidden peer Bots must not emit dangling cross-Bot corridor arcs')
+  assert.equal(gCombo.crossEdgeCount, 1, 'Filtered handoff arc PlannerBot -> ApiBot for #101 stays visible')
+
+  const gComboNoCross = layoutUnifiedCanvas(snap24h, {
+    expandedTaskIds: ['item:item-101'],
+    showCrossBotLines: false,
+    filter: {
+      botIds: ['bot-api', 'bot-planner'],
+      features: ['has_mr', 'has_qa'],
+      hideIdleBots: true
+    }
+  })
+  assert.equal(gComboNoCross.bots.length, 1)
+  assert.equal(gComboNoCross.bots[0].botName, 'ApiBot')
+  assert.equal(gComboNoCross.crossEdgeCount, 0)
 
   // 3. has_cross_bot feature filter
   const gCross = layoutUnifiedCanvas(snap24h, {

@@ -1,5 +1,6 @@
 import type {
   BotCollaborationEdge,
+  BotCollaborationTaskLink,
   BotSummary,
   BotTaskBrief,
   CrossBotRelationKind,
@@ -1679,6 +1680,7 @@ export interface UnifiedCanvasOptions {
   qaDisplay?: QaDisplayMode
   wrapMode?: SpineWrapMode
   showCrossBotLines?: boolean
+  hideIdleBots?: boolean
   maxChainRowWidth?: number
   locale?: ResolvedLocale
 }
@@ -1698,6 +1700,7 @@ export interface UnifiedBotNode {
   agent: string
   status: NodeStatus
   isIdle: boolean
+  isCollabLinked?: boolean
   isCollapsed: boolean
   isSearchMatch: boolean
   summaryText: string
@@ -1780,6 +1783,7 @@ export interface UnifiedEdge {
   primaryTaskId?: string
   latestAt?: number
   replyStatus?: 'answered' | 'pending'
+  taskLinks?: BotCollaborationTaskLink[]
   wrapTurnX?: number
   wrapCorridorY?: number
   busX?: number
@@ -1815,11 +1819,14 @@ export interface UnifiedCanvasGraph {
   idleDividerY?: number
   idleDividerX?: number
   idleBotCount: number
+  linkedBotCount?: number
+  hiddenIdleBotCount?: number
   taskedBotCount: number
   activeBotCount: number
   visibleTaskCount: number
   expandedTaskIds: string[]
   crossEdgeCount: number
+  visibleCollaborations?: BotCollaborationEdge[]
   bounds: TaskLayoutBounds
   focusBoxes: FitBox[]
   primaryExpandedBoxes: FitBox[]
@@ -2001,9 +2008,13 @@ function toStringSet(input?: ReadonlySet<string> | readonly string[]): Set<strin
 
 function formatBotCardSummary(
   tasks: readonly BotTaskBrief[],
-  locale: ResolvedLocale = 'zh-CN'
+  locale: ResolvedLocale = 'zh-CN',
+  isCollabLinked = false
 ): string {
-  if (tasks.length === 0) return locale === 'en' ? 'Idle' : '当前空闲'
+  if (tasks.length === 0) {
+    if (isCollabLinked) return locale === 'en' ? 'Linked' : '关联协作'
+    return locale === 'en' ? 'Idle' : '当前空闲'
+  }
   let working = 0
   let needsYou = 0
   let snoozed = 0
@@ -2141,9 +2152,137 @@ function statusPriorityRank(status: NodeStatus): number {
   return 4
 }
 
+export interface FilterCollaborationsOptions {
+  eligibleBotIds: ReadonlySet<string>
+  visibleTaskIds: ReadonlySet<string>
+  showCrossBotLines: boolean
+  hasTaskOrSearchFilter: boolean
+}
+
+/**
+ * Filters and re-aggregates left-corridor cross-Bot collaboration edges strictly against
+ * the currently visible filtered task set (time range + status + features + Bot + search).
+ * - Keeps only task links where at least one endpoint (`fromTaskId` or `toTaskId`) hits `visibleTaskIds`
+ *   (or unlinked generic bot-to-bot records when no task/search filter is active).
+ * - Recomputes `count` (`×N`), `replyStatus`, `latestSubject`, `latestAt`, `relatedTaskIds`,
+ *   `primaryTaskId`, and `taskLinks` so hover details & badges match the active filter 1:1.
+ * - Drops any collaboration edge whose filtered count becomes 0.
+ */
+export function filterCollaborationsForVisibleTasks(
+  collaborations: readonly BotCollaborationEdge[],
+  options: FilterCollaborationsOptions
+): BotCollaborationEdge[] {
+  if (!options.showCrossBotLines || collaborations.length === 0) {
+    return []
+  }
+
+  const out: BotCollaborationEdge[] = []
+  for (const collab of collaborations) {
+    if (collab.fromBotId === collab.toBotId) continue
+    if (!options.eligibleBotIds.has(collab.fromBotId) || !options.eligibleBotIds.has(collab.toBotId)) {
+      continue
+    }
+
+    if (collab.taskLinks && collab.taskLinks.length > 0) {
+      const matchedLinks = collab.taskLinks
+        .filter((link) => {
+          const hitsFrom = Boolean(link.fromTaskId && options.visibleTaskIds.has(link.fromTaskId))
+          const hitsTo = Boolean(link.toTaskId && options.visibleTaskIds.has(link.toTaskId))
+          if (hitsFrom || hitsTo) return true
+          return !options.hasTaskOrSearchFilter && !link.fromTaskId && !link.toTaskId
+        })
+        .sort((a, b) => b.latestAt - a.latestAt)
+
+      if (matchedLinks.length === 0) continue
+
+      let count = 0
+      const relatedSet = new Set<string>()
+      let hasPending = false
+      let hasAnswered = false
+      for (const link of matchedLinks) {
+        count += Math.max(1, link.count)
+        if (link.toTaskId && options.visibleTaskIds.has(link.toTaskId)) {
+          relatedSet.add(link.toTaskId)
+        }
+        if (link.fromTaskId && options.visibleTaskIds.has(link.fromTaskId)) {
+          relatedSet.add(link.fromTaskId)
+        }
+        if (link.replyStatus === 'pending') hasPending = true
+        else if (link.replyStatus === 'answered') hasAnswered = true
+      }
+      if (count <= 0) continue
+
+      const latest = matchedLinks[0]
+      const relatedTaskIds = [...relatedSet]
+      const primaryTaskId =
+        (latest.toTaskId && options.visibleTaskIds.has(latest.toTaskId) ? latest.toTaskId : undefined) ??
+        (latest.fromTaskId && options.visibleTaskIds.has(latest.fromTaskId)
+          ? latest.fromTaskId
+          : undefined) ??
+        relatedTaskIds[0]
+      const fromTaskId =
+        latest.fromTaskId && options.visibleTaskIds.has(latest.fromTaskId)
+          ? latest.fromTaskId
+          : undefined
+      const toTaskId =
+        latest.toTaskId && options.visibleTaskIds.has(latest.toTaskId) ? latest.toTaskId : undefined
+      const replyStatus: 'answered' | 'pending' | undefined = hasPending
+        ? 'pending'
+        : hasAnswered
+          ? 'answered'
+          : collab.replyStatus
+
+      out.push({
+        ...collab,
+        count,
+        latestAt: latest.latestAt,
+        latestSubject: latest.subject || collab.latestSubject,
+        relatedTaskIds,
+        ...(primaryTaskId ? { primaryTaskId } : { primaryTaskId: undefined }),
+        ...(fromTaskId ? { fromTaskId } : { fromTaskId: undefined }),
+        ...(toTaskId ? { toTaskId } : { toTaskId: undefined }),
+        ...(replyStatus ? { replyStatus } : { replyStatus: undefined }),
+        taskLinks: matchedLinks.map((l) => ({ ...l }))
+      })
+      continue
+    }
+
+    // Legacy fallback when `taskLinks` is absent on synthetic edges
+    const hasExplicitTasks =
+      collab.relatedTaskIds.length > 0 || Boolean(collab.fromTaskId) || Boolean(collab.toTaskId)
+    if (hasExplicitTasks) {
+      const relatedSet = new Set<string>()
+      for (const tid of collab.relatedTaskIds) {
+        if (options.visibleTaskIds.has(tid)) relatedSet.add(tid)
+      }
+      if (collab.fromTaskId && options.visibleTaskIds.has(collab.fromTaskId)) {
+        relatedSet.add(collab.fromTaskId)
+      }
+      if (collab.toTaskId && options.visibleTaskIds.has(collab.toTaskId)) {
+        relatedSet.add(collab.toTaskId)
+      }
+      if (relatedSet.size === 0) continue
+      const relatedTaskIds = [...relatedSet]
+      const primaryTaskId =
+        collab.primaryTaskId && relatedSet.has(collab.primaryTaskId)
+          ? collab.primaryTaskId
+          : relatedTaskIds[0]
+      out.push({
+        ...collab,
+        relatedTaskIds,
+        primaryTaskId
+      })
+    } else if (!options.hasTaskOrSearchFilter) {
+      out.push({ ...collab, relatedTaskIds: [...collab.relatedTaskIds] })
+    }
+  }
+
+  return out
+}
+
 /**
  * Deterministic Full-Canvas Three-Column Horizontal Tree Layout (v0.4.0):
- * - Column 1 (leftmost): ALL Bots sorted by active -> visible tasks -> idle (softly muted at bottom)
+ * - Column 1 (leftmost): ALL Bots sorted by active -> visible tasks -> collab-linked -> pure idle
  * - Column 2: Each expanded Bot's visible tasks connected via crisp rounded horizontal tree bus
  * - Column 3+: Each expanded task's full execution chain (grouped Worker Containers, compact QA pills,
  *   MR / active blockers, downward Subagent / Sub-worker / Cross-Bot branches), supporting arbitrary
@@ -2161,9 +2300,10 @@ export function layoutUnifiedCanvas(
   const statusFilter = filter?.statuses ?? []
   const botIdFilter = filter?.botIds ?? []
   const featureFilter = filter?.features ?? []
-  const hideIdleBots = Boolean(filter?.hideIdleBots)
+  const hideIdleBots = Boolean(options.hideIdleBots || filter?.hideIdleBots)
   const botIdFilterSet = botIdFilter.length > 0 ? new Set(botIdFilter) : null
   const hasTaskFacetFilter = statusFilter.length > 0 || featureFilter.length > 0
+  const hasTaskOrSearchFilter = hasTaskFacetFilter || q.length > 0
   const workerGrouping: WorkerGroupingMode = options.workerGrouping ?? 'grouped'
   const qaDisplay: QaDisplayMode = options.qaDisplay ?? 'compact'
   const wrapMode: SpineWrapMode = options.wrapMode ?? 'none'
@@ -2183,28 +2323,33 @@ export function layoutUnifiedCanvas(
     edges: [],
     bands: [],
     idleBotCount: 0,
+    linkedBotCount: 0,
+    hiddenIdleBotCount: 0,
     taskedBotCount: 0,
     activeBotCount: 0,
     visibleTaskCount: 0,
     expandedTaskIds: [],
     crossEdgeCount: 0,
+    visibleCollaborations: [],
     bounds: { width: 640, height: 360 },
     focusBoxes: [],
     primaryExpandedBoxes: [],
     allBoxes: []
   })
 
-  // 1. Filter visible Bots & matched tasks (AND composition across Bot, status, features, search & hideIdleBots)
+  // Pass 1: Collect eligible Bots & matched visible tasks BEFORE applying pure-idle hiding
   interface CandidateBot {
     bot: BotSummary
     matchedTasks: BotTaskBrief[]
     botNameMatches: boolean
     hasActive: boolean
+    isCollabLinked: boolean
     latestTaskAt: number
     origIdx: number
   }
 
-  const candidates: CandidateBot[] = []
+  const preCandidates: CandidateBot[] = []
+  const visibleTaskIds = new Set<string>()
   let totalMatchedTasks = 0
   for (let idx = 0; idx < snapshot.bots.length; idx += 1) {
     const bot = snapshot.bots[idx]
@@ -2221,9 +2366,6 @@ export function layoutUnifiedCanvas(
         )
       : queryMatchedTasks
 
-    if (hideIdleBots && matchedTasks.length === 0) {
-      continue
-    }
     if (q.length > 0) {
       if (hasTaskFacetFilter) {
         if (matchedTasks.length === 0) continue
@@ -2232,6 +2374,9 @@ export function layoutUnifiedCanvas(
       }
     }
 
+    for (const t of matchedTasks) {
+      visibleTaskIds.add(t.taskId)
+    }
     totalMatchedTasks += matchedTasks.length
     const hasActive =
       matchedTasks.some(
@@ -2239,29 +2384,29 @@ export function layoutUnifiedCanvas(
       ) ||
       (!q && !hasTaskFacetFilter && bot.workingCount + bot.needsYouCount + bot.waitingCount > 0)
     const latestTaskAt = matchedTasks.reduce((mx, t) => Math.max(mx, t.updatedAt), 0)
-    candidates.push({
+    preCandidates.push({
       bot,
       matchedTasks,
       botNameMatches,
       hasActive,
+      isCollabLinked: false,
       latestTaskAt,
       origIdx: idx
     })
   }
 
-  if (candidates.length === 0 || (hasTaskFacetFilter && totalMatchedTasks === 0)) {
+  if (preCandidates.length === 0 || (hasTaskFacetFilter && totalMatchedTasks === 0)) {
     return emptyGraph()
   }
 
-  const visibleBotIds = new Set(candidates.map((c) => c.bot.id))
-  const visibleCollabs: BotCollaborationEdge[] = showCrossBotLines
-    ? snapshot.collaborations.filter(
-        (c) =>
-          c.fromBotId !== c.toBotId &&
-          visibleBotIds.has(c.fromBotId) &&
-          visibleBotIds.has(c.toBotId)
-      )
-    : []
+  // Pass 2: Re-filter and re-aggregate cross-Bot collaborations strictly against visibleTaskIds
+  const eligibleBotIds = new Set(preCandidates.map((c) => c.bot.id))
+  const visibleCollabs = filterCollaborationsForVisibleTasks(snapshot.collaborations, {
+    eligibleBotIds,
+    visibleTaskIds,
+    showCrossBotLines,
+    hasTaskOrSearchFilter
+  })
 
   const collabPeerIds = new Set<string>()
   for (const c of visibleCollabs) {
@@ -2269,10 +2414,35 @@ export function layoutUnifiedCanvas(
     collabPeerIds.add(c.toBotId)
   }
 
-  // 2. Sort Bots: active (working/needs_you/waiting) -> visible tasks -> idle (collab peers first)
+  // Pass 3: "Linked != Idle" rule — retain Bots with >=1 visible task OR active visible cross-Bot arcs;
+  // only pure-idle Bots (0 visible tasks AND 0 visible cross-Bot arcs) are hidden when `hideIdleBots` is ON.
+  const candidates: CandidateBot[] = []
+  let hiddenIdleBotCount = 0
+  for (const cand of preCandidates) {
+    const isLinkedOnly = cand.matchedTasks.length === 0 && collabPeerIds.has(cand.bot.id)
+    cand.isCollabLinked = isLinkedOnly
+    const isPureIdle = cand.matchedTasks.length === 0 && !isLinkedOnly
+    if (hideIdleBots && isPureIdle) {
+      hiddenIdleBotCount += 1
+      continue
+    }
+    candidates.push(cand)
+  }
+
+  if (candidates.length === 0) {
+    return emptyGraph()
+  }
+
+  // 2. Sort Bots: active -> visible tasks -> collab-linked -> pure idle
   candidates.sort((a, b) => {
-    const tierA = a.hasActive ? 0 : a.matchedTasks.length > 0 ? 1 : 2
-    const tierB = b.hasActive ? 0 : b.matchedTasks.length > 0 ? 1 : 2
+    const tierOf = (c: CandidateBot): number => {
+      if (c.hasActive) return 0
+      if (c.matchedTasks.length > 0) return 1
+      if (c.isCollabLinked) return 2
+      return 3
+    }
+    const tierA = tierOf(a)
+    const tierB = tierOf(b)
     if (tierA !== tierB) return tierA - tierB
 
     if (tierA === 0) {
@@ -2291,10 +2461,6 @@ export function layoutUnifiedCanvas(
       if (b.matchedTasks.length !== a.matchedTasks.length) {
         return b.matchedTasks.length - a.matchedTasks.length
       }
-    } else {
-      const aCollab = collabPeerIds.has(a.bot.id) ? 0 : 1
-      const bCollab = collabPeerIds.has(b.bot.id) ? 0 : 1
-      if (aCollab !== bCollab) return aCollab - bCollab
     }
     return a.origIdx - b.origIdx
   })
@@ -2388,23 +2554,28 @@ export function layoutUnifiedCanvas(
   let idleDividerY: number | undefined
   let idleDividerX: number | undefined
   let taskedBotCount = 0
+  let linkedBotCount = 0
   let idleBotCount = 0
   let activeBotCount = 0
   let visibleTaskCount = 0
-  let seenTasked = false
+  let seenNonIdle = false
 
   for (const cand of candidates) {
-    const { bot, matchedTasks, botNameMatches, hasActive } = cand
-    const isIdle = matchedTasks.length === 0
+    const { bot, matchedTasks, botNameMatches, hasActive, isCollabLinked } = cand
+    const hasOwnTasks = matchedTasks.length > 0
+    const isIdle = !hasOwnTasks && !isCollabLinked
     if (isIdle) {
       idleBotCount += 1
-      if (seenTasked && idleDividerY === undefined) {
+      if (seenNonIdle && idleDividerY === undefined) {
         idleDividerY = cursorY + 4
         idleDividerX = col1X
         cursorY += UNIFIED_IDLE_SECTION_GAP_Y
       }
+    } else if (isCollabLinked) {
+      seenNonIdle = true
+      linkedBotCount += 1
     } else {
-      seenTasked = true
+      seenNonIdle = true
       taskedBotCount += 1
     }
     if (hasActive) activeBotCount += 1
@@ -2413,12 +2584,12 @@ export function layoutUnifiedCanvas(
     usedGlobalNodeIds.add(botNodeId)
 
     // During search or active facet filtering, automatically reveal matched tasks so matches are immediately visible
-    const isCollapsed = isIdle || (!q && !hasTaskFacetFilter && collapsedBotSet.has(bot.id))
-    const summaryText = formatBotCardSummary(matchedTasks, locale)
+    const isCollapsed = !hasOwnTasks || (!q && !hasTaskFacetFilter && collapsedBotSet.has(bot.id))
+    const summaryText = formatBotCardSummary(matchedTasks, locale, isCollabLinked)
 
     const botSnoozedCount = bot.snoozedCount ?? 0
     const isBotSnoozedOnly =
-      !isIdle &&
+      hasOwnTasks &&
       bot.workingCount === 0 &&
       bot.needsYouCount === 0 &&
       bot.waitingCount === 0 &&
@@ -2432,9 +2603,10 @@ export function layoutUnifiedCanvas(
         botId: bot.id,
         botName: bot.name,
         agent: bot.agent,
-        status: isIdle ? 'idle' : bot.status,
+        status: !hasOwnTasks ? 'idle' : bot.status,
         isIdle,
-        isCollapsed: !isIdle,
+        ...(isCollabLinked ? { isCollabLinked: true } : {}),
+        isCollapsed: hasOwnTasks,
         isSearchMatch: botNameMatches,
         summaryText,
         totalVisibleTasks: matchedTasks.length,
@@ -2460,24 +2632,30 @@ export function layoutUnifiedCanvas(
           width: botNode.width,
           height: botNode.height
         })
-        bands.push({
-          botId: bot.id,
-          botName: bot.name,
-          status: bot.status,
-          isIdle: false,
-          x: col1X - UNIFIED_BAND_PAD_X,
-          y: botY - UNIFIED_BAND_PAD_Y,
-          width: UNIFIED_BOT_WIDTH + UNIFIED_BAND_PAD_X * 2,
-          height: UNIFIED_BOT_HEIGHT + UNIFIED_BAND_PAD_Y * 2
-        })
+        if (hasOwnTasks) {
+          bands.push({
+            botId: bot.id,
+            botName: bot.name,
+            status: bot.status,
+            isIdle: false,
+            x: col1X - UNIFIED_BAND_PAD_X,
+            y: botY - UNIFIED_BAND_PAD_Y,
+            width: UNIFIED_BOT_WIDTH + UNIFIED_BAND_PAD_X * 2,
+            height: UNIFIED_BOT_HEIGHT + UNIFIED_BAND_PAD_Y * 2
+          })
+        }
       }
 
       maxRight = Math.max(maxRight, botNode.x + botNode.width + UNIFIED_BAND_PAD_X)
-      maxBottom = Math.max(maxBottom, botY + UNIFIED_BOT_HEIGHT + (isIdle ? 0 : UNIFIED_BAND_PAD_Y))
+      maxBottom = Math.max(maxBottom, botY + UNIFIED_BOT_HEIGHT + (hasOwnTasks ? UNIFIED_BAND_PAD_Y : 0))
       cursorY =
         botY +
         UNIFIED_BOT_HEIGHT +
-        (isIdle ? UNIFIED_IDLE_BOT_GAP_Y : UNIFIED_BOT_BAND_GAP_Y + UNIFIED_BAND_PAD_Y)
+        (isIdle
+          ? UNIFIED_IDLE_BOT_GAP_Y
+          : isCollabLinked
+            ? UNIFIED_BOT_BAND_GAP_Y
+            : UNIFIED_BOT_BAND_GAP_Y + UNIFIED_BAND_PAD_Y)
       continue
     }
 
@@ -2891,6 +3069,7 @@ export function layoutUnifiedCanvas(
       primaryTaskId: item.collab.primaryTaskId,
       latestAt: item.collab.latestAt,
       ...(item.collab.replyStatus ? { replyStatus: item.collab.replyStatus } : {}),
+      ...(item.collab.taskLinks ? { taskLinks: item.collab.taskLinks } : {}),
       corridorX,
       fromPortY,
       toPortY,
@@ -2937,11 +3116,14 @@ export function layoutUnifiedCanvas(
     idleDividerY,
     idleDividerX,
     idleBotCount,
+    linkedBotCount,
+    hiddenIdleBotCount,
     taskedBotCount,
     activeBotCount,
     visibleTaskCount,
     expandedTaskIds: expandedTaskIdsOut,
     crossEdgeCount,
+    visibleCollaborations: visibleCollabs,
     bounds: {
       width: Math.max(640, maxRight + PAD_X),
       height: Math.max(360, maxBottom + PAD_Y)

@@ -372,9 +372,12 @@ export interface TaskGraph {
 export interface BotCollaborationTaskLink {
   fromTaskId?: string
   toTaskId?: string
+  fromItemNumber?: number
+  toItemNumber?: number
   subject: string
   count: number
   latestAt: number
+  replyStatus?: 'answered' | 'pending'
 }
 
 export interface BotCollaborationEdge {
@@ -619,6 +622,11 @@ export interface BotGraphDocument {
   filterBotIds?: string[]
   filterFeatures?: FilterFeatureKey[]
   hideIdleBots?: boolean
+  drawerWidth?: number
+  minimapCollapsed?: boolean
+  drawerStepFilter?: 'all' | 'qa' | 'events'
+  drawerExpandedStepId?: string
+  drawerTechOpen?: boolean
   snapshot?: GraphSnapshot
 }
 

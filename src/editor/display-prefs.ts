@@ -1,5 +1,6 @@
 export interface DisplayPrefs {
   showCrossBotLines: boolean
+  hideIdleBots: boolean
   autoCollapseLeftSidebar: boolean
   showInlineGlossaryHints: boolean
   showBottomLegend: boolean
@@ -10,6 +11,7 @@ export const PREF_AUTO_COLLAPSE_LEFT_SIDEBAR_STORAGE_KEY = 'pref.autoCollapseLef
 
 export const DEFAULT_DISPLAY_PREFS: Readonly<DisplayPrefs> = Object.freeze({
   showCrossBotLines: true,
+  hideIdleBots: false,
   autoCollapseLeftSidebar: false,
   showInlineGlossaryHints: false,
   showBottomLegend: false
@@ -18,6 +20,7 @@ export const DEFAULT_DISPLAY_PREFS: Readonly<DisplayPrefs> = Object.freeze({
 export function isDefaultDisplayPrefs(prefs: DisplayPrefs): boolean {
   return (
     prefs.showCrossBotLines === DEFAULT_DISPLAY_PREFS.showCrossBotLines &&
+    prefs.hideIdleBots === DEFAULT_DISPLAY_PREFS.hideIdleBots &&
     prefs.autoCollapseLeftSidebar === DEFAULT_DISPLAY_PREFS.autoCollapseLeftSidebar &&
     prefs.showInlineGlossaryHints === DEFAULT_DISPLAY_PREFS.showInlineGlossaryHints &&
     prefs.showBottomLegend === DEFAULT_DISPLAY_PREFS.showBottomLegend
@@ -33,6 +36,10 @@ export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
     typeof obj.showCrossBotLines === 'boolean'
       ? obj.showCrossBotLines
       : DEFAULT_DISPLAY_PREFS.showCrossBotLines
+  const hideIdleBots: boolean =
+    typeof obj.hideIdleBots === 'boolean'
+      ? obj.hideIdleBots
+      : DEFAULT_DISPLAY_PREFS.hideIdleBots
   // Intentionally ignore legacy v1.2.0 `autoCollapseSidebars` so upgrading users start with
   // zero-flash default `false` until they explicitly opt into `autoCollapseLeftSidebar`.
   const autoCollapseLeftSidebar: boolean =
@@ -49,6 +56,7 @@ export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
       : DEFAULT_DISPLAY_PREFS.showBottomLegend
   return {
     showCrossBotLines,
+    hideIdleBots,
     autoCollapseLeftSidebar,
     showInlineGlossaryHints,
     showBottomLegend

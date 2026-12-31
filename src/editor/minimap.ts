@@ -2,9 +2,52 @@ import type { FitBox, UnifiedCanvasGraph } from '../layout.ts'
 import type { NodeStatus } from '../protocol.ts'
 import { escapeHtml } from '../shared/format.ts'
 
-export const MINIMAP_WIDTH = 196
-export const MINIMAP_HEIGHT = 122
-const MINIMAP_PAD = 8
+export const MINIMAP_WIDTH = 168
+export const MINIMAP_HEIGHT = 96
+const MINIMAP_PAD = 7
+
+export const MINIMAP_COLLAPSED_STORAGE_KEY = 'btg.minimapCollapsed.v1'
+
+export function loadMinimapCollapsed(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return false
+    const raw = store.getItem(MINIMAP_COLLAPSED_STORAGE_KEY)
+    return raw === '1' || raw === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function saveMinimapCollapsed(
+  collapsed: boolean,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return
+    store.setItem(MINIMAP_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0')
+  } catch {
+    // ignore storage write errors in restricted webviews
+  }
+}
+
+/**
+ * Computes the right-edge pixel offset of the floating minimap so it always smoothly clears
+ * the resizable right detail drawer when open, without ever overlapping drawer content.
+ */
+export function computeMinimapRightOffset(
+  drawerOpen: boolean,
+  drawerWidth: number,
+  baseMargin = 14
+): number {
+  const safeBase = Number.isFinite(baseMargin) ? Math.max(8, Math.round(baseMargin)) : 14
+  if (!drawerOpen) return safeBase
+  const safeWidth = Number.isFinite(drawerWidth) ? Math.max(0, Math.round(drawerWidth)) : 0
+  return safeWidth + safeBase
+}
 
 export interface CameraState {
   tx: number

@@ -101,6 +101,24 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
           : undefined,
         hideIdleBots:
           typeof parsed.hideIdleBots === 'boolean' ? parsed.hideIdleBots : undefined,
+        drawerWidth:
+          typeof parsed.drawerWidth === 'number' && Number.isFinite(parsed.drawerWidth)
+            ? parsed.drawerWidth
+            : undefined,
+        minimapCollapsed:
+          typeof parsed.minimapCollapsed === 'boolean' ? parsed.minimapCollapsed : undefined,
+        drawerStepFilter:
+          parsed.drawerStepFilter === 'all' ||
+          parsed.drawerStepFilter === 'qa' ||
+          parsed.drawerStepFilter === 'events'
+            ? parsed.drawerStepFilter
+            : undefined,
+        drawerExpandedStepId:
+          typeof parsed.drawerExpandedStepId === 'string'
+            ? parsed.drawerExpandedStepId
+            : undefined,
+        drawerTechOpen:
+          typeof parsed.drawerTechOpen === 'boolean' ? parsed.drawerTechOpen : undefined,
         snapshot: parsed.snapshot
       }
     }

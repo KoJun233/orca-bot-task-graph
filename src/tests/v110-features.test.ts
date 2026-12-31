@@ -149,7 +149,13 @@ test('Unified layout renders localized English labels and attaches cross-Bot hov
   })
 
   assert.ok(gEn.bots.some((b) => b.summaryText.includes('running') || b.summaryText.includes('needs you')))
-  assert.ok(gEn.bots.some((b) => b.isIdle && b.summaryText === 'Idle'))
+  assert.ok(gEn.bots.some((b) => b.isCollabLinked && b.summaryText === 'Linked'))
+  const gEnNoCross = layoutUnifiedCanvas(snap, {
+    expandedTaskIds: [defaultTask],
+    showCrossBotLines: false,
+    locale: 'en'
+  })
+  assert.ok(gEnNoCross.bots.some((b) => b.isIdle && b.summaryText === 'Idle'))
   const crossEdges = gEn.edges.filter((e) => e.category === 'cross_bot_corridor')
   assert.equal(crossEdges.length, 3)
   assert.ok(crossEdges.some((e) => e.label === 'Handoff'))
@@ -369,7 +375,7 @@ test('manifest keeps exact zero-new-permission contract and canvas HTML wires co
       keybindings: Array<{ key: string }>
     }
   }
-  assert.equal(manifest.version, '1.2.1')
+  assert.equal(manifest.version, '1.3.0')
   assert.equal(manifest.manifestVersion, 2)
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.license, 'MIT')
