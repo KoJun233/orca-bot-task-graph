@@ -784,7 +784,7 @@ test('Worker RPCs toggleSidebar & submitDecision reuse existing 5 capabilities w
       keybindings: Array<{ key: string }>
     }
   }
-  assert.equal(manifest.version, '1.3.0')
+  assert.equal(manifest.version, '1.3.1')
   assert.equal(/read-only/i.test(manifest.description), false, 'v1.2.1 description must remove read-only wording')
   assert.equal(manifest.execution, 'trusted-worker')
   assert.deepEqual(

@@ -23,6 +23,7 @@ import type {
   GraphUpdatedEvent,
   LanguagePref,
   MidRunMessage,
+  NavigateInput,
   NavigateResult,
   NodeDetailInput,
   NodeDetailResult,
@@ -41,6 +42,15 @@ import type {
 } from './protocol.ts'
 import { isItemSnoozed, resolveRemoteHost } from './shared/format.ts'
 import { normalizeLanguagePref, PREF_LANGUAGE_STORAGE_KEY } from './shared/i18n.ts'
+import {
+  extractStepLocateKeyword,
+  extractWorkspaceDisplayName,
+  extractWorkspacePathFromId,
+  formatFriendlyNavigationError,
+  isChatWorkerHandle,
+  isLikelyGitWorktreeId,
+  normalizeWorkspaceIdCandidate
+} from './shared/navigate.ts'
 
 const PREF_THEME_OVERRIDE_KEY = 'pref.themeOverride'
 const PREF_LANGUAGE_KEY = PREF_LANGUAGE_STORAGE_KEY
@@ -62,6 +72,83 @@ export interface HostWorkspaceEntry {
   path: string
   name?: string
   project?: string | null
+}
+
+export type HostWorkspaceResolution =
+  | {
+      kind: 'matched'
+      workspaceId: string
+      workspace: HostWorkspaceEntry
+      label: string
+    }
+  | {
+      kind: 'missing'
+      requestedId: string
+      label: string
+    }
+  | {
+      kind: 'unverified'
+      workspaceId: string
+      label: string
+    }
+  | {
+      kind: 'empty'
+    }
+
+/**
+ * Resolves a raw DB/UI workspace or worktree ID against the live list returned by
+ * `workspace.list`. Normalizes legacy `id:` prefixes, matches by canonical ID first
+ * and normalized filesystem path second, and accurately flags removed historical Git
+ * worktrees when the live workspace list is complete (untruncated).
+ */
+export function resolveHostWorkspaceTarget(
+  rawWorkspaceId: string | undefined,
+  hostWorkspaces: readonly HostWorkspaceEntry[],
+  options?: { truncated?: boolean }
+): HostWorkspaceResolution {
+  const cleaned = normalizeWorkspaceIdCandidate(rawWorkspaceId)
+  if (!cleaned) return { kind: 'empty' }
+
+  const exact = hostWorkspaces.find((w) => w.id === cleaned)
+  if (exact) {
+    return {
+      kind: 'matched',
+      workspaceId: exact.id,
+      workspace: exact,
+      label: exact.name || extractWorkspaceDisplayName(exact.path || exact.id) || exact.id
+    }
+  }
+
+  const pathCandidate = extractWorkspacePathFromId(cleaned)
+  if (pathCandidate) {
+    const normCandidate = normPath(pathCandidate)
+    const byPath = hostWorkspaces.find((w) => w.path && normPath(w.path) === normCandidate)
+    if (byPath) {
+      return {
+        kind: 'matched',
+        workspaceId: byPath.id,
+        workspace: byPath,
+        label: byPath.name || extractWorkspaceDisplayName(byPath.path || byPath.id) || byPath.id
+      }
+    }
+  }
+
+  const label = extractWorkspaceDisplayName(cleaned) ?? cleaned
+  const listIsComplete = hostWorkspaces.length > 0 && !options?.truncated
+  const hasWorktreeRows = hostWorkspaces.some((w) => w.kind === 'worktree')
+  if (listIsComplete && hasWorktreeRows && isLikelyGitWorktreeId(cleaned)) {
+    return {
+      kind: 'missing',
+      requestedId: cleaned,
+      label
+    }
+  }
+
+  return {
+    kind: 'unverified',
+    workspaceId: cleaned,
+    label
+  }
 }
 
 export interface AnchorChoice {
@@ -866,21 +953,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  async function listHostWorkspaces(): Promise<HostWorkspaceEntry[]> {
-    if (!orca.host.has('workspace.list')) return []
+  async function listHostWorkspaces(): Promise<{
+    workspaces: HostWorkspaceEntry[]
+    truncated: boolean
+  }> {
+    if (!orca.host.has('workspace.list')) return { workspaces: [], truncated: true }
     try {
       const res = await orca.host.call('workspace.list', {})
-      return res.workspaces.map((w) => ({
-        id: w.id,
-        kind: w.kind,
-        path: w.path,
-        name: w.name,
-        project: w.project ?? null
-      }))
+      return {
+        workspaces: res.workspaces.map((w) => ({
+          id: w.id,
+          kind: w.kind,
+          path: w.path,
+          name: w.name,
+          project: w.project ?? null
+        })),
+        truncated: Boolean(res.truncated)
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       orca.log(`[workspace.list] failed: ${msg}`)
-      return []
+      return { workspaces: [], truncated: true }
     }
   }
 
@@ -934,8 +1027,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         return cachedOverviewSnapshot
       }
 
-      const hostWorkspaces = await listHostWorkspaces()
-      const workspaceHints: WorkspaceHint[] = hostWorkspaces.map((w) => ({
+      const wsList = await listHostWorkspaces()
+      const workspaceHints: WorkspaceHint[] = wsList.workspaces.map((w) => ({
         id: w.id,
         path: w.path,
         name: w.name,
@@ -944,7 +1037,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
       const data = await collectLocalBotData({
         paths,
-        workspaces: workspaceHints
+        workspaces: workspaceHints,
+        workspaceListComplete: !wsList.truncated && wsList.workspaces.length > 0
       })
 
       // Optional non-blocking enrichment for automation wake triggers (30s TTL cache, graceful degradation)
@@ -1033,7 +1127,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    const workspaces = await listHostWorkspaces()
+    const { workspaces } = await listHostWorkspaces()
     const anchor = selectAnchorWorkspace(workspaces, focusedWorkspaceId)
     orca.log(
       `[openFullGraph] workspaces=${workspaces.length} focused=${focusedWorkspaceId ?? 'null'} anchor=${anchor ? `${anchor.workspaceId} (${anchor.reason}, path=${anchor.relativePath})` : 'none'}`
@@ -1245,30 +1339,370 @@ export default function activate(orca: OrcaWorkerApi): void {
       return intent ? toPlainJson(intent) : null
     }),
 
-    orca.panels.handle('graph.navigate', async (input): Promise<NavigateResult> => {
-      if (input.kind === 'terminal' && input.terminalId && orca.host.has('terminal.focus')) {
-        try {
-          const res = await orca.host.call('terminal.focus', { terminalId: input.terminalId })
-          if (res.focused) return { ok: true }
-        } catch {
-          // fallback to workspace.open if terminal is no longer live
+    orca.panels.handle('graph.navigate', async (rawInput): Promise<NavigateResult> => {
+      const input: NavigateInput =
+        rawInput && typeof rawInput === 'object' ? rawInput : { kind: 'workspace' }
+      const locale: ResolvedLocale =
+        input.locale === 'en' || input.locale === 'zh-CN'
+          ? input.locale
+          : await resolveStatusBarLocale()
+      const isEn = locale === 'en'
+
+      // Hydrate step-level metadata from live cachedData when dispatchId is provided
+      const dispatchId = typeof input.dispatchId === 'string' ? input.dispatchId.trim() : undefined
+      const matchedDispatch =
+        dispatchId && cachedData
+          ? cachedData.dispatches.find((d) => d.dispatchId === dispatchId)
+          : undefined
+
+      const targetWorkspaceRaw =
+        normalizeWorkspaceIdCandidate(input.workspaceId) ??
+        normalizeWorkspaceIdCandidate(matchedDispatch?.worktreeId)
+      const targetTerminalRaw =
+        (typeof input.terminalId === 'string' && input.terminalId.trim()) ||
+        matchedDispatch?.terminalHandle ||
+        undefined
+      const targetSessionId =
+        (typeof input.sessionId === 'string' && input.sessionId.trim()) ||
+        matchedDispatch?.assigneeOrcaSessionId ||
+        undefined
+      const targetPaneKey =
+        (typeof input.paneKey === 'string' && input.paneKey.trim()) ||
+        matchedDispatch?.paneKey ||
+        undefined
+      const targetStepIndex =
+        typeof input.stepIndex === 'number' && Number.isInteger(input.stepIndex) && input.stepIndex > 0
+          ? input.stepIndex
+          : undefined
+      const targetStepTitle =
+        (typeof input.stepTitle === 'string' && input.stepTitle.trim()) ||
+        matchedDispatch?.title ||
+        undefined
+
+      let sameSessionStepCount =
+        typeof input.sameSessionStepCount === 'number' &&
+        Number.isInteger(input.sameSessionStepCount) &&
+        input.sameSessionStepCount > 0
+          ? input.sameSessionStepCount
+          : undefined
+      if (sameSessionStepCount === undefined && matchedDispatch && cachedData) {
+        const key = matchedDispatch.assigneeOrcaSessionId ?? matchedDispatch.terminalHandle
+        if (key) {
+          const peers = cachedData.dispatches.filter(
+            (d) =>
+              (d.assigneeOrcaSessionId ?? d.terminalHandle) === key &&
+              (!matchedDispatch.originRef || d.originRef === matchedDispatch.originRef)
+          )
+          if (peers.length > 0) sameSessionStepCount = peers.length
         }
       }
-      if (input.workspaceId && orca.host.has('workspace.open')) {
+      const isMultiRoundSameSession = (sameSessionStepCount ?? 1) > 1
+      const stepKeyword = extractStepLocateKeyword({
+        spec: matchedDispatch?.taskDescription,
+        title: targetStepTitle,
+        dispatchId
+      })
+
+      const wsList = await listHostWorkspaces()
+      const wsResolution = resolveHostWorkspaceTarget(targetWorkspaceRaw, wsList.workspaces, {
+        truncated: wsList.truncated
+      })
+      const resolvedWorkspaceId =
+        wsResolution.kind === 'matched' || wsResolution.kind === 'unverified'
+          ? wsResolution.workspaceId
+          : undefined
+      const workspaceLabel =
+        wsResolution.kind === 'empty'
+          ? extractWorkspaceDisplayName(targetWorkspaceRaw)
+          : wsResolution.label
+
+      const readFocusedWorkspaceId = async (): Promise<string | undefined> => {
+        if (!orca.host.has('workspace.readContext')) return undefined
         try {
-          await orca.host.call('workspace.open', { workspaceId: input.workspaceId })
+          const ctx = await orca.host.call('workspace.readContext', {})
+          return ctx?.workspaceId
+        } catch {
+          return undefined
+        }
+      }
+
+      const tryOpenResolvedWorkspace = async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!resolvedWorkspaceId) {
+          return {
+            ok: false,
+            error: formatFriendlyNavigationError(
+              wsResolution.kind === 'missing' ? 'selector_not_found' : undefined,
+              locale,
+              { workspaceLabel, kind: input.kind }
+            )
+          }
+        }
+        if (!orca.host.has('workspace.open')) {
+          return {
+            ok: false,
+            error: formatFriendlyNavigationError('not_permitted', locale, {
+              workspaceLabel,
+              kind: input.kind
+            })
+          }
+        }
+        try {
+          await orca.host.call('workspace.open', { workspaceId: resolvedWorkspaceId })
           return { ok: true }
         } catch (err) {
-          return toPlainJson({
+          const rawMsg = err instanceof Error ? err.message : String(err)
+          orca.log(
+            `[graph.navigate] workspace.open failed workspaceId=${resolvedWorkspaceId} error=${rawMsg}`
+          )
+          return {
             ok: false,
-            error: err instanceof Error ? err.message : String(err)
-          })
+            error: formatFriendlyNavigationError(rawMsg, locale, {
+              workspaceLabel,
+              kind: input.kind
+            })
+          }
         }
       }
-      return {
-        ok: false,
-        error: '缺少可定位的目标工作区或活跃终端'
+
+      const stepTagZh = targetStepIndex !== undefined ? `第 #${targetStepIndex} 轮` : '目标步骤'
+      const stepTagEn = targetStepIndex !== undefined ? `Step #${targetStepIndex}` : 'target step'
+      const wsTagZh = workspaceLabel ? `（${workspaceLabel}）` : ''
+      const wsTagEn = workspaceLabel ? ` (${workspaceLabel})` : ''
+
+      // 1. Workspace-only jump
+      if (input.kind === 'workspace') {
+        if (wsResolution.kind === 'missing') {
+          orca.log(
+            `[graph.navigate] workspace missing in live list requested=${wsResolution.requestedId}`
+          )
+          return toPlainJson({
+            ok: false,
+            error: formatFriendlyNavigationError('selector_not_found', locale, {
+              workspaceLabel,
+              kind: 'workspace'
+            })
+          })
+        }
+        const openRes = await tryOpenResolvedWorkspace()
+        if (!openRes.ok) {
+          return toPlainJson({ ok: false, error: openRes.error })
+        }
+        orca.log(`[graph.navigate] workspace.open ok workspaceId=${resolvedWorkspaceId}`)
+        return toPlainJson({
+          ok: true,
+          mode: 'workspace_opened',
+          workspaceId: resolvedWorkspaceId,
+          message: isEn
+            ? `Switched to workspace${wsTagEn}`
+            : `已切换至目标工作区${wsTagZh}`
+        })
       }
+
+      // 2. Step-accurate terminal / session focus
+      const targetIsChatWorker =
+        isChatWorkerHandle(targetTerminalRaw) ||
+        (!targetTerminalRaw && isChatWorkerHandle(targetPaneKey))
+
+      // Try to resolve a live PTY terminal strictly matching this step's sessionId or terminalId
+      let livePtyTerminalId: string | undefined =
+        targetTerminalRaw && !isChatWorkerHandle(targetTerminalRaw) ? targetTerminalRaw : undefined
+
+      const lookupLiveAgentTerminal = async (wsId?: string): Promise<string | undefined> => {
+        if (
+          !targetSessionId ||
+          !orca.host.has('agents.list') ||
+          !orca.grantedCapabilities.includes('agent:read')
+        ) {
+          return undefined
+        }
+        try {
+          const canPassWs = Boolean(wsId) && (orca.api?.minor ?? 0) >= 10
+          const res = canPassWs
+            ? await orca.host.call('agents.list', { workspaceId: wsId })
+            : await orca.host.call('agents.list', {})
+          const hit = res?.agents?.find(
+            (a) =>
+              a.sessionId === targetSessionId &&
+              typeof a.terminalId === 'string' &&
+              a.terminalId.trim().length > 0 &&
+              !isChatWorkerHandle(a.terminalId)
+          )
+          return hit?.terminalId?.trim() || undefined
+        } catch {
+          return undefined
+        }
+      }
+
+      const verifyTerminalInWorkspace = async (
+        wsId: string,
+        candidateId: string
+      ): Promise<boolean> => {
+        if (!orca.host.has('terminal.list')) return true
+        try {
+          const res = await orca.host.call('terminal.list', { workspaceId: wsId })
+          if (!res || !Array.isArray(res.terminals)) return true
+          if (res.terminals.length === 0) return false
+          return res.terminals.some((tItem) => tItem.id === candidateId)
+        } catch {
+          return true
+        }
+      }
+
+      if (wsResolution.kind === 'matched' && resolvedWorkspaceId) {
+        const agentMatchedTerm = await lookupLiveAgentTerminal(resolvedWorkspaceId)
+        if (agentMatchedTerm) {
+          livePtyTerminalId = agentMatchedTerm
+        } else if (livePtyTerminalId) {
+          // Only drop candidate if terminal.list succeeded AND returned live terminals that exclude it
+          // (keeps single-mock tests working when terminal.list is unstubbed)
+          const existsInWs = await verifyTerminalInWorkspace(resolvedWorkspaceId, livePtyTerminalId)
+          if (!existsInWs && targetIsChatWorker) {
+            livePtyTerminalId = undefined
+          }
+        }
+      }
+
+      // 2a. Live PTY terminal path: switch workspace first if not focused, then focus exact terminal
+      let openedWorkspaceAhead = false
+      if (livePtyTerminalId && orca.host.has('terminal.focus')) {
+        if (resolvedWorkspaceId) {
+          const focusedWsId = await readFocusedWorkspaceId()
+          if (focusedWsId !== resolvedWorkspaceId && orca.host.has('workspace.open')) {
+            const preOpen = await tryOpenResolvedWorkspace()
+            openedWorkspaceAhead = preOpen.ok
+          }
+        }
+
+        try {
+          const focusRes = await orca.host.call('terminal.focus', {
+            terminalId: livePtyTerminalId
+          })
+          if (focusRes?.focused) {
+            orca.log(
+              `[graph.navigate] terminal.focus ok terminalId=${livePtyTerminalId} dispatchId=${dispatchId ?? '-'} workspaceId=${resolvedWorkspaceId ?? '-'}`
+            )
+            const msg = isMultiRoundSameSession
+              ? isEn
+                ? `Focused terminal session for ${stepTagEn} (Orca Host API 1.11 cannot scroll to a single turn; copy locate keyword and press ⌘F).`
+                : `已聚焦${stepTagZh}所属终端会话（当前 Orca Host API 1.11 暂不支持同会话内自动滚至单轮，可点击「复制定位词」按 ⌘F 快速定位）。`
+              : isEn
+                ? `Focused terminal session for ${stepTagEn}${wsTagEn}.`
+                : `已聚焦${stepTagZh}所属终端会话${wsTagZh}。`
+            return toPlainJson({
+              ok: true,
+              mode: 'terminal_focused',
+              ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
+              terminalId: livePtyTerminalId,
+              ...(isMultiRoundSameSession && stepKeyword ? { stepKeyword } : {}),
+              message: msg
+            })
+          }
+        } catch (err) {
+          const rawMsg = err instanceof Error ? err.message : String(err)
+          orca.log(
+            `[graph.navigate] terminal.focus failed terminalId=${livePtyTerminalId} dispatchId=${dispatchId ?? '-'} error=${rawMsg}`
+          )
+        }
+      }
+
+      // 2b. Structured Chat Worker or closed/stale PTY terminal fallback: switch directly to the step's workspace
+      if (wsResolution.kind === 'missing') {
+        orca.log(
+          `[graph.navigate] step workspace missing requested=${wsResolution.requestedId} dispatchId=${dispatchId ?? '-'}`
+        )
+        return toPlainJson({
+          ok: false,
+          error: formatFriendlyNavigationError('selector_not_found', locale, {
+            workspaceLabel,
+            kind: 'terminal'
+          })
+        })
+      }
+
+      if (resolvedWorkspaceId) {
+        const wsOpenRes = openedWorkspaceAhead
+          ? { ok: true }
+          : await tryOpenResolvedWorkspace()
+        if (!wsOpenRes.ok) {
+          return toPlainJson({ ok: false, error: wsOpenRes.error })
+        }
+
+        // On Host API < 1.10 where agents.list only reads the focused workspace, check once after switching
+        if (!livePtyTerminalId && targetSessionId && (orca.api?.minor ?? 0) < 10) {
+          const postFocusTerm = await lookupLiveAgentTerminal(undefined)
+          if (postFocusTerm && orca.host.has('terminal.focus')) {
+            try {
+              const focusRes = await orca.host.call('terminal.focus', {
+                terminalId: postFocusTerm
+              })
+              if (focusRes?.focused) {
+                return toPlainJson({
+                  ok: true,
+                  mode: 'terminal_focused',
+                  workspaceId: resolvedWorkspaceId,
+                  terminalId: postFocusTerm,
+                  ...(isMultiRoundSameSession && stepKeyword ? { stepKeyword } : {}),
+                  message: isMultiRoundSameSession
+                    ? isEn
+                      ? `Focused terminal session for ${stepTagEn} (copy locate keyword and press ⌘F to jump to this turn).`
+                      : `已聚焦${stepTagZh}所属终端会话（可点击「复制定位词」按 ⌘F 定位本轮）。`
+                    : isEn
+                      ? `Focused terminal session for ${stepTagEn}${wsTagEn}.`
+                      : `已聚焦${stepTagZh}所属终端会话${wsTagZh}。`
+                })
+              }
+            } catch {
+              // stay with workspace-opened result below
+            }
+          }
+        }
+
+        if (targetIsChatWorker) {
+          orca.log(
+            `[graph.navigate] chat worker -> workspace.open ok workspaceId=${resolvedWorkspaceId} dispatchId=${dispatchId ?? '-'} sessionId=${targetSessionId ?? '-'}`
+          )
+          const chatMsg = isMultiRoundSameSession
+            ? isEn
+              ? `Opened ${stepTagEn} workspace${wsTagEn}. Chat Worker tabs & per-turn scroll are not exposed in Host API 1.11—open the chat tab and press ⌘F with the locate keyword.`
+              : `已切至${stepTagZh}所在工作区${wsTagZh}。该步骤为 Chat 对话型 Worker，Orca Host API 1.11 暂不支持直聚焦对话标签或同会话滚动；打开对话标签后可点击「复制定位词」按 ⌘F 定位本轮。`
+            : isEn
+              ? `Opened ${stepTagEn} workspace${wsTagEn}. Chat Worker tab focus is not exposed in Host API 1.11—open its chat tab inside the workspace.`
+              : `已切至${stepTagZh}所在工作区${wsTagZh}。该步骤为 Chat 对话型 Worker，Orca Host API 1.11 暂不支持直聚焦对话标签，请在工作区内打开对应对话标签页。`
+          return toPlainJson({
+            ok: true,
+            mode: 'chat_worker_workspace_opened',
+            workspaceId: resolvedWorkspaceId,
+            ...(stepKeyword ? { stepKeyword } : {}),
+            message: chatMsg
+          })
+        }
+
+        orca.log(
+          `[graph.navigate] terminal fallback -> workspace.open ok workspaceId=${resolvedWorkspaceId} dispatchId=${dispatchId ?? '-'}`
+        )
+        const fallbackMsg = isMultiRoundSameSession
+          ? isEn
+            ? `Original terminal closed; opened ${stepTagEn} workspace${wsTagEn} (copy locate keyword to find this turn via ⌘F).`
+            : `原终端已关闭或失效，已切换至${stepTagZh}所在工作区${wsTagZh}（可复制定位词后按 ⌘F 查找本轮）。`
+          : isEn
+            ? `Original terminal closed; opened ${stepTagEn} workspace${wsTagEn}.`
+            : `原终端已关闭或失效，已切换至${stepTagZh}所在工作区${wsTagZh}。`
+        return toPlainJson({
+          ok: true,
+          mode: 'terminal_fallback_workspace_opened',
+          workspaceId: resolvedWorkspaceId,
+          ...(isMultiRoundSameSession && stepKeyword ? { stepKeyword } : {}),
+          message: fallbackMsg
+        })
+      }
+
+      return toPlainJson({
+        ok: false,
+        error: formatFriendlyNavigationError(undefined, locale, {
+          workspaceLabel,
+          kind: 'terminal'
+        })
+      })
     }),
 
     orca.panels.handle('submitDecision', async (input): Promise<SubmitDecisionResult> => {

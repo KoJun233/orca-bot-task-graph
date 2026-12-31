@@ -2,6 +2,11 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, posix, resolve, win32 } from 'node:path'
 import type { DecisionOption, PendingDecisionQuestion, SourceStatus } from './protocol.ts'
+import {
+  extractWorkspacePathFromId,
+  isLikelyGitWorktreeId,
+  normalizeWorkspaceIdCandidate
+} from './shared/navigate.ts'
 import { getFilesFingerprint, querySqliteReadOnly, type SqliteReadOptions } from './sqlite-reader.ts'
 
 export interface WorkspaceHint {
@@ -193,6 +198,7 @@ export interface RawDispatch {
   reason?: string
   progressNote?: string
   worktreeId?: string
+  worktreeMissing?: boolean
   terminalHandle?: string
   assigneeHandle?: string
   paneKey?: string
@@ -1008,13 +1014,24 @@ function parseSubagentPayload(
 export async function collectLocalBotData(options?: {
   paths?: Partial<CollectorPaths>
   workspaces?: readonly WorkspaceHint[]
+  workspaceListComplete?: boolean
   sqliteOptions?: SqliteReadOptions
   automations?: ReadonlyMap<string, RawAutomationMeta> | Record<string, RawAutomationMeta>
 }): Promise<CollectedData> {
   const paths = resolveDefaultPaths(options?.paths)
   const workspaces = options?.workspaces ?? []
+  const workspaceListComplete = Boolean(options?.workspaceListComplete) && workspaces.length > 0
   const sqliteOpts = options?.sqliteOptions ?? {}
   const warnings: string[] = []
+
+  const liveWsById = new Map<string, WorkspaceHint>()
+  const liveWsByPath = new Map<string, WorkspaceHint>()
+  let hasLiveWorktreeEntry = false
+  for (const ws of workspaces) {
+    if (ws.id) liveWsById.set(ws.id, ws)
+    if (ws.path) liveWsByPath.set(normalizePath(ws.path), ws)
+    if (ws.kind === 'worktree') hasLiveWorktreeEntry = true
+  }
 
   // 1. Scan bots
   const botScan = scanBots(paths.botsDir, workspaces)
@@ -1133,7 +1150,7 @@ export async function collectLocalBotData(options?: {
     ),
     querySqliteReadOnly(
       paths.orchestrationDb,
-      `SELECT id, substr(description, 1, 16000) AS description FROM tasks`,
+      `SELECT id, substr(spec, 1, 16000) AS description FROM tasks`,
       sqliteOpts
     ),
     querySqliteReadOnly(
@@ -1324,12 +1341,19 @@ export async function collectLocalBotData(options?: {
   }
 
   const taskDescById = new Map<string, string>()
-  if (taskDescRes.ok) {
-    for (const r of taskDescRes.rows) {
-      const id = asString(r.id)
-      const desc = asString(r.description)
-      if (id && desc) taskDescById.set(id, desc)
-    }
+  let taskDescRows = taskDescRes.rows
+  if (!taskDescRes.ok && taskDescRes.warning?.includes('no such column')) {
+    const fbDesc = await querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT id, substr(description, 1, 16000) AS description FROM tasks`,
+      sqliteOpts
+    )
+    if (fbDesc.ok) taskDescRows = fbDesc.rows
+  }
+  for (const r of taskDescRows) {
+    const id = asString(r.id)
+    const desc = asString(r.description)
+    if (id && desc) taskDescById.set(id, desc)
   }
 
   // Fallback for subagents if turn_id / prompt columns or journal_item_subagent_names don't exist in partial DB
@@ -1502,10 +1526,31 @@ export async function collectLocalBotData(options?: {
         asString(startOpts?.agent) ??
         asString(requested?.agent)
       const wtr = wtrByDispatch.get(dispatchId)
-      const worktreeId =
+      const rawWorktreeId = normalizeWorkspaceIdCandidate(
         wtr?.worktreeId ??
-        asString(r.wd_worktree_id) ??
-        asString(startOpts?.resolvedWorktreeId)
+          asString(r.wd_worktree_id) ??
+          asString(startOpts?.resolvedWorktreeId)
+      )
+      let worktreeId = rawWorktreeId
+      let worktreeMissing = false
+      if (rawWorktreeId) {
+        const directWs = liveWsById.get(rawWorktreeId)
+        if (directWs) {
+          worktreeId = directWs.id
+        } else {
+          const pathCandidate = extractWorkspacePathFromId(rawWorktreeId)
+          const byPathWs = pathCandidate ? liveWsByPath.get(normalizePath(pathCandidate)) : undefined
+          if (byPathWs) {
+            worktreeId = byPathWs.id
+          } else if (
+            workspaceListComplete &&
+            hasLiveWorktreeEntry &&
+            isLikelyGitWorktreeId(rawWorktreeId)
+          ) {
+            worktreeMissing = true
+          }
+        }
+      }
       const terminalHandle =
         (wtr?.active ? wtr.terminalHandle : undefined) ??
         asString(r.wd_terminal_handle) ??
@@ -1528,6 +1573,7 @@ export async function collectLocalBotData(options?: {
         reason: asString(r.dock_reason) ?? asString(r.wd_last_error) ?? asString(r.last_failure) ?? asString(r.termination_reason),
         progressNote: asString(r.progress_note),
         worktreeId,
+        ...(worktreeMissing ? { worktreeMissing: true } : {}),
         terminalHandle,
         assigneeHandle: asString(r.assignee_handle),
         paneKey: wtr?.paneKey ?? asString(r.assignee_pane_key),

@@ -254,7 +254,10 @@ export interface GraphNode {
   updatedAt?: number
   durationMs?: number
   workspaceId?: string
+  workspaceAvailable?: boolean
   terminalId?: string
+  paneKey?: string
+  stepLocateKeyword?: string
   doneMeans?: string
   description?: string
   summary?: string
@@ -547,8 +550,32 @@ export interface OpenFullGraphResult {
   error?: string
 }
 
+export interface NavigateInput {
+  kind: 'workspace' | 'terminal'
+  workspaceId?: string
+  terminalId?: string
+  dispatchId?: string
+  sessionId?: string
+  paneKey?: string
+  stepIndex?: number
+  stepTitle?: string
+  sameSessionStepCount?: number
+  locale?: ResolvedLocale
+}
+
+export type NavigateFocusMode =
+  | 'terminal_focused'
+  | 'workspace_opened'
+  | 'chat_worker_workspace_opened'
+  | 'terminal_fallback_workspace_opened'
+
 export interface NavigateResult {
   ok: boolean
+  mode?: NavigateFocusMode
+  workspaceId?: string
+  terminalId?: string
+  stepKeyword?: string
+  message?: string
   error?: string
 }
 
@@ -657,7 +684,7 @@ declare module 'orca' {
       output: { themeOverride: ThemeOverride; language: LanguagePref }
     }
     'graph.navigate': {
-      input: { kind: 'workspace' | 'terminal'; workspaceId?: string; terminalId?: string }
+      input: NavigateInput
       output: NavigateResult
     }
     'graph.consumeFocusIntent': {

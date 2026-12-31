@@ -55,6 +55,7 @@ import {
   isItemSnoozed,
   resolveRemoteHost
 } from './shared/format.ts'
+import { extractStepLocateKeyword } from './shared/navigate.ts'
 import {
   classifyTaskWorkers,
   formatShortSessionId,
@@ -1274,6 +1275,12 @@ export function buildGraphSnapshot(
       tb.workerSessionsSummary = workerClassification.sessions
     }
 
+    const stepLocateKeyword = extractStepLocateKeyword({
+      spec: dispatch.taskDescription,
+      title: cleanedTitle,
+      dispatchId: dispatch.dispatchId
+    })
+
     const node: GraphNode = {
       id: nodeId,
       kind: 'worker',
@@ -1294,7 +1301,10 @@ export function buildGraphSnapshot(
       updatedAt: endAt ?? dispatch.changedAt ?? startAt,
       durationMs,
       workspaceId: dispatch.worktreeId ?? botHomeWorkspaceId,
+      ...(dispatch.worktreeMissing ? { workspaceAvailable: false } : {}),
       terminalId: dispatch.terminalHandle,
+      ...(dispatch.paneKey ? { paneKey: dispatch.paneKey } : {}),
+      ...(stepLocateKeyword ? { stepLocateKeyword } : {}),
       summary: truncateText(dispatch.progressNote ?? dispatch.reason ?? dispatch.title, 240),
       links: [],
       timeline: workerTimeline,

@@ -1419,12 +1419,24 @@ export function buildDisplayTaskGraph(
     void stepById
 
     const overallStatus = summarizeWorkerContainerStatus(steps)
+    const defaultTargetStep =
+      [...steps].reverse().find((s) => s.status === 'working' || s.status === 'needs_you') ??
+      lastStep
     const groupLabel = steps.find((s) => s.workerGroupLabel)?.workerGroupLabel
-    const model = [...steps].reverse().find((s) => s.model)?.model
-    const agent = [...steps].reverse().find((s) => s.agent)?.agent
-    const terminalId = [...steps].reverse().find((s) => s.terminalId)?.terminalId
-    const workspaceId = [...steps].reverse().find((s) => s.workspaceId)?.workspaceId
-    const remoteHost = [...steps].reverse().find((s) => s.remoteHost)?.remoteHost
+    const model = defaultTargetStep.model ?? [...steps].reverse().find((s) => s.model)?.model
+    const agent = defaultTargetStep.agent ?? [...steps].reverse().find((s) => s.agent)?.agent
+    const terminalId =
+      defaultTargetStep.terminalId ?? [...steps].reverse().find((s) => s.terminalId)?.terminalId
+    const paneKey =
+      defaultTargetStep.paneKey ?? [...steps].reverse().find((s) => s.paneKey)?.paneKey
+    const workspaceId =
+      defaultTargetStep.workspaceId ?? [...steps].reverse().find((s) => s.workspaceId)?.workspaceId
+    const workspaceAvailable =
+      defaultTargetStep.workspaceId !== undefined
+        ? defaultTargetStep.workspaceAvailable
+        : [...steps].reverse().find((s) => s.workspaceId)?.workspaceAvailable
+    const remoteHost =
+      defaultTargetStep.remoteHost ?? [...steps].reverse().find((s) => s.remoteHost)?.remoteHost
 
     const stepDurSum = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
     const spanMs =
@@ -1499,8 +1511,8 @@ export function buildDisplayTaskGraph(
       botId: firstStep.botId,
       itemUid: firstStep.itemUid,
       itemNumber: firstStep.itemNumber,
-      dispatchId: lastStep.dispatchId,
-      sessionId: lastStep.sessionId ?? firstStep.sessionId,
+      dispatchId: defaultTargetStep.dispatchId,
+      sessionId: defaultTargetStep.sessionId ?? lastStep.sessionId ?? firstStep.sessionId,
       title: containerTitle,
       badge: 'Worker',
       status: overallStatus,
@@ -1512,7 +1524,12 @@ export function buildDisplayTaskGraph(
       updatedAt: lastStep.updatedAt ?? lastStep.endedAt ?? lastStep.startedAt,
       durationMs,
       workspaceId,
+      ...(workspaceAvailable === false ? { workspaceAvailable: false } : {}),
       terminalId,
+      ...(paneKey ? { paneKey } : {}),
+      ...(defaultTargetStep.stepLocateKeyword
+        ? { stepLocateKeyword: defaultTargetStep.stepLocateKeyword }
+        : {}),
       ...(remoteHost ? { remoteHost } : {}),
       summary: lastStep.summary ?? lastStep.title,
       links: [],

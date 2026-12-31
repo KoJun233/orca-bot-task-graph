@@ -29,6 +29,7 @@ import {
   validateExternalHttpUrl
 } from '../shared/format.ts'
 import { pluralEn, t } from '../shared/i18n.ts'
+import { extractStepLocateKeyword, extractWorkspaceDisplayName } from '../shared/navigate.ts'
 import { renderSemanticSvg, renderStatusIcon } from './icons.ts'
 
 // ==================== Drawer Width & Persistence ====================
@@ -621,6 +622,139 @@ function chevronDownSvg(open: boolean): string {
   return `<svg class="d-chevron ${open ? 'is-open' : ''}" viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"/></svg>`
 }
 
+// ==================== Step-Level Navigation Target Resolver ====================
+
+export interface DrawerNavigationTarget {
+  workspaceId?: string
+  workspaceAvailable: boolean
+  workspaceLabel?: string
+  terminalId?: string
+  dispatchId?: string
+  sessionId?: string
+  paneKey?: string
+  stepIndex?: number
+  stepTitle?: string
+  stepKeyword?: string
+  sameSessionStepCount: number
+  boundToExpandedStep: boolean
+  canFocusTerminal: boolean
+  terminalDisabled: boolean
+}
+
+function resolveStepSessionGroupKey(node: GraphNode): string | undefined {
+  return node.sessionId || node.workerSessionKey || node.paneKey || node.terminalId
+}
+
+/**
+ * Resolves the exact workspace/terminal navigation target for the currently active drawer state:
+ * - In a Worker Container drawer with an accordion-expanded step, binds strictly to THAT expanded step.
+ * - In a drilled-in single step drawer, binds strictly to THAT drilled step.
+ * - Otherwise binds to the inspected node itself.
+ */
+export function resolveDrawerNavigationTarget(params: {
+  node: GraphNode
+  isContainer?: boolean
+  items?: readonly WorkerTimelineEntry[]
+  expandedStepId?: string | null
+  parentContainer?: GraphNode
+  stepIndex?: number
+}): DrawerNavigationTarget {
+  const { node, isContainer, items, expandedStepId, parentContainer, stepIndex } = params
+  const containerItemsList: readonly WorkerTimelineEntry[] = isContainer
+    ? (items ??
+      (node.allContainerItems ?? node.containerItems ?? []).filter(
+        (i): i is WorkerTimelineEntry => i.kind !== 'collapsed_group'
+      ))
+    : parentContainer
+      ? (parentContainer.allContainerItems ?? parentContainer.containerItems ?? []).filter(
+          (i): i is WorkerTimelineEntry => i.kind !== 'collapsed_group'
+        )
+      : []
+
+  const stepEntries = containerItemsList.filter(
+    (i): i is Extract<WorkerTimelineEntry, { kind: 'step' }> => i.kind === 'step'
+  )
+
+  let targetNode = node
+  let resolvedStepIndex = stepIndex
+  let boundToExpandedStep = false
+
+  if (isContainer && expandedStepId) {
+    const expanded = stepEntries.find((s) => s.nodeId === expandedStepId)
+    if (expanded) {
+      targetNode = expanded.node
+      resolvedStepIndex = expanded.index
+      boundToExpandedStep = true
+    }
+  }
+
+  const targetSessionKey = resolveStepSessionGroupKey(targetNode)
+  let sameSessionStepCount = 1
+  if (stepEntries.length > 0 && targetSessionKey) {
+    const matchingSteps = stepEntries.filter(
+      (s) => resolveStepSessionGroupKey(s.node) === targetSessionKey
+    ).length
+    if (matchingSteps > 0) sameSessionStepCount = matchingSteps
+  } else if (isContainer && (node.workerStepsCount ?? 0) > 1 && (node.workerSessions?.length ?? 1) <= 1) {
+    sameSessionStepCount = node.workerStepsCount ?? 1
+  }
+
+  const workspaceAvailable = targetNode.workspaceAvailable !== false
+  const canFocusTerminal = Boolean(
+    targetNode.terminalId || targetNode.paneKey || targetNode.sessionId
+  )
+  const terminalDisabled = !workspaceAvailable && targetNode.status !== 'working'
+  const stepKeyword =
+    targetNode.stepLocateKeyword ??
+    extractStepLocateKeyword({
+      spec: targetNode.description,
+      title: targetNode.title,
+      dispatchId: targetNode.dispatchId
+    })
+
+  return {
+    workspaceId: targetNode.workspaceId,
+    workspaceAvailable,
+    workspaceLabel:
+      targetNode.workerGroupLabel ?? extractWorkspaceDisplayName(targetNode.workspaceId),
+    terminalId: targetNode.terminalId,
+    dispatchId: targetNode.dispatchId,
+    sessionId: targetNode.sessionId,
+    paneKey: targetNode.paneKey,
+    stepIndex: resolvedStepIndex,
+    stepTitle: targetNode.title,
+    stepKeyword,
+    sameSessionStepCount,
+    boundToExpandedStep,
+    canFocusTerminal,
+    terminalDisabled
+  }
+}
+
+/**
+ * Emits clean `data-nav*` HTML attributes for workspace or step-level terminal buttons.
+ */
+export function buildDrawerNavButtonAttrs(
+  kind: 'workspace' | 'terminal',
+  target: DrawerNavigationTarget
+): string {
+  const parts: string[] = [`data-nav="${kind}"`]
+  if (target.workspaceId) parts.push(`data-workspace-id="${escapeHtml(target.workspaceId)}"`)
+  if (kind === 'terminal') {
+    if (target.terminalId) parts.push(`data-terminal-id="${escapeHtml(target.terminalId)}"`)
+    if (target.dispatchId) parts.push(`data-dispatch-id="${escapeHtml(target.dispatchId)}"`)
+    if (target.sessionId) parts.push(`data-session-id="${escapeHtml(target.sessionId)}"`)
+    if (target.paneKey) parts.push(`data-pane-key="${escapeHtml(target.paneKey)}"`)
+    if (target.stepIndex !== undefined) parts.push(`data-step-index="${target.stepIndex}"`)
+    if (target.stepTitle) parts.push(`data-step-title="${escapeHtml(target.stepTitle)}"`)
+    if (target.stepKeyword) parts.push(`data-step-keyword="${escapeHtml(target.stepKeyword)}"`)
+    if (target.sameSessionStepCount > 1) {
+      parts.push(`data-same-session-steps="${target.sameSessionStepCount}"`)
+    }
+  }
+  return parts.join(' ')
+}
+
 // ==================== Drawer Header Renderer ====================
 
 export interface DrawerActionButton {
@@ -628,6 +762,8 @@ export interface DrawerActionButton {
   primary?: boolean
   attrs: string
   iconHtml?: string
+  disabled?: boolean
+  title?: string
 }
 
 export interface DrawerHeaderParams {
@@ -687,7 +823,7 @@ export function renderDrawerHeaderHtml(params: DrawerHeaderParams): string {
       ? `<div class="d-actions-row">${actions
           .map(
             (a) =>
-              `<button type="button" class="${a.primary ? 'd-btn-primary' : 'd-btn-ghost'}" ${a.attrs}>${a.iconHtml ?? ''}<span>${escapeHtml(a.label)}</span></button>`
+              `<button type="button" class="${a.primary ? 'd-btn-primary' : 'd-btn-ghost'}" ${a.attrs}${a.title ? ` title="${escapeHtml(a.title)}"` : ''}${a.disabled ? ' disabled' : ''}>${a.iconHtml ?? ''}<span>${escapeHtml(a.label)}</span></button>`
           )
           .join('')}</div>`
       : ''
@@ -1211,6 +1347,25 @@ export function renderWorkerContainerBodyHtml(params: {
               const drillLabel = isEn
                 ? `View step #${item.index} ${t(locale, 'drawerDrillStepBtn').toLowerCase()} →`
                 : `查看第 #${item.index} 轮${t(locale, 'drawerDrillStepBtn')} →`
+              const stepNavTarget = resolveDrawerNavigationTarget({
+                node: s,
+                parentContainer: container,
+                stepIndex: item.index
+              })
+              const stepFocusBtnHtml = stepNavTarget.canFocusTerminal
+                ? `<button type="button"
+                           class="d-mini-act-btn"
+                           ${buildDrawerNavButtonAttrs('terminal', stepNavTarget)}
+                           title="${escapeHtml(stepNavTarget.terminalDisabled ? t(locale, 'inspectorTerminalUnavailableTitle') : t(locale, 'inspectorFocusStepTerminalTitle'))}"
+                           ${stepNavTarget.terminalDisabled ? 'disabled' : ''}>${escapeHtml(t(locale, 'inspectorFocusStepTerminal'))}</button>`
+                : ''
+              const stepLocateCopyHtml =
+                stepNavTarget.sameSessionStepCount > 1 && stepNavTarget.stepKeyword
+                  ? `<button type="button"
+                             class="d-mini-act-btn"
+                             data-copy-text="${escapeHtml(stepNavTarget.stepKeyword)}"
+                             title="${escapeHtml(t(locale, 'inspectorCopyLocateKeywordTitle'))}">${escapeHtml(t(locale, 'inspectorCopyLocateKeyword'))}</button>`
+                  : ''
 
               return `
                 <div class="d-trow ${expanded ? 'expanded' : ''}" data-step-row="${escapeHtml(item.nodeId)}">
@@ -1230,10 +1385,13 @@ export function renderWorkerContainerBodyHtml(params: {
                   </button>
                   <div class="d-trow-expand" ${expanded ? '' : 'hidden'}>
                     <div class="d-trow-preview">${escapeHtml(previewCopy.slice(0, 260))}</div>
-                    <button type="button"
-                            class="d-drill-link"
-                            data-drawer-drill-step="${escapeHtml(item.nodeId)}"
-                            data-drawer-container-id="${escapeHtml(container.id)}">${escapeHtml(drillLabel)}</button>
+                    <div class="d-trow-actions">
+                      <button type="button"
+                              class="d-drill-link"
+                              data-drawer-drill-step="${escapeHtml(item.nodeId)}"
+                              data-drawer-container-id="${escapeHtml(container.id)}">${escapeHtml(drillLabel)}</button>
+                      ${stepFocusBtnHtml || stepLocateCopyHtml ? `<span class="d-trow-quick-btns">${stepFocusBtnHtml}${stepLocateCopyHtml}</span>` : ''}
+                    </div>
                   </div>
                 </div>
               `

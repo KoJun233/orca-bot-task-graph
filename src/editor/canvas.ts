@@ -66,6 +66,7 @@ import {
   formatDecisionSuccessMessage,
   formatEmptyQueryTitle,
   formatFilterHitSummary,
+  formatFocusStepButtonLabel,
   formatIdleDividerLabel,
   formatSingleSessionCountLabel,
   formatTopbarStats,
@@ -79,6 +80,13 @@ import {
   resolveLocale,
   t
 } from '../shared/i18n.ts'
+import {
+  buildNavigateRequestInput,
+  buildNodeDetailRequestInput,
+  buildSubmitDecisionRequestInput,
+  formatFriendlyNavigationError,
+  stripUndefinedValues
+} from '../shared/navigate.ts'
 import { startDocumentSession } from './sync.ts'
 import {
   DEFAULT_DISPLAY_PREFS,
@@ -124,6 +132,7 @@ import {
 import {
   backToWorkerContainerState,
   buildBotMetaRibbonItems,
+  buildDrawerNavButtonAttrs,
   buildNodeMetaRibbonItems,
   buildNodeSummaryCopyText,
   clampDrawerWidth,
@@ -137,6 +146,7 @@ import {
   renderItemDrawerBodyHtml,
   renderSingleNodeDrawerBodyHtml,
   renderWorkerContainerBodyHtml,
+  resolveDrawerNavigationTarget,
   saveDrawerWidth,
   setDrawerStepFilterState,
   toggleDrawerWideWidth,
@@ -467,7 +477,11 @@ const qaPopover = createQaPopoverController({
 
 // ==================== Toast, External Links & Static i18n ====================
 
-function showToast(message: string, tone: 'neutral' | 'success' | 'warning' | 'error' = 'neutral'): void {
+function showToast(
+  message: string,
+  tone: 'neutral' | 'success' | 'warning' | 'error' = 'neutral',
+  durationMs?: number
+): void {
   if (toastTimer) {
     clearTimeout(toastTimer)
     toastTimer = undefined
@@ -476,11 +490,12 @@ function showToast(message: string, tone: 'neutral' | 'success' | 'warning' | 'e
   toastEl.dataset.tone = tone
   toastEl.setAttribute('aria-hidden', 'false')
   toastEl.classList.add('visible')
+  const timeout = durationMs ?? (message.length > 42 ? 4200 : 2600)
   toastTimer = setTimeout(() => {
     toastEl.classList.remove('visible')
     toastEl.setAttribute('aria-hidden', 'true')
     toastTimer = undefined
-  }, 2600)
+  }, timeout)
 }
 
 function externalLinkIconSvg(size = 11.5): string {
@@ -724,10 +739,13 @@ async function setLanguagePref(next: LanguagePref): Promise<void> {
     }
     if (!isSnapshotMode && orca.plugin?.request) {
       void orca.plugin
-        .request('graph.setPreference', {
-          language: normalized,
-          resolvedLocale: getLocale()
-        })
+        .request(
+          'graph.setPreference',
+          stripUndefinedValues({
+            language: normalized,
+            resolvedLocale: getLocale()
+          })
+        )
         .catch(() => {
           // ignore if worker unavailable
         })
@@ -3471,12 +3489,15 @@ function hydrateNodeDetailAsync(nodeId: string): void {
   const seq = (nodeDetailFetchSeq += 1)
   const reqRev = snapshot.revision
   void orca.plugin
-    .request('graph.getNodeDetail', {
-      nodeId: resolved.node.id,
-      taskId: resolved.taskId,
-      itemUid: resolved.node.itemUid,
-      dispatchId: resolved.node.dispatchId
-    })
+    .request(
+      'graph.getNodeDetail',
+      buildNodeDetailRequestInput({
+        nodeId: resolved.node.id,
+        taskId: resolved.taskId,
+        itemUid: resolved.node.itemUid,
+        dispatchId: resolved.node.dispatchId
+      })
+    )
     .then((detail) => {
       if (!detail || !detail.found) return
       if (!snapshot || snapshot.revision !== reqRev) return
@@ -3715,7 +3736,8 @@ function renderQuickDecisionCardHtml(
   draftKey: string,
   workspaceId: string | undefined,
   locale: ResolvedLocale,
-  isSnoozed = false
+  isSnoozed = false,
+  workspaceAvailable = true
 ): string {
   const draft = getOrCreateDecisionDraft(draftKey)
   const blocks = getDecisionQuestionBlocks(decision)
@@ -3823,7 +3845,9 @@ function renderQuickDecisionCardHtml(
     : t(locale, 'decisionSubmitBtn')
 
   const wsFallbackBtn = workspaceId
-    ? `<button type="button" class="qd-ws-btn" data-nav="workspace" data-workspace-id="${escapeHtml(workspaceId)}">${escapeHtml(t(locale, 'decisionFallbackOpenWs'))}</button>`
+    ? workspaceAvailable
+      ? `<button type="button" class="qd-ws-btn" data-nav="workspace" data-workspace-id="${escapeHtml(workspaceId)}">${escapeHtml(t(locale, 'decisionFallbackOpenWs'))}</button>`
+      : `<button type="button" class="qd-ws-btn" disabled title="${escapeHtml(t(locale, 'inspectorWorkspaceRemovedTitle'))}">${escapeHtml(t(locale, 'inspectorWorkspaceRemoved'))}</button>`
     : ''
 
   const qdStatusAttr = draft.status === 'success' ? 'done' : isSnoozed ? 'snoozed' : 'needs_you'
@@ -3908,14 +3932,17 @@ async function handleQuickDecisionSubmit(draftKey: string): Promise<void> {
   renderNodeInspector(selectedNodeId)
 
   try {
-    const res = await orca.plugin.request('submitDecision', {
-      botName: decision.botName,
-      itemNumber: decision.itemNumber,
-      answerText,
-      questionText: decision.questionText,
-      questionId: decision.questionId,
-      gateId: decision.gateId
-    })
+    const res = await orca.plugin.request(
+      'submitDecision',
+      buildSubmitDecisionRequestInput({
+        botName: decision.botName,
+        itemNumber: decision.itemNumber,
+        answerText,
+        questionText: decision.questionText,
+        questionId: decision.questionId,
+        gateId: decision.gateId
+      })
+    )
 
     draft.submitting = false
     if (res.ok) {
@@ -4077,14 +4104,24 @@ function renderNodeInspector(nodeId: string): void {
       ? `${t(locale, 'inspectorWorkerContainerKind')}${itemNumSuffix}`
       : `${nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)}${node.kind !== 'item' ? itemNumSuffix : ''}`
 
+  const navTarget = resolveDrawerNavigationTarget({
+    node,
+    isContainer: isContainerNode,
+    items: isContainerNode ? allInspectorContainerItems : undefined,
+    expandedStepId: isContainerNode ? drawerViewState.expandedStepId : null,
+    parentContainer,
+    stepIndex
+  })
+
   const pendingDecision = resolvePendingDecisionForNode(node, baseTg)
   const quickDecisionHtml = pendingDecision
     ? renderQuickDecisionCardHtml(
         pendingDecision,
         decisionDraftKey(pendingDecision, node.id),
-        node.workspaceId,
+        navTarget.workspaceId,
         locale,
-        isSnoozedActive
+        isSnoozedActive,
+        navTarget.workspaceAvailable
       )
     : ''
 
@@ -4111,17 +4148,45 @@ function renderNodeInspector(nodeId: string): void {
       attrs: `data-drill-task="${escapeHtml(node.targetTaskId)}"`
     })
   }
-  if (node.workspaceId && !pendingDecision) {
+  if (navTarget.workspaceId && !pendingDecision) {
+    const wsRemoved = !navTarget.workspaceAvailable
+    const wsRemovedTitle = navTarget.workspaceLabel
+      ? isEn
+        ? `${t(locale, 'inspectorWorkspaceRemovedTitle')} (${navTarget.workspaceLabel})`
+        : `${t(locale, 'inspectorWorkspaceRemovedTitle')}（${navTarget.workspaceLabel}）`
+      : t(locale, 'inspectorWorkspaceRemovedTitle')
     actions.push({
-      label: t(locale, 'inspectorOpenWorkspace'),
-      primary: !isLinkMilestone && actions.length === 0,
-      attrs: `data-nav="workspace" data-workspace-id="${escapeHtml(node.workspaceId)}"`
+      label: wsRemoved ? t(locale, 'inspectorWorkspaceRemoved') : t(locale, 'inspectorOpenWorkspace'),
+      primary: !wsRemoved && !isLinkMilestone && actions.length === 0,
+      attrs: wsRemoved ? 'data-nav-disabled="workspace"' : buildDrawerNavButtonAttrs('workspace', navTarget),
+      disabled: wsRemoved,
+      title: wsRemoved ? wsRemovedTitle : navTarget.workspaceLabel
     })
   }
-  if (node.terminalId) {
+  if (navTarget.canFocusTerminal) {
+    const focusLabel =
+      navTarget.boundToExpandedStep && navTarget.stepIndex !== undefined
+        ? formatFocusStepButtonLabel(navTarget.stepIndex, locale)
+        : t(locale, 'inspectorFocusTerminal')
     actions.push({
-      label: t(locale, 'inspectorFocusTerminal'),
-      attrs: `data-nav="terminal" data-terminal-id="${escapeHtml(node.terminalId)}" data-workspace-id="${escapeHtml(node.workspaceId ?? '')}"`
+      label: focusLabel,
+      attrs: buildDrawerNavButtonAttrs('terminal', navTarget),
+      disabled: navTarget.terminalDisabled,
+      title: navTarget.terminalDisabled
+        ? t(locale, 'inspectorTerminalUnavailableTitle')
+        : navTarget.stepTitle
+    })
+  }
+  if (
+    !isContainerNode &&
+    node.kind === 'worker' &&
+    navTarget.sameSessionStepCount > 1 &&
+    navTarget.stepKeyword
+  ) {
+    actions.push({
+      label: t(locale, 'inspectorCopyLocateKeyword'),
+      attrs: `data-copy-text="${escapeHtml(navTarget.stepKeyword)}"`,
+      title: t(locale, 'inspectorCopyLocateKeywordTitle')
     })
   }
   lastCopySummaryText = buildNodeSummaryCopyText(node, {
@@ -5811,32 +5876,66 @@ inspectorEl.addEventListener('click', async (ev) => {
 
   // Workspace / terminal read-only navigation
   const navBtn = target.closest<HTMLButtonElement>('[data-nav]')
-  if (navBtn?.dataset.nav) {
+  if (navBtn?.dataset.nav && !navBtn.disabled) {
     const locale = getLocale()
     const kind = navBtn.dataset.nav as 'workspace' | 'terminal'
     const fb = document.getElementById('insp-feedback')
+    const renderFeedbackBanner = (
+      msg: string,
+      options?: { isError?: boolean; stepKeyword?: string }
+    ) => {
+      if (!fb) return
+      fb.hidden = false
+      fb.classList.toggle('is-error', Boolean(options?.isError))
+      if (options?.stepKeyword) {
+        fb.innerHTML = `<span class="insp-feedback-row"><span class="insp-feedback-text">${escapeHtml(msg)}</span><button type="button" class="d-mini-act-btn insp-feedback-copy" data-copy-text="${escapeHtml(options.stepKeyword)}" title="${escapeHtml(t(locale, 'inspectorCopyLocateKeywordTitle'))}">${escapeHtml(t(locale, 'inspectorCopyLocateShort'))}</button></span>`
+      } else {
+        fb.textContent = msg
+      }
+    }
     try {
-      const res = await orca.plugin.request('graph.navigate', {
+      const payload = buildNavigateRequestInput({
         kind,
-        workspaceId: navBtn.dataset.workspaceId || undefined,
-        terminalId: navBtn.dataset.terminalId || undefined
+        workspaceId: navBtn.dataset.workspaceId,
+        terminalId: navBtn.dataset.terminalId,
+        dispatchId: navBtn.dataset.dispatchId,
+        sessionId: navBtn.dataset.sessionId,
+        paneKey: navBtn.dataset.paneKey,
+        stepIndex: navBtn.dataset.stepIndex,
+        stepTitle: navBtn.dataset.stepTitle,
+        sameSessionStepCount: navBtn.dataset.sameSessionSteps,
+        locale
       })
+      const res = await orca.plugin.request('graph.navigate', payload)
       const msg = res.ok
-        ? kind === 'terminal'
-          ? t(locale, 'toastFocusedTerminal')
-          : t(locale, 'toastSwitchedWorkspace')
+        ? (res.message ??
+          (kind === 'terminal'
+            ? t(locale, 'toastFocusedTerminal')
+            : t(locale, 'toastSwitchedWorkspace')))
         : (res.error ?? t(locale, 'toastNavigateFailed'))
-      if (fb) {
-        fb.hidden = false
-        fb.textContent = msg
-      }
-      showToast(msg, res.ok ? 'success' : 'error')
+      const locateKeyword =
+        res.ok && kind === 'terminal'
+          ? (res.stepKeyword || navBtn.dataset.stepKeyword || undefined)
+          : undefined
+      const showLocateBtn =
+        Boolean(locateKeyword) &&
+        (Number(navBtn.dataset.sameSessionSteps ?? '1') > 1 ||
+          res.mode === 'chat_worker_workspace_opened')
+      renderFeedbackBanner(msg, {
+        isError: !res.ok,
+        stepKeyword: showLocateBtn ? locateKeyword : undefined
+      })
+      const toastTone = !res.ok
+        ? 'error'
+        : res.mode === 'chat_worker_workspace_opened' ||
+            res.mode === 'terminal_fallback_workspace_opened'
+          ? 'neutral'
+          : 'success'
+      showToast(msg, toastTone)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(locale, 'toastNavigateFailed')
-      if (fb) {
-        fb.hidden = false
-        fb.textContent = msg
-      }
+      const rawMsg = err instanceof Error ? err.message : String(err)
+      const msg = formatFriendlyNavigationError(rawMsg, locale, { kind })
+      renderFeedbackBanner(msg, { isError: true })
       showToast(msg, 'error')
     }
     return

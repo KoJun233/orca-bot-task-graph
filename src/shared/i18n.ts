@@ -164,7 +164,15 @@ export const I18N_MESSAGES = {
     inspectorOpenBotWorkspace: '跳转到 Bot 工作区',
     inspectorViewAllHistory: '查看全部历史任务',
     inspectorOpenWorkspace: '跳转到工作区',
+    inspectorWorkspaceRemoved: '工作区已清理',
+    inspectorWorkspaceRemovedTitle: '该历史工作区已删除或不在当前 Orca 工作区列表中，无法跳转',
     inspectorFocusTerminal: '聚焦终端',
+    inspectorFocusStepTerminal: '聚焦此步终端',
+    inspectorFocusStepTerminalTitle: '聚焦该步骤所属终端会话',
+    inspectorTerminalUnavailableTitle: '该历史步骤的工作区已清理，无法聚焦会话',
+    inspectorCopyLocateKeyword: '复制定位词',
+    inspectorCopyLocateKeywordTitle: '复制该步骤定位关键字，在对话或终端标签页按 ⌘F 可快速跳至本轮',
+    inspectorCopyLocateShort: '复制定位词 (⌘F)',
     inspectorMetaAgent: 'Agent 引擎',
     inspectorMetaRunNeedsYou: '运行 / 待拍板',
     inspectorMetaWaiting: '等待中',
@@ -499,7 +507,15 @@ export const I18N_MESSAGES = {
     inspectorOpenBotWorkspace: 'Open Bot Workspace',
     inspectorViewAllHistory: 'View All History',
     inspectorOpenWorkspace: 'Open Workspace',
+    inspectorWorkspaceRemoved: 'Workspace Removed',
+    inspectorWorkspaceRemovedTitle: 'This historical workspace was removed and is no longer listed in Orca',
     inspectorFocusTerminal: 'Focus Terminal',
+    inspectorFocusStepTerminal: 'Focus Step',
+    inspectorFocusStepTerminalTitle: 'Focus this step’s terminal session',
+    inspectorTerminalUnavailableTitle: 'This historical step’s workspace has been removed',
+    inspectorCopyLocateKeyword: 'Copy Locate Keyword',
+    inspectorCopyLocateKeywordTitle: 'Copy locate keyword for this step (press ⌘F in chat/terminal to jump to this turn)',
+    inspectorCopyLocateShort: 'Copy Keyword (⌘F)',
     inspectorMetaAgent: 'Agent Engine',
     inspectorMetaRunNeedsYou: 'Running / Needs you',
     inspectorMetaWaiting: 'Waiting',
@@ -871,4 +887,8 @@ export function formatDecisionSuccessMessage(locale: ResolvedLocale, botName: st
     return `Decision sent — waking ${botName} to proceed`
   }
   return `已发送拍板指令，正在唤醒 ${botName} 处理`
+}
+
+export function formatFocusStepButtonLabel(stepIndex: number, locale: ResolvedLocale): string {
+  return locale === 'en' ? `Focus #${stepIndex} Terminal` : `聚焦 #${stepIndex} 终端`
 }

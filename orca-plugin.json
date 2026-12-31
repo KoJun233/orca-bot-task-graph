@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "bot-task-graph",
   "name": "Bot Task Graph",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "100% local, zero-telemetry full-canvas 3-column Bot task topology for Orca. Features a streamlined resizable detail drawer with in-place step drill-down and inline Needs-you decisions via the official CLI, filter-synced cross-Bot arcs with pure-idle Bot hiding, collapsible drawer-aware minimap, and smart folding for long multi-round Workers.",
   "author": {
     "name": "KoJun233",
