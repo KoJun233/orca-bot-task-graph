@@ -60,6 +60,7 @@ export const L2_CONTAINER_LEGEND_H = 28
 export const L2_CONTAINER_PAD_TOP = 10
 export const L2_CONTAINER_PAD_BOTTOM = 12
 export const L2_CONTAINER_STEP_H = 36
+export const L2_CONTAINER_STEP_BADGE_EXTRA_H = 24
 export const L2_CONTAINER_STEP_GAP = 12
 export const L2_CONTAINER_QA_COMPACT_H = 28
 export const L2_CONTAINER_QA_EXPANDED_H = 76
@@ -98,11 +99,28 @@ export interface DisplayTaskGraphOptions extends TaskLayoutOptions {
   visibleContextHaystack?: string
 }
 
+export function stepHasInteractionBadges(node: Pick<
+  GraphNode,
+  'midRunMessages' | 'workerAsks' | 'escalations' | 'isRetry' | 'gateInfo'
+>): boolean {
+  return Boolean(
+    (node.midRunMessages && node.midRunMessages.length > 0) ||
+      (node.workerAsks && node.workerAsks.length > 0) ||
+      (node.escalations && node.escalations.length > 0) ||
+      node.isRetry ||
+      node.gateInfo
+  )
+}
+
 function workerContainerItemHeight(
   item: WorkerContainerItem,
   qaDisplay: QaDisplayMode = 'compact'
 ): number {
-  if (item.kind === 'step') return L2_CONTAINER_STEP_H
+  if (item.kind === 'step') {
+    return stepHasInteractionBadges(item.node)
+      ? L2_CONTAINER_STEP_H + L2_CONTAINER_STEP_BADGE_EXTRA_H
+      : L2_CONTAINER_STEP_H
+  }
   if (item.kind === 'collapsed_group') return L2_CONTAINER_FOLD_PILL_H
   return qaDisplay === 'expanded' ? L2_CONTAINER_QA_EXPANDED_H : L2_CONTAINER_QA_COMPACT_H
 }
@@ -191,6 +209,20 @@ function buildContainerItemSearchHaystack(item: WorkerContainerItem): string {
     if (n.workerIndex !== undefined) parts.push(`w${n.workerIndex}`)
     if (n.shortSessionId) parts.push(n.shortSessionId)
     if (n.workerRole === 'review') parts.push('审查', 'review')
+    if (n.workerRole === 'release') parts.push('发布', 'release')
+    if (n.remoteHost) parts.push('remote', '远程', n.remoteHost)
+    if (n.midRunMessages) {
+      for (const m of n.midRunMessages) parts.push(m.subject, m.bodyPreview)
+    }
+    if (n.workerAsks) {
+      for (const a of n.workerAsks) {
+        parts.push(a.questionSubject, a.questionText)
+        if (a.answerText) parts.push(a.answerText)
+      }
+    }
+    if (n.escalations) {
+      for (const e of n.escalations) parts.push(e.subject, e.reason)
+    }
   } else {
     if (n.qaQuestionPreview) parts.push(n.qaQuestionPreview)
     if (n.qaAnswerPreview) parts.push(n.qaAnswerPreview)
@@ -363,6 +395,9 @@ export function foldWorkerContainerItems(
     }
 
     let hiddenQaCount = 0
+    let hiddenMidMsgCount = 0
+    let hiddenAskCount = 0
+    let hiddenEscalationCount = 0
     const hiddenNodeIds: string[] = []
     const hiddenWorkerSessions = new Set<string>()
     for (const rItem of run) {
@@ -371,6 +406,9 @@ export function foldWorkerContainerItems(
         if (rItem.node.workerSessionKey) {
           hiddenWorkerSessions.add(rItem.node.workerSessionKey)
         }
+        hiddenMidMsgCount += rItem.node.midRunMessages?.length ?? 0
+        hiddenAskCount += rItem.node.workerAsks?.length ?? 0
+        hiddenEscalationCount += rItem.node.escalations?.length ?? 0
       } else if (rItem.kind === 'qa') {
         hiddenNodeIds.push(rItem.nodeId)
         hiddenQaCount += Math.max(1, rItem.node.qaRounds?.length ?? rItem.node.eventCount ?? 1)
@@ -389,6 +427,9 @@ export function foldWorkerContainerItems(
       hiddenStepCount: runSteps.length,
       hiddenQaCount,
       ...(hiddenWorkerSessions.size >= 2 ? { hiddenWorkerCount: hiddenWorkerSessions.size } : {}),
+      ...(hiddenMidMsgCount > 0 ? { hiddenMidMsgCount } : {}),
+      ...(hiddenAskCount > 0 ? { hiddenAskCount } : {}),
+      ...(hiddenEscalationCount > 0 ? { hiddenEscalationCount } : {}),
       hiddenNodeIds,
       startStepIndex: runSteps[0].index,
       endStepIndex: runSteps[runSteps.length - 1].index
@@ -1382,6 +1423,7 @@ export function buildDisplayTaskGraph(
     const agent = [...steps].reverse().find((s) => s.agent)?.agent
     const terminalId = [...steps].reverse().find((s) => s.terminalId)?.terminalId
     const workspaceId = [...steps].reverse().find((s) => s.workspaceId)?.workspaceId
+    const remoteHost = [...steps].reverse().find((s) => s.remoteHost)?.remoteHost
 
     const stepDurSum = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
     const spanMs =
@@ -1438,10 +1480,11 @@ export function buildDisplayTaskGraph(
       })
     }
 
+    const resolvedWorkerSessions = baseGraph.workerSessions ?? firstStep.workerSessions
     const containerTitle = isPingPong
       ? locale === 'en'
-        ? `Handoff · ${firstStep.workerSessions?.length ?? 2} Workers`
-        : `协作交接 · ${firstStep.workerSessions?.length ?? 2} Worker`
+        ? `Handoff · ${resolvedWorkerSessions?.length ?? 2} Workers`
+        : `协作交接 · ${resolvedWorkerSessions?.length ?? 2} Worker`
       : groupLabel
         ? `Worker · ${groupLabel}`
         : locale === 'en'
@@ -1469,6 +1512,7 @@ export function buildDisplayTaskGraph(
       durationMs,
       workspaceId,
       terminalId,
+      ...(remoteHost ? { remoteHost } : {}),
       summary: lastStep.summary ?? lastStep.title,
       links: [],
       timeline: mergedTimeline,
@@ -1486,7 +1530,7 @@ export function buildDisplayTaskGraph(
         : {}),
       ...(firstStep.workerRole && !isPingPong ? { workerRole: firstStep.workerRole } : {}),
       ...(firstStep.workerCollabMode ? { workerCollabMode: firstStep.workerCollabMode } : {}),
-      ...(firstStep.workerSessions ? { workerSessions: firstStep.workerSessions } : {}),
+      ...(resolvedWorkerSessions ? { workerSessions: resolvedWorkerSessions } : {}),
       isWorkerContainer: true,
       workerStepsCount: steps.length,
       ...(foldResult.canFold ? { workerCanFold: true } : {}),
@@ -1730,6 +1774,7 @@ export interface UnifiedEdge {
   relatedTaskIds?: string[]
   primaryTaskId?: string
   latestAt?: number
+  replyStatus?: 'answered' | 'pending'
   wrapTurnX?: number
   wrapCorridorY?: number
   busX?: number
@@ -2786,6 +2831,7 @@ export function layoutUnifiedCanvas(
       relatedTaskIds: [...item.collab.relatedTaskIds],
       primaryTaskId: item.collab.primaryTaskId,
       latestAt: item.collab.latestAt,
+      ...(item.collab.replyStatus ? { replyStatus: item.collab.replyStatus } : {}),
       corridorX,
       fromPortY,
       toPortY,

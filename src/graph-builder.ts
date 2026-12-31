@@ -1,34 +1,46 @@
 import type {
   AttentionTask,
+  AutomationTriggerInfo,
   BotCollaborationEdge,
   BotCollaborationTaskLink,
   BotSummary,
   BotTaskBrief,
   CrossBotLinkRef,
   CrossBotRelationKind,
+  DecisionGateInfo,
+  EscalationEvent,
   ExternalLinkRef,
   GlobalMetrics,
   GraphEdge,
   GraphNode,
   GraphSnapshot,
   LifecycleStage,
+  MidRunMessage,
   NodeStatus,
   PendingDecision,
   QaRound,
   TaskGraph,
   TimelineEntry,
-  TimeRange
+  TimeRange,
+  WorkerAskItem,
+  WorkerSessionSummary
 } from './protocol.ts'
 import type {
   CollectedData,
+  RawAutomationMeta,
   RawBot,
   RawDecisionGate,
   RawDispatch,
+  RawEscalation,
   RawItem,
   RawItemEvent,
   RawItemLink,
   RawItemQaPair,
-  RawSubagentRun
+  RawMidRunMessage,
+  RawPrWatch,
+  RawRemoteDispatch,
+  RawSubagentRun,
+  RawWorkerAsk
 } from './collector.ts'
 import {
   computeQaNodeWidth,
@@ -479,6 +491,7 @@ interface InternalTaskBuild {
   spineIds: string[]
   brief: BotTaskBrief
   workerSessions: Map<string, string> // worker assigneeOrcaSessionId -> workerNodeId
+  workerSessionsSummary?: WorkerSessionSummary[]
   isLightweight: boolean
   eventsCount: number
   latestSummary?: string
@@ -547,20 +560,195 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Index pending decision gates by orchestration taskId
+  // Index decision gates by orchestration taskId (all statuses; prefer pending over resolved)
+  const gateByTaskId = new Map<string, RawDecisionGate>()
   const pendingGateByTaskId = new Map<string, RawDecisionGate>()
   for (const gate of data.decisionGates ?? []) {
     if (gate.status === 'pending' && !pendingGateByTaskId.has(gate.taskId)) {
       pendingGateByTaskId.set(gate.taskId, gate)
     }
+    const existing = gateByTaskId.get(gate.taskId)
+    if (!existing || (existing.status !== 'pending' && gate.status === 'pending')) {
+      gateByTaskId.set(gate.taskId, gate)
+    }
   }
 
-  // Index subagents by parent sessionId
+  // P0-1: Index mid-run messages addressed to dispatch:<id>
+  const midRunMsgsByDispatch = new Map<string, RawMidRunMessage[]>()
+  for (const m of data.midRunMessages ?? []) {
+    const arr = midRunMsgsByDispatch.get(m.dispatchId) ?? []
+    arr.push(m)
+    midRunMsgsByDispatch.set(m.dispatchId, arr)
+  }
+
+  // P0-2: Index Worker internal asks (question_threads) by dispatchId
+  const workerAsksByDispatch = new Map<string, RawWorkerAsk[]>()
+  for (const a of data.workerAsks ?? []) {
+    const arr = workerAsksByDispatch.get(a.dispatchId) ?? []
+    arr.push(a)
+    workerAsksByDispatch.set(a.dispatchId, arr)
+  }
+
+  // P0-3: Index escalations by dispatchId (provenance first, then taskId, then fromHandle + window)
+  const escalationsByDispatch = new Map<string, RawEscalation[]>()
+  const dispatchesByAssigneeSession = new Map<string, RawDispatch[]>()
+  const workerSessionIdSet = new Set<string>()
+  for (const d of data.dispatches) {
+    if (d.assigneeOrcaSessionId) {
+      workerSessionIdSet.add(d.assigneeOrcaSessionId)
+      const arr = dispatchesByAssigneeSession.get(d.assigneeOrcaSessionId) ?? []
+      arr.push(d)
+      dispatchesByAssigneeSession.set(d.assigneeOrcaSessionId, arr)
+    }
+  }
+  const extractSessFromHandle = (handle: string): string | undefined => {
+    const trimmed = handle.trim()
+    if (trimmed.startsWith('orca_session_id:')) return trimmed.slice('orca_session_id:'.length).trim()
+    if (trimmed.startsWith('dispatch:')) return undefined
+    return trimmed || undefined
+  }
+  for (const esc of data.escalations ?? []) {
+    let targetDispatchId = esc.dispatchId
+    if (!targetDispatchId && esc.taskId) {
+      targetDispatchId = dispatchByTaskId.get(esc.taskId)?.dispatchId
+    }
+    if (!targetDispatchId && esc.fromHandle) {
+      if (esc.fromHandle.startsWith('dispatch:')) {
+        targetDispatchId = esc.fromHandle.slice('dispatch:'.length).trim()
+      } else {
+        const sid = extractSessFromHandle(esc.fromHandle)
+        const cands = sid ? (dispatchesByAssigneeSession.get(sid) ?? []) : []
+        const best = cands
+          .filter((d) => {
+            const s = dispatchStartAt(d)
+            const e = dispatchEndAt(d) ?? nowMs
+            return esc.createdAt >= s - 60_000 && esc.createdAt <= e + 120_000
+          })
+          .sort((a, b) => Math.abs(dispatchStartAt(a) - esc.createdAt) - Math.abs(dispatchStartAt(b) - esc.createdAt))[0]
+        targetDispatchId = best?.dispatchId
+      }
+    }
+    if (!targetDispatchId) continue
+    const arr = escalationsByDispatch.get(targetDispatchId) ?? []
+    arr.push(esc)
+    escalationsByDispatch.set(targetDispatchId, arr)
+  }
+
+  // P1-5: Cross-Bot reply status map (bot_request_outcomes + explicit reply_to messages)
+  const replyStatusByMsgId = new Map<string, 'answered' | 'pending'>()
+  for (const bro of data.botRequestOutcomes ?? []) {
+    if (bro.outcome === 'answered' || bro.outcome === 'posted') {
+      replyStatusByMsgId.set(bro.messageId, 'answered')
+    } else if (bro.awaiting || bro.outcome === 'unanswered') {
+      if (!replyStatusByMsgId.has(bro.messageId)) {
+        replyStatusByMsgId.set(bro.messageId, 'pending')
+      }
+    }
+  }
+  for (const repliedId of data.repliedMessageIds ?? []) {
+    replyStatusByMsgId.set(repliedId, 'answered')
+  }
+
+  // P1-6: PR watches by itemUid & cached automation metadata
+  const prWatchesByItemUid = new Map<string, RawPrWatch[]>()
+  for (const pw of data.prWatches ?? []) {
+    const arr = prWatchesByItemUid.get(pw.itemUid) ?? []
+    arr.push(pw)
+    prWatchesByItemUid.set(pw.itemUid, arr)
+  }
+  const automationsById: Record<string, RawAutomationMeta> = data.automations ?? {}
+
+  // P1-7: Remote dispatches by dispatchId
+  const remoteByDispatchId = new Map<string, RawRemoteDispatch>()
+  for (const rd of data.remoteDispatches ?? []) {
+    remoteByDispatchId.set(rd.dispatchId, rd)
+  }
+
+  // Index subagents by parent sessionId (for Worker sessions)
   const subagentsBySession = new Map<string, RawSubagentRun[]>()
   for (const sub of data.subagents) {
     const arr = subagentsBySession.get(sub.sessionId) ?? []
     arr.push(sub)
     subagentsBySession.set(sub.sessionId, arr)
+  }
+
+  // P0-4: Strictly attribute Bot Home Chat subagents to the exact item they belong to
+  // (NEVER leak an earlier item's Home Chat subagent onto a later item created after it ran!)
+  const itemsByChatId = new Map<string, RawItem[]>()
+  for (const it of data.items) {
+    if (!it.chatId) continue
+    const arr = itemsByChatId.get(it.chatId) ?? []
+    arr.push(it)
+    itemsByChatId.set(it.chatId, arr)
+  }
+  const chatSubagentsByItemUid = new Map<string, RawSubagentRun[]>()
+  for (const sub of data.subagents) {
+    // Subagents running inside a Worker session are strictly owned by that Worker, never Home Chat items
+    if (workerSessionIdSet.has(sub.sessionId)) continue
+    const chatItems = itemsByChatId.get(sub.sessionId)
+    if (!chatItems || chatItems.length === 0) continue
+
+    const subAt = sub.startedAt ?? sub.settledAt
+    const mentionSource = [sub.turnPromptPreview ?? '', sub.label ?? '', sub.lastMessage ?? ''].join(' ')
+    const mentionMatches = [...mentionSource.matchAll(/(?:#|item\s*#?)(\d{1,6})\b/gi)]
+      .map((m) => Number(m[1]))
+      .filter((n) => Number.isFinite(n) && n > 0)
+
+    let matchedItem: RawItem | undefined
+    // Pass 1: Explicit `#<number>` mention in the turn prompt / subagent label / lastMessage
+    for (const num of mentionMatches) {
+      const hit = chatItems.find(
+        (it) => it.number === num && (subAt === undefined || it.createdAt <= subAt + 60_000)
+      )
+      if (hit) {
+        matchedItem = hit
+        break
+      }
+    }
+
+    // Pass 2: Strict chronological active-window containment (item MUST have existed when subagent ran!)
+    if (!matchedItem && subAt !== undefined) {
+      const eligible = chatItems.filter((it) => it.createdAt <= subAt + 5_000)
+      if (eligible.length > 0) {
+        const withinActiveWindow = eligible.filter((it) => {
+          const endBound = it.closedAt !== undefined ? it.closedAt + 60_000 : nowMs + 60_000
+          return subAt <= endBound
+        })
+        const pool = withinActiveWindow.length > 0 ? withinActiveWindow : []
+        if (pool.length > 0) {
+          matchedItem = [...pool].sort((a, b) => {
+            const spanA = (a.closedAt ?? nowMs) - a.createdAt
+            const spanB = (b.closedAt ?? nowMs) - b.createdAt
+            if (spanA !== spanB) return spanA - spanB
+            return b.createdAt - a.createdAt
+          })[0]
+        }
+      }
+    } else if (!matchedItem && subAt === undefined && chatItems.length === 1) {
+      // Single-item chat fallback when legacy DB lacks timestamps
+      matchedItem = chatItems[0]
+    }
+
+    if (matchedItem) {
+      const arr = chatSubagentsByItemUid.get(matchedItem.uid) ?? []
+      arr.push(sub)
+      chatSubagentsByItemUid.set(matchedItem.uid, arr)
+    }
+  }
+
+  const formatMessageSenderLabel = (fromHandle: string): string => {
+    const clean = fromHandle.trim()
+    if (!clean) return 'Coordinator'
+    if (clean.startsWith('bot:')) return clean.slice(4) || 'Bot'
+    if (clean.startsWith('orca_session_id:')) {
+      const sid = clean.slice('orca_session_id:'.length).trim()
+      const bId = data.sessionToBotId[sid]
+      if (bId) return botNameMap.get(bId) ?? 'Bot'
+      return `Session ${sid.slice(0, 6)}`
+    }
+    const bId = data.sessionToBotId[clean]
+    if (bId) return botNameMap.get(bId) ?? 'Bot'
+    return truncateText(clean, 24)
   }
 
   // Map dispatches to items (direct link + origin_ref + transitive follow_up/retry/creator/parentTask)
@@ -935,7 +1123,7 @@ export function buildGraphSnapshot(
         kind: 'dispatched',
         actorLabel: 'Orchestrator',
         summary: `派发 Worker (${dispatch.agent ?? 'agent'})`,
-        detail: dispatch.title,
+        detail: truncateText(dispatch.title, 160),
         at: startAt
       }
     ]
@@ -945,7 +1133,7 @@ export function buildGraphSnapshot(
         kind: 'progress',
         actorLabel: 'Worker',
         summary: '进展记录',
-        detail: dispatch.progressNote,
+        detail: truncateText(dispatch.progressNote, 160),
         at: dispatch.changedAt ?? nowMs
       })
     }
@@ -955,9 +1143,99 @@ export function buildGraphSnapshot(
         kind: dStatus,
         actorLabel: 'Worker',
         summary: dStatus === 'failed' ? '执行失败' : dStatus === 'canceled' ? '已中止' : '执行完成',
-        detail: dispatch.reason,
+        detail: dispatch.reason ? truncateText(dispatch.reason, 160) : undefined,
         at: endAt
       })
+    }
+
+    // P0-1: Mid-run messages addressed to this running dispatch
+    const rawMidMsgs = midRunMsgsByDispatch.get(dispatch.dispatchId) ?? []
+    const midRunMessages: MidRunMessage[] = rawMidMsgs.map((m) => ({
+      id: m.id,
+      dispatchId: m.dispatchId,
+      subject: truncateText(m.subject, 72),
+      bodyPreview: truncateText(m.bodyPreview, 180),
+      type: m.type,
+      fromLabel: formatMessageSenderLabel(m.fromHandle),
+      createdAt: m.createdAt,
+      ...(m.deliveredAt !== undefined ? { deliveredAt: m.deliveredAt } : {}),
+      delivered: m.delivered
+    }))
+    for (const m of midRunMessages) {
+      searchTokens.push(m.subject)
+    }
+
+    // P0-2: Worker internal asks to Bot (question_threads)
+    const rawAsks = workerAsksByDispatch.get(dispatch.dispatchId) ?? []
+    const workerAsks: WorkerAskItem[] = rawAsks.map((a) => ({
+      messageId: a.messageId,
+      dispatchId: a.dispatchId,
+      questionSubject: truncateText(a.questionSubject, 72),
+      questionText: truncateText(a.questionText, 180),
+      ...(a.answerText ? { answerText: truncateText(a.answerText, 180) } : {}),
+      ...(a.answerMessageId ? { answerMessageId: a.answerMessageId } : {}),
+      status: a.status,
+      createdAt: a.createdAt,
+      ...(a.answeredAt !== undefined ? { answeredAt: a.answeredAt } : {}),
+      ...(a.answeredAt !== undefined && a.answeredAt >= a.createdAt
+        ? { responseDurationMs: a.answeredAt - a.createdAt }
+        : {})
+    }))
+    for (const a of workerAsks) {
+      searchTokens.push(a.questionSubject)
+    }
+
+    // P0-3: Escalations & retries
+    const rawEscs = escalationsByDispatch.get(dispatch.dispatchId) ?? []
+    const escalations: EscalationEvent[] = rawEscs.map((e) => {
+      const recovered =
+        dStatus === 'done' ||
+        (dStatus === 'working' &&
+          dispatch.changedAt !== undefined &&
+          dispatch.changedAt > e.createdAt + 2_000)
+      const recEnd = dStatus === 'done' ? endAt : dispatch.changedAt
+      const recoveryDurationMs =
+        recovered && recEnd !== undefined && recEnd >= e.createdAt
+          ? recEnd - e.createdAt
+          : undefined
+      return {
+        id: e.id,
+        dispatchId: dispatch.dispatchId,
+        subject: truncateText(e.subject, 72),
+        reason: truncateText(e.bodyPreview || e.subject, 180),
+        createdAt: e.createdAt,
+        recovered,
+        ...(recoveryDurationMs !== undefined ? { recoveryDurationMs } : {})
+      }
+    })
+    for (const e of escalations) {
+      searchTokens.push(e.subject)
+    }
+
+    // P1-7: Remote host & decision gate metadata
+    const remoteRec = remoteByDispatchId.get(dispatch.dispatchId)
+    const remoteHost =
+      remoteRec?.environmentId ??
+      (dispatch.hostScope && dispatch.hostScope !== 'local' ? dispatch.hostScope : undefined)
+    if (remoteHost) searchTokens.push(remoteHost, 'remote', '远程')
+
+    const stepGate = gateByTaskId.get(dispatch.taskId)
+    const gateInfo: DecisionGateInfo | undefined = stepGate
+      ? {
+          id: stepGate.id,
+          taskId: stepGate.taskId,
+          question: truncateText(stepGate.question, 180),
+          options: [...stepGate.options],
+          status: stepGate.status,
+          ...(stepGate.resolution ? { resolution: truncateText(stepGate.resolution, 180) } : {}),
+          createdAt: stepGate.createdAt,
+          ...(stepGate.resolvedAt !== undefined ? { resolvedAt: stepGate.resolvedAt } : {})
+        }
+      : undefined
+    if (gateInfo) searchTokens.push(gateInfo.question, 'gate', '闸门')
+
+    if (workerClassification && workerClassification.sessions.length > 0 && !tb.workerSessionsSummary) {
+      tb.workerSessionsSummary = workerClassification.sessions
     }
 
     const node: GraphNode = {
@@ -981,9 +1259,23 @@ export function buildGraphSnapshot(
       durationMs,
       workspaceId: dispatch.worktreeId ?? botHomeWorkspaceId,
       terminalId: dispatch.terminalHandle,
-      summary: dispatch.progressNote ?? dispatch.reason ?? dispatch.title,
+      summary: truncateText(dispatch.progressNote ?? dispatch.reason ?? dispatch.title, 240),
       links: [],
       timeline: workerTimeline,
+      ...(midRunMessages.length > 0
+        ? { midRunMessages, midRunMsgCount: midRunMessages.length }
+        : {}),
+      ...(workerAsks.length > 0 ? { workerAsks, workerAskCount: workerAsks.length } : {}),
+      ...(escalations.length > 0 ? { escalations, escalationCount: escalations.length } : {}),
+      ...(dispatch.retryOfDispatchId
+        ? { isRetry: true, retryOfDispatchId: dispatch.retryOfDispatchId }
+        : {}),
+      ...(dispatch.failureCount && dispatch.failureCount > 0
+        ? { failureCount: dispatch.failureCount }
+        : {}),
+      ...(dispatch.lastFailure ? { lastFailure: truncateText(dispatch.lastFailure, 180) } : {}),
+      ...(remoteHost ? { remoteHost } : {}),
+      ...(gateInfo ? { gateInfo } : {}),
       workerGroupKey: workerCls?.groupKey ?? workerIdentity?.groupKey ?? `wg:${dispatch.dispatchId}`,
       workerGroupLabel:
         workerCls?.groupLabel ?? workerIdentity?.groupLabel ?? extractWorktreeLabel(dispatch.worktreeId),
@@ -996,8 +1288,7 @@ export function buildGraphSnapshot(
             workerCollabMode: workerCls.collabMode,
             workerStepTransition: workerCls.stepTransition,
             ...(workerCls.isNewWorker ? { isNewWorker: true } : {}),
-            ...(workerCls.isSessionSwitch ? { isSessionSwitch: true } : {}),
-            workerSessions: workerClassification?.sessions
+            ...(workerCls.isSessionSwitch ? { isSessionSwitch: true } : {})
           }
         : isSubWorker
           ? { isSubWorker: true }
@@ -1014,7 +1305,7 @@ export function buildGraphSnapshot(
       node.pendingDecision = {
         botName: tb.botName,
         ...(tb.itemNumber !== undefined ? { itemNumber: tb.itemNumber } : {}),
-        questionText: truncateMultiline(matchingGate.question, 600),
+        questionText: truncateMultiline(matchingGate.question, 400),
         options: [...matchingGate.options],
         multiSelect: false,
         gateId: matchingGate.id
@@ -1259,8 +1550,9 @@ export function buildGraphSnapshot(
         ? [timelineAll[0], ...timelineAll.slice(-(maxTl - 1))]
         : timelineAll
 
+    const automationLinksRaw = itemLinksRaw.filter((l) => l.kind === 'automation')
     const externalLinks: ExternalLinkRef[] = itemLinksRaw
-      .filter((l) => l.kind !== 'dispatch')
+      .filter((l) => l.kind !== 'dispatch' && l.kind !== 'automation')
       .map((l) => ({
         kind: l.kind,
         ref: l.ref,
@@ -1620,63 +1912,61 @@ export function buildGraphSnapshot(
       appendSpineQaGroup(grp)
     }
 
-    // Attach subagents spawned directly on the item's chat session directly under Task Root!
-    if (item.chatId) {
-      const chatSubs = subagentsBySession.get(item.chatId) ?? []
-      for (const sub of chatSubs) {
-        const subId = `subagent:${sub.sessionId}:${sub.subagentId}`
-        if (tb.nodeMap.has(subId)) continue
-        totalSubagents += 1
-        searchTokens.push(sub.label)
-        const sStatus = inferSubagentStatus(sub.state)
-        const subDuration =
-          sub.startedAt && sub.settledAt && sub.settledAt >= sub.startedAt
-            ? sub.settledAt - sub.startedAt
-            : undefined
-        addTaskNode(tb, {
-          id: subId,
-          kind: 'subagent',
-          botId: item.ownerBotId,
-          itemUid: item.uid,
-          itemNumber: item.number,
-          sessionId: sub.sessionId,
-          title: truncateText(sub.label, 48),
-          subtitle: sub.tokens ? `${Math.round(sub.tokens / 1000)}k tokens` : undefined,
-          badge: 'Subagent',
-          status: sStatus,
-          isCurrent: sStatus === 'working',
-          startedAt: sub.startedAt,
-          endedAt: sub.settledAt,
-          updatedAt: sub.settledAt ?? sub.startedAt,
-          durationMs: subDuration,
-          workspaceId: bot?.workspaceId,
-          summary: sub.lastMessage ?? sub.label,
-          links: [],
-          timeline: [
-            {
-              id: `sub-ev:${sub.subagentId}`,
-              kind: 'subagent',
-              actorLabel: 'Subagent',
-              summary: sub.label,
-              detail: sub.lastMessage,
-              at: sub.settledAt ?? sub.startedAt ?? item.createdAt
-            }
-          ],
-          layer: 1,
-          x: 0,
-          y: 0,
-          width: L2_NODE_WIDTH,
-          height: L2_NODE_HEIGHT
-        })
-        addTaskEdge(tb, {
-          id: `edge:${taskId}->${subId}`,
-          from: taskId,
-          to: subId,
-          kind: 'subagent',
-          label: 'Subagent',
-          at: sub.startedAt
-        })
-      }
+    // P0-4: Attach ONLY Home Chat subagents strictly attributed to THIS item (never leak from earlier items!)
+    const itemChatSubs = chatSubagentsByItemUid.get(item.uid) ?? []
+    for (const sub of itemChatSubs) {
+      const subId = `subagent:${sub.sessionId}:${sub.subagentId}`
+      if (tb.nodeMap.has(subId)) continue
+      totalSubagents += 1
+      searchTokens.push(sub.label)
+      const sStatus = inferSubagentStatus(sub.state)
+      const subDuration =
+        sub.startedAt && sub.settledAt && sub.settledAt >= sub.startedAt
+          ? sub.settledAt - sub.startedAt
+          : undefined
+      addTaskNode(tb, {
+        id: subId,
+        kind: 'subagent',
+        botId: item.ownerBotId,
+        itemUid: item.uid,
+        itemNumber: item.number,
+        sessionId: sub.sessionId,
+        title: truncateText(sub.label, 48),
+        subtitle: sub.tokens ? `${Math.round(sub.tokens / 1000)}k tokens` : undefined,
+        badge: 'Subagent',
+        status: sStatus,
+        isCurrent: sStatus === 'working',
+        startedAt: sub.startedAt,
+        endedAt: sub.settledAt,
+        updatedAt: sub.settledAt ?? sub.startedAt,
+        durationMs: subDuration,
+        workspaceId: bot?.workspaceId,
+        summary: truncateText(sub.lastMessage ?? sub.label, 200),
+        links: [],
+        timeline: [
+          {
+            id: `sub-ev:${sub.subagentId}`,
+            kind: 'subagent',
+            actorLabel: 'Subagent',
+            summary: truncateText(sub.label, 80),
+            detail: sub.lastMessage ? truncateText(sub.lastMessage, 160) : undefined,
+            at: sub.settledAt ?? sub.startedAt ?? item.createdAt
+          }
+        ],
+        layer: 1,
+        x: 0,
+        y: 0,
+        width: L2_NODE_WIDTH,
+        height: L2_NODE_HEIGHT
+      })
+      addTaskEdge(tb, {
+        id: `edge:${taskId}->${subId}`,
+        from: taskId,
+        to: subId,
+        kind: 'subagent',
+        label: 'Subagent',
+        at: sub.startedAt
+      })
     }
 
     // 3. MR / PR Output Node (if external links exist, cleanly attached at end of execution spine)
@@ -1878,6 +2168,177 @@ export function buildGraphSnapshot(
       tb.spineIds.push(wId)
       spineLayer += 1
       activeBlockerLabel = '等待外部响应'
+    }
+
+    // P1-7: Standalone Orchestration Decision Gate card (if task has a gate not already surfaced on needs_you)
+    const itemGate = itemDispatches
+      .map((d) => gateByTaskId.get(d.taskId))
+      .find((g): g is RawDecisionGate => Boolean(g))
+    if (itemGate) {
+      const gateCardInfo: DecisionGateInfo = {
+        id: itemGate.id,
+        taskId: itemGate.taskId,
+        question: truncateText(itemGate.question, 180),
+        options: [...itemGate.options],
+        status: itemGate.status,
+        ...(itemGate.resolution ? { resolution: truncateText(itemGate.resolution, 180) } : {}),
+        createdAt: itemGate.createdAt,
+        ...(itemGate.resolvedAt !== undefined ? { resolvedAt: itemGate.resolvedAt } : {})
+      }
+      const existingNyNode = tb.nodeMap.get(`ms:${item.uid}:needs_you`)
+      if (existingNyNode) {
+        existingNyNode.gateInfo = gateCardInfo
+      } else {
+        const gId = `ms:${item.uid}:gate:${itemGate.id}`
+        const prevId = tb.spineIds[tb.spineIds.length - 1]
+        const isPendingGate = itemGate.status === 'pending'
+        addTaskNode(tb, {
+          id: gId,
+          kind: 'milestone',
+          milestoneKind: 'gate',
+          botId: item.ownerBotId,
+          itemUid: item.uid,
+          itemNumber: item.number,
+          title: truncateText(itemGate.question, 52),
+          subtitle: isPendingGate
+            ? '等待闸门拍板'
+            : itemGate.resolution
+              ? `已放行：${truncateText(itemGate.resolution, 28)}`
+              : '闸门已放行',
+          badge: '决策闸门',
+          status: isPendingGate ? 'needs_you' : itemGate.status === 'timeout' ? 'failed' : 'done',
+          isCurrent: isPendingGate,
+          startedAt: itemGate.createdAt,
+          endedAt: itemGate.resolvedAt,
+          updatedAt: itemGate.resolvedAt ?? itemGate.createdAt,
+          durationMs: itemGate.resolvedAt
+            ? Math.max(0, itemGate.resolvedAt - itemGate.createdAt)
+            : Math.max(0, nowMs - itemGate.createdAt),
+          workspaceId: bot?.workspaceId,
+          summary: truncateText(
+            itemGate.resolution ? `${itemGate.question} → ${itemGate.resolution}` : itemGate.question,
+            240
+          ),
+          gateInfo: gateCardInfo,
+          ...(isPendingGate
+            ? {
+                pendingDecision: {
+                  itemNumber: item.number,
+                  botName,
+                  questionText: truncateMultiline(itemGate.question, 400),
+                  options: [...itemGate.options],
+                  multiSelect: false,
+                  gateId: itemGate.id
+                }
+              }
+            : {}),
+          links: [],
+          timeline: [],
+          layer: spineLayer,
+          x: 0,
+          y: 0,
+          width: L2_NODE_WIDTH,
+          height: L2_NODE_HEIGHT
+        })
+        addTaskEdge(tb, {
+          id: `edge:${prevId}->${gId}`,
+          from: prevId,
+          to: gId,
+          kind: 'flow',
+          at: itemGate.createdAt
+        })
+        tb.spineIds.push(gId)
+        spineLayer += 1
+      }
+    }
+
+    // P1-6: Automation / PR-Watch wake triggers (especially for Waiting tasks)
+    const itemPrWatches = prWatchesByItemUid.get(item.uid) ?? []
+    const autoTriggers: AutomationTriggerInfo[] = []
+    for (const al of automationLinksRaw) {
+      const meta = automationsById[al.ref]
+      autoTriggers.push({
+        kind: 'automation',
+        id: al.ref,
+        name: meta?.name ?? `自动化 #${al.ref.slice(0, 8)}`,
+        ...(meta?.rrule ? { schedule: meta.rrule } : {}),
+        ...(meta?.nextRunAt !== undefined ? { nextRunAt: meta.nextRunAt } : {}),
+        ...(meta ? { enabled: meta.enabled } : {})
+      })
+    }
+    for (const pw of itemPrWatches) {
+      autoTriggers.push({
+        kind: 'pr_watch',
+        id: `prwatch:${pw.prSubject}`,
+        name: pw.prSubject,
+        prSubject: pw.prSubject,
+        ...(pw.pausedReason ? { pausedReason: pw.pausedReason } : {})
+      })
+    }
+    if (autoTriggers.length > 0) {
+      const waitNoteEv =
+        item.waitEvent !== undefined
+          ? events.find((ev) => ev.id === item.waitEvent)
+          : waitingEvents[waitingEvents.length - 1]
+      const waitNoteText = waitNoteEv
+        ? truncateText(String(safeParseObj(waitNoteEv.data).note ?? ''), 120) || undefined
+        : undefined
+      const anchorId = tb.spineIds[tb.spineIds.length - 1]
+      for (let aIdx = 0; aIdx < Math.min(autoTriggers.length, 3); aIdx += 1) {
+        const trig = autoTriggers[aIdx]
+        if (waitNoteText && !trig.waitNote) trig.waitNote = waitNoteText
+        const autoNodeId = `ms:${item.uid}:auto:${aIdx}`
+        const isPrWatch = trig.kind === 'pr_watch'
+        const autoSubtitle = isPrWatch
+          ? trig.pausedReason
+            ? `已暂停 · ${truncateText(trig.pausedReason, 22)}`
+            : 'PR 监听唤醒'
+          : trig.schedule
+            ? truncateText(trig.schedule, 30)
+            : trig.enabled === false
+              ? '已禁用'
+              : '定时触发唤醒'
+        searchTokens.push(trig.name, 'automation', '自动化')
+        addTaskNode(tb, {
+          id: autoNodeId,
+          kind: 'milestone',
+          milestoneKind: 'automation',
+          botId: item.ownerBotId,
+          itemUid: item.uid,
+          itemNumber: item.number,
+          title: truncateText(trig.name, 48),
+          subtitle: autoSubtitle,
+          badge: isPrWatch ? 'PR 监听' : '自动化唤醒',
+          status: item.status === 'waiting' ? 'waiting' : trig.enabled === false ? 'canceled' : 'done',
+          isCurrent: item.status === 'waiting',
+          updatedAt: trig.nextRunAt ?? item.lastActivityAt,
+          workspaceId: bot?.workspaceId,
+          summary: truncateText(
+            [trig.name, trig.schedule, trig.waitNote].filter(Boolean).join(' · '),
+            200
+          ),
+          automationInfo: trig,
+          links: [],
+          timeline: [],
+          layer: spineLayer,
+          x: 0,
+          y: 0,
+          width: L2_NODE_WIDTH,
+          height: L2_NODE_HEIGHT
+        })
+        addTaskEdge(tb, {
+          id: `edge:${anchorId}->${autoNodeId}`,
+          from: anchorId,
+          to: autoNodeId,
+          kind: 'flow',
+          label: '自动唤醒',
+          at: item.lastActivityAt
+        })
+        if (aIdx === 0) {
+          tb.spineIds.push(autoNodeId)
+          spineLayer += 1
+        }
+      }
     }
 
     // Build compact top lifecycle progress bar (preserves created / historical needs_you / historical waiting / done with ZERO info loss!)
@@ -2225,6 +2686,8 @@ export function buildGraphSnapshot(
     kind: CrossBotRelationKind
     subject: string
     bodyPreview?: string
+    replyStatus?: 'answered' | 'pending'
+    isSameBotCrossChat?: boolean
     at: number
   }
 
@@ -2297,7 +2760,32 @@ export function buildGraphSnapshot(
       : undefined
     const fromEnd = resolveCrossEnd(msg.fromSessionId, fromHintBot, msg.createdAt)
     const toEnd = resolveCrossEnd(msg.toSessionId, undefined, msg.createdAt)
-    if (!fromEnd || !toEnd || fromEnd.botId === toEnd.botId) continue
+    if (!fromEnd || !toEnd) continue
+    const replyStatus = replyStatusByMsgId.get(msg.id)
+    const isSameBot = fromEnd.botId === toEnd.botId
+    if (isSameBot) {
+      // P1-5: Same-Bot cross-chat collaboration (distinct chat sessions of the same Bot, not internal worker dispatch)
+      const distinctSessions =
+        Boolean(msg.fromSessionId && msg.toSessionId && msg.fromSessionId !== msg.toSessionId) &&
+        !workerSessionIdSet.has(msg.fromSessionId!) &&
+        !workerSessionIdSet.has(msg.toSessionId!)
+      if (!distinctSessions) continue
+      if (!fromEnd.taskId && !toEnd.taskId && range !== 'all') continue
+      crossEvents.push({
+        fromBotId: fromEnd.botId,
+        toBotId: toEnd.botId,
+        fromTaskId: fromEnd.taskId,
+        fromNodeId: fromEnd.nodeId,
+        toTaskId: toEnd.taskId,
+        kind: 'cross_chat',
+        subject: truncateText(msg.subject, 52),
+        bodyPreview: msg.bodyPreview ? truncateText(msg.bodyPreview, 180) : undefined,
+        ...(replyStatus ? { replyStatus } : {}),
+        isSameBotCrossChat: true,
+        at: msg.createdAt
+      })
+      continue
+    }
     if (!fromEnd.taskId && !toEnd.taskId && range !== 'all') continue
 
     const relationKind = classifyCrossBotRelation(msg.type, msg.subject, msg.bodyPreview)
@@ -2311,6 +2799,7 @@ export function buildGraphSnapshot(
       kind: relationKind,
       subject: truncateText(msg.subject, 52),
       bodyPreview: msg.bodyPreview ? truncateText(msg.bodyPreview, 180) : undefined,
+      ...(replyStatus ? { replyStatus } : {}),
       at: msg.createdAt
     })
   }
@@ -2355,6 +2844,7 @@ export function buildGraphSnapshot(
       primaryTaskId?: string
       fromTaskId?: string
       toTaskId?: string
+      replyStatus?: 'answered' | 'pending'
       taskLinkMap: Map<string, BotCollaborationTaskLink>
     }
   >()
@@ -2371,69 +2861,79 @@ export function buildGraphSnapshot(
       count: number
       latestSubject: string
       latestAt: number
+      replyStatus?: 'answered' | 'pending'
       timeline: TimelineEntry[]
     }
   >()
 
   for (const ce of crossEvents) {
-    const collabKey = `${ce.fromBotId}->${ce.toBotId}:${ce.kind}`
-    const taskLinkKey = `${ce.fromTaskId ?? ''}->${ce.toTaskId ?? ''}`
-    const existingCollab = collabMap.get(collabKey)
-    if (existingCollab) {
-      existingCollab.count += 1
-      if (ce.fromTaskId) existingCollab.relatedTaskIds.add(ce.fromTaskId)
-      if (ce.toTaskId) existingCollab.relatedTaskIds.add(ce.toTaskId)
-      if (ce.at >= existingCollab.latestAt) {
-        existingCollab.latestAt = ce.at
-        existingCollab.latestSubject = ce.subject
-        existingCollab.primaryTaskId = ce.fromTaskId ?? ce.toTaskId ?? existingCollab.primaryTaskId
-        existingCollab.fromTaskId = ce.fromTaskId ?? existingCollab.fromTaskId
-        existingCollab.toTaskId = ce.toTaskId ?? existingCollab.toTaskId
-      }
-      const existingPair = existingCollab.taskLinkMap.get(taskLinkKey)
-      if (existingPair) {
-        existingPair.count += 1
-        if (ce.at >= existingPair.latestAt) {
-          existingPair.latestAt = ce.at
-          existingPair.subject = ce.subject
+    if (!ce.isSameBotCrossChat && ce.fromBotId !== ce.toBotId) {
+      const collabKey = `${ce.fromBotId}->${ce.toBotId}:${ce.kind}`
+      const taskLinkKey = `${ce.fromTaskId ?? ''}->${ce.toTaskId ?? ''}`
+      const existingCollab = collabMap.get(collabKey)
+      if (existingCollab) {
+        existingCollab.count += 1
+        if (ce.fromTaskId) existingCollab.relatedTaskIds.add(ce.fromTaskId)
+        if (ce.toTaskId) existingCollab.relatedTaskIds.add(ce.toTaskId)
+        if (ce.replyStatus === 'pending') {
+          existingCollab.replyStatus = 'pending'
+        } else if (ce.replyStatus === 'answered' && !existingCollab.replyStatus) {
+          existingCollab.replyStatus = 'answered'
+        }
+        if (ce.at >= existingCollab.latestAt) {
+          existingCollab.latestAt = ce.at
+          existingCollab.latestSubject = ce.subject
+          existingCollab.primaryTaskId = ce.fromTaskId ?? ce.toTaskId ?? existingCollab.primaryTaskId
+          existingCollab.fromTaskId = ce.fromTaskId ?? existingCollab.fromTaskId
+          existingCollab.toTaskId = ce.toTaskId ?? existingCollab.toTaskId
+          if (ce.replyStatus) existingCollab.replyStatus = ce.replyStatus
+        }
+        const existingPair = existingCollab.taskLinkMap.get(taskLinkKey)
+        if (existingPair) {
+          existingPair.count += 1
+          if (ce.at >= existingPair.latestAt) {
+            existingPair.latestAt = ce.at
+            existingPair.subject = ce.subject
+          }
+        } else {
+          existingCollab.taskLinkMap.set(taskLinkKey, {
+            fromTaskId: ce.fromTaskId,
+            toTaskId: ce.toTaskId,
+            subject: ce.subject,
+            count: 1,
+            latestAt: ce.at
+          })
         }
       } else {
-        existingCollab.taskLinkMap.set(taskLinkKey, {
+        const related = new Set<string>()
+        if (ce.fromTaskId) related.add(ce.fromTaskId)
+        if (ce.toTaskId) related.add(ce.toTaskId)
+        const taskLinkMap = new Map<string, BotCollaborationTaskLink>()
+        taskLinkMap.set(taskLinkKey, {
           fromTaskId: ce.fromTaskId,
           toTaskId: ce.toTaskId,
           subject: ce.subject,
           count: 1,
           latestAt: ce.at
         })
+        collabMap.set(collabKey, {
+          fromBotId: ce.fromBotId,
+          toBotId: ce.toBotId,
+          kind: ce.kind,
+          count: 1,
+          latestSubject: ce.subject,
+          latestAt: ce.at,
+          relatedTaskIds: related,
+          primaryTaskId: ce.fromTaskId ?? ce.toTaskId,
+          fromTaskId: ce.fromTaskId,
+          toTaskId: ce.toTaskId,
+          ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {}),
+          taskLinkMap
+        })
       }
-    } else {
-      const related = new Set<string>()
-      if (ce.fromTaskId) related.add(ce.fromTaskId)
-      if (ce.toTaskId) related.add(ce.toTaskId)
-      const taskLinkMap = new Map<string, BotCollaborationTaskLink>()
-      taskLinkMap.set(taskLinkKey, {
-        fromTaskId: ce.fromTaskId,
-        toTaskId: ce.toTaskId,
-        subject: ce.subject,
-        count: 1,
-        latestAt: ce.at
-      })
-      collabMap.set(collabKey, {
-        fromBotId: ce.fromBotId,
-        toBotId: ce.toBotId,
-        kind: ce.kind,
-        count: 1,
-        latestSubject: ce.subject,
-        latestAt: ce.at,
-        relatedTaskIds: related,
-        primaryTaskId: ce.fromTaskId ?? ce.toTaskId,
-        fromTaskId: ce.fromTaskId,
-        toTaskId: ce.toTaskId,
-        taskLinkMap
-      })
     }
 
-    // Attach outgoing cross-bot branch node onto source TaskGraph
+    // Attach outgoing cross-bot / same-bot cross-chat branch node onto source TaskGraph
     if (ce.fromTaskId && taskBuilds.has(ce.fromTaskId)) {
       const tb = taskBuilds.get(ce.fromTaskId)!
       const parentNodeId =
@@ -2444,7 +2944,7 @@ export function buildGraphSnapshot(
       const tlItem: TimelineEntry = {
         id: `cross:${ce.fromBotId}:${ce.toBotId}:${ce.at}`,
         kind: ce.kind,
-        actorLabel: `${fromBotName} → ${toBotName}`,
+        actorLabel: ce.isSameBotCrossChat ? `${fromBotName} · 跨会话` : `${fromBotName} → ${toBotName}`,
         summary: ce.subject,
         detail: ce.bodyPreview,
         at: ce.at
@@ -2454,10 +2954,16 @@ export function buildGraphSnapshot(
       if (existingBranch) {
         existingBranch.count += 1
         existingBranch.timeline.push(tlItem)
+        if (ce.replyStatus === 'pending') {
+          existingBranch.replyStatus = 'pending'
+        } else if (ce.replyStatus === 'answered' && !existingBranch.replyStatus) {
+          existingBranch.replyStatus = 'answered'
+        }
         if (ce.at >= existingBranch.latestAt) {
           existingBranch.latestAt = ce.at
           existingBranch.latestSubject = ce.subject
           if (ce.toTaskId) existingBranch.toTaskId = ce.toTaskId
+          if (ce.replyStatus) existingBranch.replyStatus = ce.replyStatus
         }
       } else {
         taskCrossBranchMap.set(branchKey, {
@@ -2469,6 +2975,7 @@ export function buildGraphSnapshot(
           count: 1,
           latestSubject: ce.subject,
           latestAt: ce.at,
+          ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {}),
           timeline: [tlItem]
         })
       }
@@ -2536,13 +3043,29 @@ export function buildGraphSnapshot(
           ? 'cross_bot_sync'
           : 'cross_bot_question'
     const edgePrefix =
-      br.kind === 'handoff' ? '派发' : br.kind === 'sync_back' ? '回传同步' : '问询'
+      br.kind === 'handoff'
+        ? '派发'
+        : br.kind === 'sync_back'
+          ? '回传同步'
+          : br.kind === 'cross_chat'
+            ? '跨会话问询'
+            : '问询'
     const edgeLabel =
-      br.count > 1 ? `${edgePrefix} · ${toBotName} ×${br.count}` : `${edgePrefix} · ${toBotName}`
+      br.kind === 'cross_chat'
+        ? br.count > 1
+          ? `${edgePrefix} ×${br.count}`
+          : edgePrefix
+        : br.count > 1
+          ? `${edgePrefix} · ${toBotName} ×${br.count}`
+          : `${edgePrefix} · ${toBotName}`
     const crossNodeId = `cross:${br.parentNodeId}->${br.toBotId}:${br.kind}`
 
     const peerStatus: NodeStatus =
-      targetTb?.status ?? (tb.status === 'waiting' && br.kind === 'question' ? 'waiting' : 'done')
+      br.replyStatus === 'pending'
+        ? 'waiting'
+        : br.replyStatus === 'answered'
+          ? 'done'
+          : (targetTb?.status ?? (tb.status === 'waiting' && br.kind === 'question' ? 'waiting' : 'done'))
 
     addTaskNode(tb, {
       id: crossNodeId,
@@ -2551,12 +3074,17 @@ export function buildGraphSnapshot(
       itemUid: tb.itemUid,
       itemNumber: tb.itemNumber,
       title: br.latestSubject,
-      subtitle: targetTb
-        ? `${toBotName} · ${targetTb.itemNumber ? `#${targetTb.itemNumber}` : '关联任务'}`
-        : toBotName,
+      subtitle:
+        br.kind === 'cross_chat'
+          ? targetTb
+            ? `${toBotName} · 另一会话 ${targetTb.itemNumber ? `#${targetTb.itemNumber}` : ''}`.trim()
+            : `${toBotName} · 跨会话`
+          : targetTb
+            ? `${toBotName} · ${targetTb.itemNumber ? `#${targetTb.itemNumber}` : '关联任务'}`
+            : toBotName,
       badge: edgePrefix,
       status: peerStatus,
-      isCurrent: false,
+      isCurrent: br.replyStatus === 'pending',
       updatedAt: br.latestAt,
       workspaceId: toBot?.workspaceId,
       summary: br.timeline[br.timeline.length - 1]?.detail ?? br.latestSubject,
@@ -2568,6 +3096,7 @@ export function buildGraphSnapshot(
       targetBotName: toBotName,
       targetTaskId: targetTb?.taskId,
       targetTaskNumber: targetTb?.itemNumber,
+      ...(br.replyStatus ? { replyStatus: br.replyStatus } : {}),
       crossLinks: [
         {
           direction: 'outgoing',
@@ -2579,7 +3108,8 @@ export function buildGraphSnapshot(
           peerTaskTitle: targetTb?.title,
           subject: br.latestSubject,
           count: br.count,
-          at: br.latestAt
+          at: br.latestAt,
+          ...(br.replyStatus ? { replyStatus: br.replyStatus } : {})
         }
       ],
       layer: 2,
@@ -2693,6 +3223,9 @@ export function buildGraphSnapshot(
       workspaceId: tb.workspaceId,
       currentStepLabel: tb.currentStepLabel,
       lifecycle: tb.lifecycle,
+      ...(tb.workerSessionsSummary && tb.workerSessionsSummary.length > 0
+        ? { workerSessions: tb.workerSessionsSummary }
+        : {}),
       nodes: tb.nodes,
       edges: tb.edges,
       bounds
@@ -2718,6 +3251,7 @@ export function buildGraphSnapshot(
       primaryTaskId: c.primaryTaskId,
       fromTaskId: c.fromTaskId,
       toTaskId: c.toTaskId,
+      ...(c.replyStatus ? { replyStatus: c.replyStatus } : {}),
       taskLinks: [...c.taskLinkMap.values()].sort((a, b) => b.latestAt - a.latestAt)
     }))
     .sort((a, b) => b.latestAt - a.latestAt)

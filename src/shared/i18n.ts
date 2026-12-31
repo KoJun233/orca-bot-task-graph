@@ -25,6 +25,10 @@ export const I18N_MESSAGES = {
     bootFailed: '启动失败',
     bootFailedTitle: '编辑器启动失败',
     workerUnreachableTitle: '无法连接插件 Worker',
+    workerQueryErrorTitle: '加载图谱数据时出错',
+    retryLoadBtn: '重试加载',
+    truncatedBannerPrefix: '历史过多，已优先加载最近',
+    truncatedBannerSuffix: '项以保持流畅（可在筛选中按时间缩小范围）',
 
     // Time ranges
     timeRangeAria: '时间范围',
@@ -198,7 +202,7 @@ export const I18N_MESSAGES = {
 
     // Q&A Hover Popover
     qaCompactPending: '待拍板',
-    qaCompactAnswered: '问答',
+    qaCompactAnswered: '拍板',
     qaPopoverPendingWait: '等待主人拍板',
     qaPopoverFallbackDone: '已完成拍板',
     qaPopoverFallbackPrompt: '等待确认决策',
@@ -232,8 +236,10 @@ export const I18N_MESSAGES = {
     // Multi-Worker Session Precision
     workerRoleDev: '开发',
     workerRoleReview: '审查',
+    workerRoleRelease: '发布',
     workerRoleDevFull: '开发 Worker',
     workerRoleReviewFull: '审查 Worker',
+    workerRoleReleaseFull: '发布 Worker',
     workerSingleSessionHint: '同一 Worker 会话连续追派，无跨会话切换',
     workerNewBadge: '新 Worker',
     workerNewReviewBadge: '审查 · 新',
@@ -254,6 +260,37 @@ export const I18N_MESSAGES = {
     collabModePingPong: '回合交接',
     collabModeParallel: '并发多 Worker',
 
+    // P0 + P1 Agent Interactions
+    midRunBadgePrefix: '追加消息',
+    midRunDelivered: '已送达',
+    midRunQueued: '排队中',
+    midRunDrawerHeading: '中途追加指令',
+    workerAskPending: '请示中',
+    workerAskAnswered: '请示',
+    workerAskDrawerHeading: 'Worker 内部请示',
+    workerAskQuestionTag: '请示',
+    workerAskAnswerTag: '答复',
+    workerAskWaitingReply: '等待 Bot 内部答复…',
+    escalationRecoveredBadge: '中断已恢复',
+    escalationActiveBadge: '异常中断',
+    escalationDrawerHeading: '异常中断记录',
+    escalationRecoveryTime: '恢复耗时',
+    retryBadge: '重试',
+    remoteBadgePrefix: '远程',
+    gateBadgePending: '决策闸门',
+    gateBadgeResolved: '闸门放行',
+    gateDrawerHeading: '编排决策闸门',
+    gateResolutionLabel: '放行结果',
+    automationBadge: '自动化唤醒',
+    prWatchBadge: 'PR 监听',
+    automationDrawerHeading: '自动化 / 监听唤醒',
+    automationScheduleLabel: '触发规则',
+    automationNextRunLabel: '下次触发',
+    crossChatBadge: '跨会话问询',
+    replyAnsweredTag: '已答',
+    replyPendingTag: '待答',
+    inspectorLoadingDetail: '正在加载完整内容…',
+
     // Glossary aria
     glossaryAriaPrefix: '名词解释：'
   },
@@ -266,6 +303,10 @@ export const I18N_MESSAGES = {
     bootFailed: 'Boot failed',
     bootFailedTitle: 'Editor failed to start',
     workerUnreachableTitle: 'Unable to reach plugin Worker',
+    workerQueryErrorTitle: 'Failed to load graph snapshot',
+    retryLoadBtn: 'Retry',
+    truncatedBannerPrefix: 'Large history: showing latest',
+    truncatedBannerSuffix: 'items for speed (narrow the time range to inspect older tasks)',
 
     // Time ranges
     timeRangeAria: 'Time range',
@@ -439,7 +480,7 @@ export const I18N_MESSAGES = {
 
     // Q&A Hover Popover
     qaCompactPending: 'Needs you',
-    qaCompactAnswered: 'Q&A',
+    qaCompactAnswered: 'Decided',
     qaPopoverPendingWait: 'Waiting for your decision',
     qaPopoverFallbackDone: 'Decision recorded',
     qaPopoverFallbackPrompt: 'Awaiting confirmation',
@@ -473,8 +514,10 @@ export const I18N_MESSAGES = {
     // Multi-Worker Session Precision
     workerRoleDev: 'Dev',
     workerRoleReview: 'Review',
+    workerRoleRelease: 'Release',
     workerRoleDevFull: 'Dev Worker',
     workerRoleReviewFull: 'Review Worker',
+    workerRoleReleaseFull: 'Release Worker',
     workerSingleSessionHint: 'Continuous follow-ups in the same Worker session (no session switch)',
     workerNewBadge: 'New',
     workerNewReviewBadge: 'Review · New',
@@ -494,6 +537,37 @@ export const I18N_MESSAGES = {
     collabModeSerial: 'Serial relay',
     collabModePingPong: 'Ping-pong handoff',
     collabModeParallel: 'Parallel Workers',
+
+    // P0 + P1 Agent Interactions
+    midRunBadgePrefix: 'Msg',
+    midRunDelivered: 'Delivered',
+    midRunQueued: 'Queued',
+    midRunDrawerHeading: 'Mid-run Messages',
+    workerAskPending: 'Asking Bot',
+    workerAskAnswered: 'Ask',
+    workerAskDrawerHeading: 'Worker Asks',
+    workerAskQuestionTag: 'Ask',
+    workerAskAnswerTag: 'Reply',
+    workerAskWaitingReply: 'Waiting for Bot reply…',
+    escalationRecoveredBadge: 'Recovered',
+    escalationActiveBadge: 'Escalated',
+    escalationDrawerHeading: 'Escalation Events',
+    escalationRecoveryTime: 'Recovered in',
+    retryBadge: 'Retry',
+    remoteBadgePrefix: 'Remote',
+    gateBadgePending: 'Decision Gate',
+    gateBadgeResolved: 'Gate Resolved',
+    gateDrawerHeading: 'Decision Gate',
+    gateResolutionLabel: 'Resolution',
+    automationBadge: 'Automation',
+    prWatchBadge: 'PR Watch',
+    automationDrawerHeading: 'Automation Wake Trigger',
+    automationScheduleLabel: 'Schedule',
+    automationNextRunLabel: 'Next run',
+    crossChatBadge: 'Cross-chat',
+    replyAnsweredTag: 'Answered',
+    replyPendingTag: 'Pending',
+    inspectorLoadingDetail: 'Loading full detail…',
 
     // Glossary aria
     glossaryAriaPrefix: 'Glossary: '
@@ -588,14 +662,25 @@ export function formatWorkerFoldPillLabel(
   locale: ResolvedLocale,
   hiddenStepCount: number,
   hiddenQaCount: number,
-  hiddenWorkerCount?: number
+  hiddenWorkerCount?: number,
+  extra?: {
+    hiddenMidMsgCount?: number
+    hiddenAskCount?: number
+    hiddenEscalationCount?: number
+  }
 ): string {
   const hasMultiWorkers = (hiddenWorkerCount ?? 0) >= 2
+  const midMsgs = extra?.hiddenMidMsgCount ?? 0
+  const asks = extra?.hiddenAskCount ?? 0
+  const escs = extra?.hiddenEscalationCount ?? 0
   if (locale === 'en') {
     const stepWord = pluralEn(hiddenStepCount, 'step')
     const extras: string[] = []
     if (hasMultiWorkers) extras.push(`${hiddenWorkerCount} Workers`)
     if (hiddenQaCount > 0) extras.push(`${hiddenQaCount} Q&A`)
+    if (midMsgs > 0) extras.push(`${midMsgs} mid-run ${pluralEn(midMsgs, 'msg')}`)
+    if (asks > 0) extras.push(`${asks} ${pluralEn(asks, 'ask')}`)
+    if (escs > 0) extras.push(`${escs} ${pluralEn(escs, 'alert')}`)
     return extras.length > 0
       ? `⋯ Show ${hiddenStepCount} hidden ${stepWord} (${extras.join(' · ')}) ⋯`
       : `⋯ Show ${hiddenStepCount} hidden ${stepWord} ⋯`
@@ -603,9 +688,23 @@ export function formatWorkerFoldPillLabel(
   const extras: string[] = []
   if (hasMultiWorkers) extras.push(`${hiddenWorkerCount} Worker 交接`)
   if (hiddenQaCount > 0) extras.push(`${hiddenQaCount} 轮问答`)
+  if (midMsgs > 0) extras.push(`${midMsgs} 条中途消息`)
+  if (asks > 0) extras.push(`${asks} 次请示`)
+  if (escs > 0) extras.push(`${escs} 次中断`)
   return extras.length > 0
     ? `⋯ 展开中间 ${hiddenStepCount} 轮步骤（含 ${extras.join(' · ')}） ⋯`
     : `⋯ 展开中间 ${hiddenStepCount} 轮步骤 ⋯`
+}
+
+export function formatTruncatedBanner(
+  locale: ResolvedLocale,
+  visibleCount: number,
+  truncatedCount: number
+): string {
+  if (locale === 'en') {
+    return `Large history (${truncatedCount} older hidden): showing latest ${visibleCount} items for speed — narrow the time range to inspect older tasks.`
+  }
+  return `历史过多（已省略 ${truncatedCount} 项较早记录）：已优先加载最近 ${visibleCount} 项以保持流畅，可在筛选中按时间缩小范围。`
 }
 
 export function formatSingleSessionCountLabel(locale: ResolvedLocale, stepCount: number): string {

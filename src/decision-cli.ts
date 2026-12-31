@@ -4,6 +4,106 @@ import { homedir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import type { SubmitDecisionInput, SubmitDecisionResult } from './protocol.ts'
 
+export interface CachedAutomationRecord {
+  id: string
+  name: string
+  rrule?: string
+  nextRunAt?: number
+  enabled: boolean
+}
+
+let automationsCache: { fetchedAt: number; records: Map<string, CachedAutomationRecord> } | null = null
+let automationsInFlight: Promise<Map<string, CachedAutomationRecord>> | null = null
+const AUTOMATIONS_CACHE_TTL_MS = 30_000
+
+function parseTimestampMaybe(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return v > 1e12 ? v : v * 1000
+  }
+  if (typeof v === 'string' && v.trim()) {
+    const parsed = Date.parse(v.trim())
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}
+
+/**
+ * Non-blocking, 30s-TTL cached enrichment via `execFile(orcaBin, ['automations', 'list', '--json'])`.
+ * Strictly bounded by timeout and degrades silently to empty map when CLI is unavailable.
+ */
+export async function fetchAutomationsCached(options?: {
+  cliBin?: string
+  timeoutMs?: number
+  forceRefresh?: boolean
+  nowMs?: number
+}): Promise<Map<string, CachedAutomationRecord>> {
+  const now = options?.nowMs ?? Date.now()
+  if (!options?.forceRefresh && automationsCache && now - automationsCache.fetchedAt < AUTOMATIONS_CACHE_TTL_MS) {
+    return automationsCache.records
+  }
+  if (automationsInFlight) {
+    return automationsInFlight
+  }
+
+  const bin = options?.cliBin ?? resolveOrcaCliPath()
+  const timeout = options?.timeoutMs ?? 2_200
+
+  automationsInFlight = new Promise<Map<string, CachedAutomationRecord>>((resolvePromise) => {
+    try {
+      execFile(
+        bin,
+        ['automations', 'list', '--json'],
+        { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024 },
+        (err, stdout) => {
+          const out = new Map<string, CachedAutomationRecord>()
+          if (!err && typeof stdout === 'string' && stdout.trim()) {
+            try {
+              const parsed = JSON.parse(stdout) as unknown
+              const arr = Array.isArray(parsed)
+                ? parsed
+                : Array.isArray((parsed as { result?: unknown })?.result)
+                  ? ((parsed as { result: unknown[] }).result)
+                  : Array.isArray((parsed as { result?: { automations?: unknown[] } })?.result?.automations)
+                    ? ((parsed as { result: { automations: unknown[] } }).result.automations)
+                    : Array.isArray((parsed as { automations?: unknown[] })?.automations)
+                      ? ((parsed as { automations: unknown[] }).automations)
+                      : []
+              for (const row of arr) {
+                if (!row || typeof row !== 'object') continue
+                const r = row as Record<string, unknown>
+                const id = typeof r.id === 'string' ? r.id.trim() : ''
+                if (!id) continue
+                const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim() : id
+                const rrule = typeof r.rrule === 'string' && r.rrule.trim() ? r.rrule.trim() : undefined
+                const nextRunAt = parseTimestampMaybe(r.nextRunAt)
+                const enabled = r.enabled !== false
+                out.set(id, { id, name, rrule, nextRunAt, enabled })
+              }
+            } catch {
+              // ignore malformed JSON
+            }
+          }
+          automationsCache = { fetchedAt: Date.now(), records: out }
+          automationsInFlight = null
+          resolvePromise(out)
+        }
+      )
+    } catch {
+      const empty = new Map<string, CachedAutomationRecord>()
+      automationsCache = { fetchedAt: Date.now(), records: empty }
+      automationsInFlight = null
+      resolvePromise(empty)
+    }
+  })
+
+  return automationsInFlight
+}
+
+export function clearAutomationsCache(): void {
+  automationsCache = null
+  automationsInFlight = null
+}
+
 export const MAX_DECISION_ANSWER_LENGTH = 4000
 export const MAX_DECISION_QUESTION_LENGTH = 1000
 export const MAX_BOT_NAME_LENGTH = 80

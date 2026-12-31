@@ -1,5 +1,5 @@
 import type { UnifiedCanvasGraph, UnifiedEdge } from '../layout.ts'
-import { L2_TRUNK_OFFSET_X, shouldShowEdgeLabel } from '../layout.ts'
+import { L2_TRUNK_OFFSET_X, shouldShowEdgeLabel, stepHasInteractionBadges } from '../layout.ts'
 import type {
   ExternalLinkRef,
   GraphFilterState,
@@ -21,6 +21,13 @@ import {
 } from '../shared/format.ts'
 import { formatSingleSessionCountLabel, formatWorkerFoldPillLabel, t } from '../shared/i18n.ts'
 import { getWorkerPaletteColors } from '../worker-collab.ts'
+import {
+  drawSemanticIconOnCanvas,
+  nodeToIconId,
+  statusToIconId,
+  workerRoleToIconId,
+  type SemanticIconId
+} from './icons.ts'
 import { formatQaCompactLabel } from './qa-popover.ts'
 
 export function buildExportFilename(ext: 'png' | 'md', nowMs = Date.now()): string {
@@ -229,13 +236,37 @@ export function buildReviewMarkdown(
           const wn = workerStepNodes[si]
           const wIdx = wn.workerIndex ?? 1
           const rolePart =
-            wn.workerRole === 'review' ? ` · ${t(locale, 'workerRoleReview')}` : ''
+            wn.workerRole === 'review'
+              ? ` · ${t(locale, 'workerRoleReview')}`
+              : wn.workerRole === 'release'
+                ? ` · ${t(locale, 'workerRoleRelease')}`
+                : ''
           const newPart = wn.isNewWorker ? ` · ${t(locale, 'workerNewBadge')}` : ''
           const tag = `[W${wIdx}${rolePart}${newPart}]`
           const sessSuffix = wn.shortSessionId ? ` \`${wn.shortSessionId}\`` : ''
           const durSuffix = wn.durationMs ? ` (${formatDuration(wn.durationMs)})` : ''
+          const extras: string[] = []
+          const midCnt = wn.midRunMsgCount ?? wn.midRunMessages?.length ?? 0
+          if (midCnt > 0) extras.push(`${t(locale, 'midRunBadgePrefix')} ×${midCnt}`)
+          const askCnt = wn.workerAskCount ?? wn.workerAsks?.length ?? 0
+          if (askCnt > 0) extras.push(`${t(locale, 'workerAskAnswered')} ×${askCnt}`)
+          const escCnt = wn.escalationCount ?? wn.escalations?.length ?? 0
+          if (escCnt > 0) {
+            const rec = wn.escalations?.every((e) => e.recovered) ?? wn.status === 'done'
+            extras.push(rec ? t(locale, 'escalationRecoveredBadge') : t(locale, 'escalationActiveBadge'))
+          }
+          if (wn.isRetry) extras.push(t(locale, 'retryBadge'))
+          if (wn.remoteHost) extras.push(`${t(locale, 'remoteBadgePrefix')}: ${wn.remoteHost}`)
+          if (wn.gateInfo) {
+            extras.push(
+              wn.gateInfo.status === 'pending'
+                ? t(locale, 'gateBadgePending')
+                : t(locale, 'gateBadgeResolved')
+            )
+          }
+          const extraSuffix = extras.length > 0 ? ` — _${extras.join(' · ')}_` : ''
           lines.push(
-            `  - #${si + 1} ${tag} ${escapeMdInline(wn.title)} — ${statusLabel(wn.status, locale)}${durSuffix}${sessSuffix}`
+            `  - #${si + 1} ${tag} ${escapeMdInline(wn.title)} — ${statusLabel(wn.status, locale)}${durSuffix}${sessSuffix}${extraSuffix}`
           )
         }
       }
@@ -277,6 +308,17 @@ export function buildReviewMarkdown(
                 : `  - **问：** ${qText} → **答：** ${aText}`
             )
           }
+        }
+      }
+
+      // Automation / PR-Watch wake triggers & standalone decision gates
+      const autoNodes = tg?.nodes.filter((n) => n.milestoneKind === 'automation' && n.automationInfo) ?? []
+      if (autoNodes.length > 0) {
+        lines.push(isEn ? '- **Automation Triggers**:' : '- **自动化 / 监听唤醒**：')
+        for (const an of autoNodes) {
+          const ai = an.automationInfo!
+          const sched = ai.schedule ? ` (\`${ai.schedule}\`)` : ''
+          lines.push(`  - ${escapeMdInline(ai.name)}${sched}`)
         }
       }
 
@@ -587,6 +629,11 @@ export function renderGraphToPngArrayBuffer(params: {
 }): ArrayBuffer {
   const { graph, locale, statsText, generatedAt, dpr = 2 } = params
   const palette = readExportPalette()
+  const theme: 'light' | 'dark' =
+    document.documentElement.classList.contains('light') ||
+    document.documentElement.dataset.themeOverride === 'light'
+      ? 'light'
+      : 'dark'
   const layout = computeExportCanvasLayout(graph, dpr)
 
   const canvas = document.createElement('canvas')
@@ -917,18 +964,22 @@ export function renderGraphToPngArrayBuffer(params: {
     ctx.fillText(botInitials(bot.botName), avX + 16, avY + 16.5)
     ctx.textAlign = 'left'
 
-    // Status dot + Name
+    // Semantic status icon + Name
     const infoX = avX + 41
-    ctx.fillStyle = statusStrokeColor(bot.status, palette)
-    ctx.beginPath()
-    ctx.arc(infoX + 4, bot.y + 25, 3.8, 0, Math.PI * 2)
-    ctx.fill()
+    drawSemanticIconOnCanvas(
+      ctx,
+      statusToIconId(bot.status),
+      infoX,
+      bot.y + 19,
+      12,
+      statusStrokeColor(bot.status, palette)
+    )
 
     ctx.fillStyle = palette.fg
     ctx.font = `500 13px ${palette.fontSans}`
     ctx.fillText(
-      truncateCanvasText(ctx, bot.botName, bot.width - 78),
-      infoX + 12,
+      truncateCanvasText(ctx, bot.botName, bot.width - 82),
+      infoX + 16,
       bot.y + 25.5
     )
 
@@ -968,22 +1019,19 @@ export function renderGraphToPngArrayBuffer(params: {
     drawRoundedRect(ctx, task.x + 1, task.y + 6, 3.5, task.height - 12, 2)
     ctx.fill()
 
-    // Header row: status dot, #num, status text, relative time
+    // Header row: semantic status icon, #num, status text, relative time
     const innerX = task.x + 13
-    ctx.fillStyle = stColor
-    ctx.beginPath()
-    ctx.arc(innerX + 4, task.y + 18, 3.5, 0, Math.PI * 2)
-    ctx.fill()
+    drawSemanticIconOnCanvas(ctx, statusToIconId(task.status), innerX - 1, task.y + 12, 12, stColor)
 
     const numTxt = task.itemNumber ? `#${task.itemNumber}` : t(locale, 'sessionBadge')
     ctx.fillStyle = palette.fg
     ctx.font = `600 11px ${palette.fontMono}`
-    ctx.fillText(numTxt, innerX + 12, task.y + 18.5)
+    ctx.fillText(numTxt, innerX + 14, task.y + 18.5)
     const numW = ctx.measureText(numTxt).width
 
     ctx.fillStyle = stColor
     ctx.font = `500 10.8px ${palette.fontSans}`
-    ctx.fillText(statusLabel(task.status, locale), innerX + 18 + numW, task.y + 18.5)
+    ctx.fillText(statusLabel(task.status, locale), innerX + 20 + numW, task.y + 18.5)
 
     ctx.fillStyle = palette.fgMuted
     ctx.font = `400 10.2px ${palette.fontSans}`
@@ -1062,18 +1110,38 @@ export function renderGraphToPngArrayBuffer(params: {
         const wLabel =
           node.workerRole === 'review'
             ? `W${node.workerIndex} · ${t(locale, 'workerRoleReview')}`
-            : `W${node.workerIndex}`
+            : node.workerRole === 'release'
+              ? `W${node.workerIndex} · ${t(locale, 'workerRoleRelease')}`
+              : `W${node.workerIndex}`
         ctx.font = `600 10.4px ${palette.fontSans}`
-        const badgeW = ctx.measureText(wLabel).width + 14
+        const badgeW = ctx.measureText(wLabel).width + 26
         drawRoundedRect(ctx, titleStartX, node.y + 12, badgeW, 20, 6)
         ctx.fillStyle = boxColors.soft
         ctx.fill()
         ctx.strokeStyle = boxColors.border
         ctx.lineWidth = 1
         ctx.stroke()
+        drawSemanticIconOnCanvas(
+          ctx,
+          workerRoleToIconId(node.workerRole),
+          titleStartX + 5,
+          node.y + 16.5,
+          11,
+          boxColors.accent
+        )
         ctx.fillStyle = boxColors.accent
-        ctx.fillText(wLabel, titleStartX + 7, node.y + 22.5)
+        ctx.fillText(wLabel, titleStartX + 19, node.y + 22.5)
         titleStartX += badgeW + 7
+      } else {
+        drawSemanticIconOnCanvas(
+          ctx,
+          isPingPong ? 'session_handoff' : workerRoleToIconId(node.workerRole),
+          titleStartX,
+          node.y + 16,
+          13,
+          palette.workingInk
+        )
+        titleStartX += 18
       }
 
       const headerTitle = isPingPong
@@ -1151,10 +1219,12 @@ export function renderGraphToPngArrayBuffer(params: {
         const item = node.containerItems[idx]
         if (item.kind === 'step') {
           const s = item.node
+          const hasBadges = stepHasInteractionBadges(s)
+          const stepH = hasBadges ? 60 : 36
           const stepColors = isPingPong
             ? getWorkerPaletteColors(s.workerIndex, s.workerRole, theme)
             : null
-          drawRoundedRect(ctx, node.x + 11, iy, node.width - 22, 36, 8.5)
+          drawRoundedRect(ctx, node.x + 11, iy, node.width - 22, stepH, 8.5)
           ctx.fillStyle = s.status === 'working' ? palette.workingSoft : palette.bg
           ctx.fill()
           ctx.strokeStyle = s.status === 'working' ? palette.working : palette.borderSubtle
@@ -1164,38 +1234,47 @@ export function renderGraphToPngArrayBuffer(params: {
           // Session-switch left stripe inside ping-pong container
           if (isPingPong && s.isSessionSwitch && stepColors) {
             ctx.fillStyle = stepColors.accent
-            drawRoundedRect(ctx, node.x + 11.5, iy + 3, 3, 30, 1.5)
+            drawRoundedRect(ctx, node.x + 11.5, iy + 3, 3, stepH - 6, 1.5)
             ctx.fill()
           }
 
+          const row1Y = iy + 18.5
           let sx = node.x + 20
           if (isPingPong && s.workerIndex !== undefined && stepColors) {
             const wChip = `W${s.workerIndex}`
             ctx.font = `600 9.8px ${palette.fontMono}`
-            const ww = ctx.measureText(wChip).width + 10
+            const ww = ctx.measureText(wChip).width + 22
             drawRoundedRect(ctx, sx - 2, iy + 9, ww, 18, 5)
             ctx.fillStyle = stepColors.soft
             ctx.fill()
             ctx.strokeStyle = stepColors.border
             ctx.lineWidth = 1
             ctx.stroke()
+            drawSemanticIconOnCanvas(
+              ctx,
+              workerRoleToIconId(s.workerRole),
+              sx + 2,
+              iy + 13,
+              10,
+              stepColors.accent
+            )
             ctx.fillStyle = stepColors.accent
-            ctx.fillText(wChip, sx + 3, iy + 18.5)
+            ctx.fillText(wChip, sx + 15, row1Y)
             sx += ww + 4
           }
 
           ctx.fillStyle = palette.fgMuted
           ctx.font = `500 10.4px ${palette.fontMono}`
-          ctx.fillText(`#${item.index}`, sx, iy + 18.5)
+          ctx.fillText(`#${item.index}`, sx, row1Y)
           sx += 24
 
-          const rightReserve = isPingPong && s.isNewWorker ? 126 : 74
+          const rightReserve = isPingPong && s.isNewWorker ? 128 : 78
           ctx.fillStyle = palette.fg
           ctx.font = `500 11.8px ${palette.fontSans}`
           ctx.fillText(
             truncateCanvasText(ctx, s.title, Math.max(40, node.x + node.width - sx - rightReserve)),
             sx,
-            iy + 18.5
+            row1Y
           )
 
           if (isPingPong && s.isNewWorker && stepColors) {
@@ -1205,7 +1284,7 @@ export function renderGraphToPngArrayBuffer(params: {
                 : t(locale, 'workerNewBadge')
             ctx.font = `600 9.4px ${palette.fontSans}`
             const nw = ctx.measureText(newTxt).width + 10
-            const nx = node.x + node.width - 70 - nw
+            const nx = node.x + node.width - 74 - nw
             drawRoundedRect(ctx, nx, iy + 9.5, nw, 17, 8.5)
             ctx.fillStyle = stepColors.soft
             ctx.fill()
@@ -1213,28 +1292,98 @@ export function renderGraphToPngArrayBuffer(params: {
             ctx.lineWidth = 1
             ctx.stroke()
             ctx.fillStyle = stepColors.accent
-            ctx.fillText(newTxt, nx + 5, iy + 18.5)
+            ctx.fillText(newTxt, nx + 5, row1Y)
           }
 
-          ctx.fillStyle = statusStrokeColor(s.status, palette)
-          ctx.beginPath()
-          ctx.arc(node.x + node.width - 62, iy + 18, 3.2, 0, Math.PI * 2)
-          ctx.fill()
+          drawSemanticIconOnCanvas(
+            ctx,
+            statusToIconId(s.status),
+            node.x + node.width - 68,
+            iy + 12.5,
+            11.5,
+            statusStrokeColor(s.status, palette)
+          )
 
           if (s.durationMs) {
             ctx.fillStyle = palette.fgMuted
             ctx.font = `400 10.2px ${palette.fontMono}`
             ctx.textAlign = 'right'
-            ctx.fillText(formatDuration(s.durationMs), node.x + node.width - 20, iy + 18.5)
+            ctx.fillText(formatDuration(s.durationMs), node.x + node.width - 20, row1Y)
             ctx.textAlign = 'left'
           }
-          iy += 36
+
+          // Second sub-row: compact P0/P1 interaction badges
+          if (hasBadges) {
+            const badgeItems: Array<{ icon: SemanticIconId; label: string; color: string }> = []
+            const midCnt = s.midRunMsgCount ?? s.midRunMessages?.length ?? 0
+            if (midCnt > 0) {
+              badgeItems.push({
+                icon: 'event_mid_msg',
+                label: locale === 'en' ? `+${midCnt} msg` : `${t(locale, 'midRunBadgePrefix')} ×${midCnt}`,
+                color: theme === 'light' ? '#4338ca' : '#a5b4fc'
+              })
+            }
+            const askCnt = s.workerAskCount ?? s.workerAsks?.length ?? 0
+            if (askCnt > 0) {
+              const pend = Boolean(s.workerAsks?.some((a) => a.status === 'pending'))
+              badgeItems.push({
+                icon: 'event_worker_ask',
+                label: pend ? t(locale, 'workerAskPending') : `${t(locale, 'workerAskAnswered')} ✓`,
+                color: theme === 'light' ? '#0f766e' : '#5eead4'
+              })
+            }
+            const escCnt = s.escalationCount ?? s.escalations?.length ?? 0
+            if (escCnt > 0) {
+              const rec = s.escalations?.every((e) => e.recovered) ?? s.status === 'done'
+              badgeItems.push({
+                icon: rec ? 'event_recovered' : 'event_escalated',
+                label: rec ? t(locale, 'escalationRecoveredBadge') : t(locale, 'escalationActiveBadge'),
+                color: rec ? palette.needsYouInk : palette.failed
+              })
+            }
+            if (s.isRetry) {
+              badgeItems.push({ icon: 'event_retry', label: t(locale, 'retryBadge'), color: palette.edgeFollowup })
+            }
+            if (s.gateInfo) {
+              badgeItems.push({
+                icon: 'trigger_gate',
+                label:
+                  s.gateInfo.status === 'pending'
+                    ? t(locale, 'gateBadgePending')
+                    : t(locale, 'gateBadgeResolved'),
+                color: s.gateInfo.status === 'pending' ? palette.needsYouInk : palette.doneInk
+              })
+            }
+            let bx = node.x + 20
+            const by = iy + 36
+            ctx.font = `500 9.6px ${palette.fontSans}`
+            for (const bi of badgeItems) {
+              const bw = ctx.measureText(bi.label).width + 22
+              if (bx + bw > node.x + node.width - 16) break
+              drawRoundedRect(ctx, bx, by, bw, 17, 8.5)
+              ctx.fillStyle = palette.mutedBg
+              ctx.fill()
+              ctx.strokeStyle = bi.color
+              ctx.lineWidth = 0.85
+              ctx.stroke()
+              drawSemanticIconOnCanvas(ctx, bi.icon, bx + 4.5, by + 3.5, 10, bi.color)
+              ctx.fillStyle = bi.color
+              ctx.fillText(bi.label, bx + 17, by + 9)
+              bx += bw + 5
+            }
+          }
+          iy += stepH
         } else if (item.kind === 'collapsed_group') {
           const foldLabel = formatWorkerFoldPillLabel(
             locale,
             item.hiddenStepCount,
             item.hiddenQaCount,
-            item.hiddenWorkerCount
+            item.hiddenWorkerCount,
+            {
+              hiddenMidMsgCount: item.hiddenMidMsgCount,
+              hiddenAskCount: item.hiddenAskCount,
+              hiddenEscalationCount: item.hiddenEscalationCount
+            }
           )
           drawRoundedRect(ctx, node.x + 11, iy, node.width - 22, 32, 999)
           ctx.fillStyle = palette.mutedBg
@@ -1362,42 +1511,64 @@ export function renderGraphToPngArrayBuffer(params: {
     ctx.stroke()
     ctx.setLineDash([])
 
-    // Head kind / Worker badge & status dot
+    // Head kind / Worker badge & semantic status icon
     if (isIndexedSingleWorker && node.workerIndex !== undefined && singleWorkerColors) {
       const wLabel =
         node.workerRole === 'review'
           ? `W${node.workerIndex} · ${t(locale, 'workerRoleReview')}`
-          : `W${node.workerIndex}`
+          : node.workerRole === 'release'
+            ? `W${node.workerIndex} · ${t(locale, 'workerRoleRelease')}`
+            : `W${node.workerIndex}`
       ctx.font = `600 10.2px ${palette.fontSans}`
-      const bw = ctx.measureText(wLabel).width + 12
+      const bw = ctx.measureText(wLabel).width + 24
       drawRoundedRect(ctx, node.x + 11, node.y + 9, bw, 18, 5.5)
       ctx.fillStyle = singleWorkerColors.soft
       ctx.fill()
       ctx.strokeStyle = singleWorkerColors.border
       ctx.lineWidth = 1
       ctx.stroke()
+      drawSemanticIconOnCanvas(
+        ctx,
+        workerRoleToIconId(node.workerRole),
+        node.x + 15.5,
+        node.y + 13,
+        10.5,
+        singleWorkerColors.accent
+      )
       ctx.fillStyle = singleWorkerColors.accent
-      ctx.fillText(wLabel, node.x + 17, node.y + 18.5)
+      ctx.fillText(wLabel, node.x + 29, node.y + 18.5)
       if (node.workerGroupLabel) {
         ctx.fillStyle = palette.fgMuted
         ctx.font = `400 10px ${palette.fontMono}`
         ctx.fillText(
-          truncateCanvasText(ctx, node.workerGroupLabel, Math.max(40, node.width - bw - 42)),
+          truncateCanvasText(ctx, node.workerGroupLabel, Math.max(40, node.width - bw - 46)),
           node.x + 17 + bw,
           node.y + 18.5
         )
       }
     } else {
       const kindLbl = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
+      drawSemanticIconOnCanvas(
+        ctx,
+        nodeToIconId(node),
+        node.x + 11,
+        node.y + 12,
+        12,
+        borderCol === palette.border ? palette.fgMuted : borderCol
+      )
       ctx.fillStyle = palette.fgMuted
       ctx.font = `500 11.2px ${palette.fontSans}`
-      ctx.fillText(kindLbl, node.x + 12, node.y + 18)
+      ctx.fillText(kindLbl, node.x + 27, node.y + 18)
     }
 
-    ctx.fillStyle = statusStrokeColor(node.status, palette)
-    ctx.beginPath()
-    ctx.arc(node.x + node.width - 15, node.y + 18, 3.6, 0, Math.PI * 2)
-    ctx.fill()
+    drawSemanticIconOnCanvas(
+      ctx,
+      statusToIconId(node.status),
+      node.x + node.width - 23,
+      node.y + 12,
+      12,
+      statusStrokeColor(node.status, palette)
+    )
 
     // Title
     ctx.fillStyle = palette.fg
@@ -1444,24 +1615,28 @@ export function renderGraphToPngArrayBuffer(params: {
 
   ctx.restore()
 
-  // 4. Bottom Legend Bar
-  const legendEntries: Array<{ type: 'dot' | 'line'; color: string; dashed?: boolean; label: string }> = [
-    { type: 'dot', color: palette.working, label: statusLabel('working', locale) },
-    { type: 'dot', color: palette.needsYou, label: nodeKindLabel('qa', undefined, undefined, locale) },
-    { type: 'dot', color: palette.done, label: nodeKindLabel('milestone', 'link', undefined, locale) },
-    { type: 'line', color: palette.edgeFollowup, label: locale === 'en' ? 'Follow-up' : '追派' },
-    { type: 'line', color: palette.edgeSubworker, label: locale === 'en' ? 'Sub-worker' : '子 Worker' },
-    { type: 'line', color: palette.edgeSubagent, label: 'Subagent' },
-    { type: 'line', color: palette.edgeHandoff, dashed: true, label: crossRelationLabel('handoff', locale) },
-    { type: 'line', color: palette.edgeSync, dashed: true, label: crossRelationLabel('sync_back', locale) },
-    { type: 'line', color: palette.edgeQuestion, dashed: true, label: crossRelationLabel('question', locale) }
+  // 4. Bottom Legend Bar (Custom Semantic SVG Icons — zero generic dots!)
+  const legendEntries: Array<{ icon: SemanticIconId; color: string; label: string }> = [
+    { icon: 'status_working', color: palette.working, label: statusLabel('working', locale) },
+    { icon: 'event_decision_seal', color: palette.needsYou, label: nodeKindLabel('qa', undefined, undefined, locale) },
+    { icon: 'event_worker_ask', color: theme === 'light' ? '#0d9488' : '#14b8a6', label: t(locale, 'workerAskAnswered') },
+    { icon: 'event_mid_msg', color: theme === 'light' ? '#4f46e5' : '#818cf8', label: t(locale, 'midRunBadgePrefix') },
+    { icon: 'node_pr_merge', color: palette.done, label: nodeKindLabel('milestone', 'link', undefined, locale) },
+    { icon: 'role_dev', color: palette.working, label: 'Worker' },
+    { icon: 'role_review', color: palette.edgeSubagent, label: t(locale, 'workerRoleReview') },
+    { icon: 'node_subworker', color: palette.edgeSubworker, label: locale === 'en' ? 'Sub-worker' : '子 Worker' },
+    { icon: 'node_subagent', color: palette.edgeSubagent, label: 'Subagent' },
+    { icon: 'trigger_automation', color: palette.waiting, label: t(locale, 'automationBadge') },
+    { icon: 'cross_handoff', color: palette.edgeHandoff, label: crossRelationLabel('handoff', locale) },
+    { icon: 'cross_sync', color: palette.edgeSync, label: crossRelationLabel('sync_back', locale) },
+    { icon: 'cross_question', color: palette.edgeQuestion, label: crossRelationLabel('question', locale) }
   ]
 
   const legendY = layout.logicalHeight - layout.legendHeight + 12
   ctx.font = `500 11px ${palette.fontSans}`
   let totalLegendW = 24
   for (const item of legendEntries) {
-    totalLegendW += 22 + ctx.measureText(item.label).width + 14
+    totalLegendW += 17 + ctx.measureText(item.label).width + 13
   }
   const barW = Math.min(layout.logicalWidth - 36, totalLegendW)
   const barX = 18
@@ -1472,32 +1647,16 @@ export function renderGraphToPngArrayBuffer(params: {
   ctx.lineWidth = 1
   ctx.stroke()
 
-  let lx = barX + 14
+  let lx = barX + 12
   const ly = legendY + 14
   for (const item of legendEntries) {
-    const itemW = 22 + ctx.measureText(item.label).width
+    const itemW = 17 + ctx.measureText(item.label).width
     if (lx + itemW > barX + barW - 10) break
-    if (item.type === 'dot') {
-      ctx.fillStyle = item.color
-      ctx.beginPath()
-      ctx.arc(lx + 4, ly, 3.8, 0, Math.PI * 2)
-      ctx.fill()
-      lx += 13
-    } else {
-      ctx.save()
-      ctx.strokeStyle = item.color
-      ctx.lineWidth = 2
-      if (item.dashed) ctx.setLineDash([4, 2.5])
-      ctx.beginPath()
-      ctx.moveTo(lx, ly)
-      ctx.lineTo(lx + 14, ly)
-      ctx.stroke()
-      ctx.restore()
-      lx += 19
-    }
+    drawSemanticIconOnCanvas(ctx, item.icon, lx, ly - 6, 12, item.color)
+    lx += 16
     ctx.fillStyle = palette.fgMuted
     ctx.fillText(item.label, lx, ly + 0.5)
-    lx += ctx.measureText(item.label).width + 15
+    lx += ctx.measureText(item.label).width + 13
   }
 
   // Synchronous dataUrl -> ArrayBuffer so Orca's user-gesture check stays active for files.saveAs!

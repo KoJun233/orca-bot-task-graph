@@ -61,6 +61,8 @@ export function crossRelationLabel(
         return 'Sync-back'
       case 'question':
         return 'Question'
+      case 'cross_chat':
+        return 'Cross-chat'
     }
   }
   switch (kind) {
@@ -70,6 +72,8 @@ export function crossRelationLabel(
       return '回传同步'
     case 'question':
       return '问询'
+    case 'cross_chat':
+      return '跨会话问询'
   }
 }
 
@@ -94,6 +98,10 @@ export function nodeKindLabel(
         return 'Blocker'
       case 'link':
         return 'PR / MR'
+      case 'automation':
+        return 'Automation'
+      case 'gate':
+        return 'Decision Gate'
       case 'summary':
         return 'Summary'
       case 'created':
@@ -112,6 +120,10 @@ export function nodeKindLabel(
       return '当前卡点'
     case 'link':
       return 'MR 产出'
+    case 'automation':
+      return '自动化唤醒'
+    case 'gate':
+      return '决策闸门'
     case 'summary':
       return '进展摘要'
     case 'created':
@@ -185,6 +197,11 @@ export function localizeEdgeLabel(
   if (rawLabel === '审查') return 'Review'
   if (rawLabel === '交接') return 'Handoff'
   if (rawLabel === '并行') return 'Parallel'
+  if (rawLabel === '自动唤醒') return 'Auto-wake'
+  if (rawLabel.startsWith('跨会话问询')) {
+    const cnt = rawLabel.match(/\s*×\d+$/)
+    return cnt ? `Cross-chat${cnt[0]}` : 'Cross-chat'
+  }
   const base = edgeKindLabel(kind, 'en')
   if (
     kind === 'follow_up' ||

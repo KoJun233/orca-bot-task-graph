@@ -812,9 +812,10 @@ test('All `?` dots on node cards, lifecycle strip, legend bar, and inspector chi
 })
 
 test('QA hover overview popover renders multi-round summary, clamps inside viewport, and hides immediately on click to open drawer', () => {
-  // 1. Compact pill label formatting
-  assert.deepEqual(formatQaCompactLabel('answered', 1), { text: '问答' })
-  assert.deepEqual(formatQaCompactLabel('answered', 2), { text: '问答', countText: '×2' })
+  // 1. Compact pill label formatting (P0-2: Amber owner decision upgraded from 问答 -> 拍板 / Decided)
+  assert.deepEqual(formatQaCompactLabel('answered', 1), { text: '拍板' })
+  assert.deepEqual(formatQaCompactLabel('answered', 2), { text: '拍板', countText: '×2' })
+  assert.deepEqual(formatQaCompactLabel('answered', 1, 'en'), { text: 'Decided' })
   assert.deepEqual(formatQaCompactLabel('pending', 1), { text: '待拍板' })
   assert.deepEqual(formatQaCompactLabel('pending', 3), { text: '待拍板', countText: '×3' })
 

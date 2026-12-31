@@ -17,7 +17,7 @@ export interface GraphFilterState {
   hideIdleBots: boolean
 }
 
-export type CrossBotRelationKind = 'handoff' | 'sync_back' | 'question'
+export type CrossBotRelationKind = 'handoff' | 'sync_back' | 'question' | 'cross_chat'
 
 export type NodeStatus =
   | 'working'
@@ -37,6 +37,8 @@ export type MilestoneKind =
   | 'needs_you'
   | 'waiting'
   | 'link'
+  | 'automation'
+  | 'gate'
   | 'summary'
   | 'done'
   | 'canceled'
@@ -79,6 +81,7 @@ export interface CrossBotLinkRef {
   subject: string
   count: number
   at: number
+  replyStatus?: 'answered' | 'pending'
 }
 
 export interface DecisionOption {
@@ -128,9 +131,67 @@ export type WorkerCollabMode =
   | 'pingpong_handoff'
   | 'parallel_workers'
 
-export type WorkerRole = 'worker' | 'review'
+export type WorkerRole = 'worker' | 'review' | 'release'
 
 export type WorkerStepTransition = 'new_worker' | 'return_session' | 'same_session'
+
+export interface MidRunMessage {
+  id: string
+  dispatchId: string
+  subject: string
+  bodyPreview: string
+  type: string
+  fromLabel: string
+  createdAt: number
+  deliveredAt?: number
+  delivered: boolean
+}
+
+export interface WorkerAskItem {
+  messageId: string
+  dispatchId: string
+  questionSubject: string
+  questionText: string
+  answerText?: string
+  answerMessageId?: string
+  status: 'pending' | 'answered' | 'closed'
+  createdAt: number
+  answeredAt?: number
+  responseDurationMs?: number
+}
+
+export interface EscalationEvent {
+  id: string
+  dispatchId?: string
+  subject: string
+  reason: string
+  createdAt: number
+  recovered: boolean
+  recoveryDurationMs?: number
+}
+
+export interface DecisionGateInfo {
+  id: string
+  taskId: string
+  question: string
+  options: DecisionOption[]
+  status: 'pending' | 'resolved' | 'timeout'
+  resolution?: string
+  createdAt: number
+  resolvedAt?: number
+}
+
+export interface AutomationTriggerInfo {
+  kind: 'automation' | 'pr_watch' | 'wait_timer'
+  id: string
+  name: string
+  schedule?: string
+  nextRunAt?: number
+  enabled?: boolean
+  prSubject?: string
+  pausedReason?: string
+  waitNote?: string
+}
 
 export interface WorkerSessionSummary {
   sessionKey: string
@@ -164,6 +225,9 @@ export type WorkerContainerItem =
       hiddenStepCount: number
       hiddenQaCount: number
       hiddenWorkerCount?: number
+      hiddenMidMsgCount?: number
+      hiddenAskCount?: number
+      hiddenEscalationCount?: number
       hiddenNodeIds: string[]
       startStepIndex: number
       endStepIndex: number
@@ -203,7 +267,21 @@ export interface GraphNode {
   targetBotName?: string
   targetTaskId?: string
   targetTaskNumber?: number
+  replyStatus?: 'answered' | 'pending'
   crossLinks?: CrossBotLinkRef[]
+  midRunMessages?: MidRunMessage[]
+  midRunMsgCount?: number
+  workerAsks?: WorkerAskItem[]
+  workerAskCount?: number
+  escalations?: EscalationEvent[]
+  escalationCount?: number
+  isRetry?: boolean
+  retryOfDispatchId?: string
+  failureCount?: number
+  lastFailure?: string
+  remoteHost?: string
+  gateInfo?: DecisionGateInfo
+  automationInfo?: AutomationTriggerInfo
   qaStatus?: 'answered' | 'pending'
   qaRounds?: QaRound[]
   qaQuestionPreview?: string
@@ -279,6 +357,7 @@ export interface TaskGraph {
   workspaceId?: string
   currentStepLabel?: string
   lifecycle: LifecycleStage[]
+  workerSessions?: WorkerSessionSummary[]
   nodes: GraphNode[]
   edges: GraphEdge[]
   bounds: {
@@ -309,6 +388,7 @@ export interface BotCollaborationEdge {
   primaryTaskId?: string
   fromTaskId?: string
   toTaskId?: string
+  replyStatus?: 'answered' | 'pending'
   taskLinks?: BotCollaborationTaskLink[]
 }
 
@@ -396,6 +476,33 @@ export interface GraphSnapshot {
   attention: AttentionTask[]
   taskOrder: string[]
   taskGraphs: Record<string, TaskGraph>
+  truncatedCount?: number
+  totalTasksBeforeTruncate?: number
+}
+
+export interface NodeDetailInput {
+  nodeId: string
+  taskId?: string
+  itemUid?: string
+  dispatchId?: string
+}
+
+export interface NodeDetailResult {
+  found: boolean
+  nodeId: string
+  description?: string
+  doneMeans?: string
+  summary?: string
+  closeNote?: string
+  pendingDecision?: PendingDecision
+  qaRounds?: QaRound[]
+  midRunMessages?: MidRunMessage[]
+  workerAsks?: WorkerAskItem[]
+  escalations?: EscalationEvent[]
+  gateInfo?: DecisionGateInfo
+  automationInfo?: AutomationTriggerInfo
+  remoteHost?: string
+  timeline?: TimelineEntry[]
 }
 
 export interface OverviewPayload {
@@ -506,6 +613,10 @@ declare module 'orca' {
     'graph.getSnapshot': {
       input?: { range?: TimeRange; forceRefresh?: boolean }
       output: GraphSnapshot
+    }
+    'graph.getNodeDetail': {
+      input: NodeDetailInput
+      output: NodeDetailResult
     }
     'graph.getOverview': {
       input?: { forceRefresh?: boolean }

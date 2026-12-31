@@ -18,11 +18,14 @@ import {
 import { classifyCanvasShortcut } from '../editor/shortcuts.ts'
 import { createSidebarZenController } from '../editor/sidebar-zen.ts'
 import { buildReviewMarkdown } from '../editor/export.ts'
+import { computeWheelCameraAction, isScrollableOverlayTarget, normalizeWheelDeltas } from '../editor/wheel-nav.ts'
 import {
-  computeWheelCameraAction,
-  isScrollableOverlayTarget,
-  normalizeWheelDeltas
-} from '../editor/wheel-nav.ts'
+  nodeToIconId,
+  renderSemanticSvg,
+  SEMANTIC_ICON_REGISTRY,
+  statusToIconId,
+  type SemanticIconId
+} from '../editor/icons.ts'
 import { buildGraphSnapshot } from '../graph-builder.ts'
 import {
   buildDisplayTaskGraph,
@@ -865,7 +868,7 @@ test('classifyTaskWorkers distinguishes all 4 collaboration modes, protects anti
   assert.equal(serialRes.sessions.length, 3)
   assert.deepEqual(
     serialRes.sessions.map((s) => `${s.index}:${s.role}`),
-    ['1:worker', '2:review', '3:worker']
+    ['1:worker', '2:review', '3:release']
   )
 
   // 3. Ping-pong handoff: W1 -> W1 -> W2(review) -> W1 -> W2(review) -> W1
@@ -1371,4 +1374,599 @@ test('macOS trackpad Figma-style wheel-nav separates pan vs cursor-centered pinc
   assert.equal(isScrollableOverlayTarget(makeTarget('.cross-popover')), true)
   assert.equal(isScrollableOverlayTarget(makeTarget(null)), false)
   assert.equal(isScrollableOverlayTarget(null), false)
+})
+
+// ==================== v1.2.0 Ultimate Iteration: P0+P1 Interactions, Subagent Attribution, SVG Registry & IPC Stress ====================
+
+test('P0-1/2/3 & P1-5/6/7: midRunMessages, workerAsks, escalations, retries, replyStatus, cross_chat, automation, gates & remote host', () => {
+  const now = Date.parse('2026-06-21T10:00:00.000Z')
+  const m = (minsAgo: number) => now - minsAgo * 60_000
+
+  const data: CollectedData = {
+    bots: [
+      { id: 'bot-a', name: 'AlphaBot', agent: 'claude', dirPath: '/demo/alpha', folderName: 'alpha', workspaceId: 'ws-a' },
+      { id: 'bot-b', name: 'BetaBot', agent: 'codex', dirPath: '/demo/beta', folderName: 'beta', workspaceId: 'ws-b' }
+    ],
+    items: [
+      {
+        uid: 'item-p0',
+        number: 601,
+        ownerBotId: 'bot-a',
+        chatId: 'chat-a-home',
+        title: '全量交互验证任务',
+        status: 'waiting',
+        waitEvent: 2,
+        createdAt: m(120),
+        updatedAt: m(5),
+        lastActivityAt: m(5)
+      },
+      {
+        uid: 'item-b1',
+        number: 602,
+        ownerBotId: 'bot-b',
+        chatId: 'chat-b-home',
+        title: '下游协作任务',
+        status: 'done',
+        createdAt: m(100),
+        updatedAt: m(10),
+        closedAt: m(10),
+        lastActivityAt: m(10)
+      }
+    ],
+    itemEvents: [
+      {
+        id: 2,
+        itemUid: 'item-p0',
+        kind: 'status',
+        actor: '{"kind":"bot"}',
+        data: '{"from":"working","to":"waiting","note":"等待 CI 自动化巡检触发"}',
+        createdAt: m(10)
+      }
+    ],
+    itemQaPairs: [],
+    itemLinks: [
+      { itemUid: 'item-p0', kind: 'dispatch', ref: 'd-p0-1', addedEvent: 1 },
+      { itemUid: 'item-p0', kind: 'automation', ref: 'auto-ci-watch', addedEvent: 2 }
+    ],
+    waitingAsks: [],
+    dispatches: [
+      {
+        dispatchId: 'd-p0-1',
+        runId: 'run-p0',
+        taskId: 't-p0-1',
+        title: '实现核心网关熔断器',
+        taskStatus: 'done',
+        dispatchStatus: 'completed',
+        workerState: 'done',
+        worktreeId: 'ws-gw',
+        assigneeOrcaSessionId: 'sess-w-p0',
+        creatorOrcaSessionId: 'chat-a-home',
+        createdAt: m(110),
+        dispatchedAt: m(110),
+        completedAt: m(60),
+        changedAt: m(60)
+      },
+      {
+        dispatchId: 'd-p0-2',
+        runId: 'run-p0',
+        taskId: 't-p0-2',
+        title: '修复重试并验证分布式锁',
+        taskStatus: 'done',
+        dispatchStatus: 'completed',
+        workerState: 'done',
+        worktreeId: 'ws-gw',
+        retryOfDispatchId: 'd-p0-1',
+        assigneeOrcaSessionId: 'sess-w-p0',
+        creatorOrcaSessionId: 'chat-a-home',
+        failureCount: 1,
+        createdAt: m(55),
+        dispatchedAt: m(55),
+        completedAt: m(20),
+        changedAt: m(20)
+      }
+    ],
+    midRunMessages: [
+      {
+        id: 'mm-1',
+        runId: 'run-p0',
+        dispatchId: 'd-p0-1',
+        fromHandle: 'bot:AlphaBot',
+        toHandle: 'dispatch:d-p0-1',
+        subject: '追加约束：保留旧版指标名兼容',
+        bodyPreview: '请同时保留旧版 prometheus 指标别名避免告警面板断流。',
+        type: 'handoff',
+        createdAt: m(95),
+        deliveredAt: m(94),
+        delivered: true
+      }
+    ],
+    workerAsks: [
+      {
+        messageId: 'wa-1',
+        runId: 'run-p0',
+        dispatchId: 'd-p0-1',
+        askerHandle: 'orca_session_id:sess-w-p0',
+        questionSubject: '熔断阈值默认值确认',
+        questionText: '错误率阈值默认用 5% 还是 10%？',
+        answerMessageId: 'wa-1-ans',
+        answerText: '默认 5%，支持环境变量覆盖。',
+        status: 'answered',
+        createdAt: m(85),
+        answeredAt: m(83)
+      }
+    ],
+    escalations: [
+      {
+        id: 'esc-1',
+        runId: 'run-p0',
+        dispatchId: 'd-p0-1',
+        taskId: 't-p0-1',
+        fromHandle: 'orca_session_id:sess-w-p0',
+        subject: 'Blocked: Redis 测试容器启动超时',
+        bodyPreview: '端口 6379 已被占用，等待切换隔离端口后自动恢复。',
+        createdAt: m(78)
+      }
+    ],
+    decisionGates: [
+      {
+        id: 'gate-p0',
+        runId: 'run-p0',
+        taskId: 't-p0-2',
+        question: '确认放行生产熔断开关？',
+        options: [{ label: '放行', recommended: true }, { label: '暂缓' }],
+        status: 'resolved',
+        resolution: '放行',
+        createdAt: m(30),
+        resolvedAt: m(25)
+      }
+    ],
+    remoteDispatches: [
+      {
+        dispatchId: 'd-p0-2',
+        environmentId: 'prod-gpu-02',
+        taskId: 't-p0-2',
+        status: 'completed'
+      }
+    ],
+    automations: {
+      'auto-ci-watch': {
+        id: 'auto-ci-watch',
+        name: 'CI 夜间回归巡检',
+        rrule: 'FREQ=HOURLY;INTERVAL=2',
+        nextRunAt: now + 30 * 60_000,
+        enabled: true
+      }
+    },
+    prWatches: [
+      {
+        botId: 'bot-a',
+        prSubject: 'org/gw#601',
+        itemUid: 'item-p0',
+        updatedAt: m(8)
+      }
+    ],
+    botWorks: [],
+    delegations: [],
+    crossMessages: [
+      {
+        id: 'cm-cross-1',
+        runId: 'run-p0',
+        fromSessionId: 'chat-a-home',
+        toSessionId: 'chat-b-home',
+        fromHandle: 'orca_session_id:chat-a-home',
+        toHandle: 'orca_session_id:chat-b-home',
+        subject: '请确认下游接口字段兼容',
+        bodyPreview: '核对 v2 响应结构',
+        type: 'question',
+        createdAt: m(40)
+      },
+      {
+        id: 'cm-samebot-1',
+        runId: 'run-p0',
+        fromSessionId: 'chat-a-home',
+        toSessionId: 'chat-a-side',
+        fromHandle: 'orca_session_id:chat-a-home',
+        toHandle: 'orca_session_id:chat-a-side',
+        subject: '同步设计群的灰度配置结论',
+        bodyPreview: '同一 Bot 的另一会话返回配置参数',
+        type: 'question',
+        createdAt: m(35)
+      }
+    ],
+    botRequestOutcomes: [
+      { messageId: 'cm-cross-1', outcome: 'answered', recordedAt: m(38) },
+      { messageId: 'cm-samebot-1', awaiting: true }
+    ],
+    repliedMessageIds: ['cm-cross-1'],
+    sessions: [],
+    subagents: [],
+    sessionToBotId: {
+      'chat-a-home': 'bot-a',
+      'chat-a-side': 'bot-a',
+      'chat-b-home': 'bot-b'
+    },
+    sourceStatus: {
+      botsOk: true,
+      itemsOk: true,
+      orchestrationOk: true,
+      botWorkOk: true,
+      sessionsOk: true,
+      warnings: []
+    }
+  }
+
+  const snap = buildGraphSnapshot(data, { range: 'active_24h', nowMs: now })
+  const tg = snap.taskGraphs['item:item-p0']
+  assert.ok(tg)
+
+  const w1 = tg.nodes.find((n) => n.id === 'worker:d-p0-1')
+  const w2 = tg.nodes.find((n) => n.id === 'worker:d-p0-2')
+  assert.ok(w1 && w2)
+  // P0-1 mid-run message
+  assert.equal(w1.midRunMessages?.length, 1)
+  assert.equal(w1.midRunMessages?.[0].delivered, true)
+  // P0-2 worker internal ask
+  assert.equal(w1.workerAsks?.length, 1)
+  assert.equal(w1.workerAsks?.[0].status, 'answered')
+  assert.equal(w1.workerAsks?.[0].responseDurationMs, 2 * 60_000)
+  // P0-3 escalation recovered + retry flag
+  assert.equal(w1.escalations?.length, 1)
+  assert.equal(w1.escalations?.[0].recovered, true)
+  assert.equal(w2.isRetry, true)
+  assert.equal(w2.retryOfDispatchId, 'd-p0-1')
+  // P1-7 remote host & decision gate
+  assert.equal(w2.remoteHost, 'prod-gpu-02')
+  assert.equal(w2.gateInfo?.status, 'resolved')
+  assert.equal(w2.gateInfo?.resolution, '放行')
+  // P1-6 automation & PR watch nodes emitted cleanly
+  const autoNodes = tg.nodes.filter((n) => n.milestoneKind === 'automation')
+  assert.equal(autoNodes.length, 2)
+  assert.ok(autoNodes.some((n) => n.automationInfo?.name === 'CI 夜间回归巡检'))
+  assert.ok(autoNodes.some((n) => n.automationInfo?.kind === 'pr_watch' && n.automationInfo?.prSubject === 'org/gw#601'))
+  // P1-5 cross-bot replyStatus = answered + same-bot cross_chat without self-loop corridor!
+  assert.equal(snap.collaborations.length, 1, 'Same-bot cross_chat must NOT create a self-loop corridor arc')
+  assert.equal(snap.collaborations[0].replyStatus, 'answered')
+  const crossChatNode = tg.nodes.find((n) => n.kind === 'cross_bot' && n.crossKind === 'cross_chat')
+  assert.ok(crossChatNode, 'Expected dedicated cross_chat branch card for same-Bot distinct session')
+  assert.equal(crossChatNode.replyStatus, 'pending')
+
+  // Layout & container height accommodate interaction badge sub-rows with 0 overlaps
+  const unified = layoutUnifiedCanvas(snap, { expandedTaskIds: ['item:item-p0'], locale: 'zh-CN' })
+  assertNoOverlaps([...unified.bots, ...unified.tasks, ...unified.chainNodes], 'p0-p1-all-interactions')
+  const md = buildReviewMarkdown(snap, unified, { locale: 'zh-CN', range: 'active_24h', exportedAt: now })
+  assert.ok(md.includes('追加消息 ×1'))
+  assert.ok(md.includes('请示 ×1'))
+  assert.ok(md.includes('中断已恢复'))
+  assert.ok(md.includes('CI 夜间回归巡检'))
+  assert.ok(md.includes('prod-gpu-02'))
+
+  // Fold pill includes hidden mid-run message / ask / escalation counts cleanly
+  assert.equal(
+    formatWorkerFoldPillLabel('zh-CN', 5, 1, undefined, { hiddenMidMsgCount: 2, hiddenAskCount: 1 }),
+    '⋯ 展开中间 5 轮步骤（含 1 轮问答 · 2 条中途消息 · 1 次请示） ⋯'
+  )
+  assert.equal(
+    formatWorkerFoldPillLabel('en', 5, 0, undefined, { hiddenMidMsgCount: 1 }),
+    '⋯ Show 5 hidden steps (1 mid-run msg) ⋯'
+  )
+})
+
+test('P0-4 Regression: Home Chat subagents from earlier Item #110 (Cover/Icon Designer) NEVER leak onto later Item #113', () => {
+  const now = Date.parse('2026-06-21T12:00:00.000Z')
+  const day = 24 * 3_600_000
+  const hour = 3_600_000
+
+  const data: CollectedData = {
+    bots: [
+      { id: 'bot-personal', name: '个人Bot', agent: 'antigravity', dirPath: '/demo/p', folderName: 'p' }
+    ],
+    items: [
+      {
+        uid: 'item-110',
+        number: 110,
+        ownerBotId: 'bot-personal',
+        chatId: 'home-chat-personal',
+        title: '设计商店封面图与插件图标',
+        status: 'done',
+        createdAt: now - 3 * day,
+        updatedAt: now - 2 * day,
+        closedAt: now - 2 * day,
+        lastActivityAt: now - 2 * day
+      },
+      {
+        uid: 'item-113',
+        number: 113,
+        ownerBotId: 'bot-personal',
+        chatId: 'home-chat-personal',
+        title: '开发 Bot Task Graph v1.2.0',
+        status: 'working',
+        createdAt: now - 2 * hour,
+        updatedAt: now - 5 * 60_000,
+        lastActivityAt: now - 5 * 60_000
+      }
+    ],
+    itemEvents: [],
+    itemQaPairs: [],
+    itemLinks: [],
+    waitingAsks: [],
+    dispatches: [],
+    botWorks: [],
+    delegations: [],
+    crossMessages: [],
+    sessions: [],
+    subagents: [
+      {
+        sessionId: 'home-chat-personal',
+        subagentId: 'sub-cover',
+        itemId: 'ji-1',
+        label: 'Cover Designer',
+        state: 'completed',
+        startedAt: now - 3 * day + 15 * 60_000,
+        settledAt: now - 3 * day + 25 * 60_000
+      },
+      {
+        sessionId: 'home-chat-personal',
+        subagentId: 'sub-icon',
+        itemId: 'ji-2',
+        label: 'Icon Designer',
+        state: 'completed',
+        startedAt: now - 3 * day + 30 * 60_000,
+        settledAt: now - 3 * day + 40 * 60_000
+      },
+      {
+        sessionId: 'home-chat-personal',
+        subagentId: 'sub-audit-113',
+        itemId: 'ji-3',
+        label: 'Interaction Audit Researcher',
+        state: 'completed',
+        startedAt: now - 1 * hour,
+        settledAt: now - 45 * 60_000
+      }
+    ],
+    sessionToBotId: { 'home-chat-personal': 'bot-personal' },
+    sourceStatus: {
+      botsOk: true,
+      itemsOk: true,
+      orchestrationOk: true,
+      botWorkOk: true,
+      sessionsOk: true,
+      warnings: []
+    }
+  }
+
+  // 1. Under range='all': #110 owns Cover/Icon Designer ONLY; #113 owns Audit Researcher ONLY
+  const snapAll = buildGraphSnapshot(data, { range: 'all', nowMs: now })
+  const subs110 = snapAll.taskGraphs['item:item-110'].nodes.filter((n) => n.kind === 'subagent').map((n) => n.title)
+  const subs113All = snapAll.taskGraphs['item:item-113'].nodes.filter((n) => n.kind === 'subagent').map((n) => n.title)
+  assert.deepEqual(subs110.sort(), ['Cover Designer', 'Icon Designer'])
+  assert.deepEqual(subs113All, ['Interaction Audit Researcher'])
+
+  // 2. Under range='active_24h' (#110 is outside window!): #113 MUST STILL NEVER steal Cover/Icon Designer!
+  const snap24h = buildGraphSnapshot(data, { range: 'active_24h', nowMs: now })
+  assert.equal(snap24h.taskGraphs['item:item-110'], undefined)
+  const subs113Active = snap24h.taskGraphs['item:item-113'].nodes.filter((n) => n.kind === 'subagent').map((n) => n.title)
+  assert.deepEqual(subs113Active, ['Interaction Audit Researcher'])
+})
+
+test('Custom Semantic SVG Icon Registry has zero emojis, unique paths per status/interaction, and clean canvas sources', () => {
+  const iconIds = Object.keys(SEMANTIC_ICON_REGISTRY) as SemanticIconId[]
+  assert.ok(iconIds.length >= 30, `Expected >= 30 custom semantic icons, got ${iconIds.length}`)
+
+  const emojiRe = /\p{Extended_Pictographic}/u
+  const statusList = ['working', 'needs_you', 'waiting', 'done', 'failed', 'canceled', 'planned', 'idle'] as const
+  const statusIconIds = new Set(statusList.map((s) => statusToIconId(s)))
+  assert.equal(statusIconIds.size, statusList.length, 'Every NodeStatus must map to its own distinct semantic icon')
+
+  const svgBodySet = new Set<string>()
+  for (const id of iconIds) {
+    const svg = renderSemanticSvg(id, { size: 16 })
+    assert.ok(svg.includes('viewBox="0 0 16 16"'), `Icon ${id} must use uniform 16x16 viewBox`)
+    assert.equal(emojiRe.test(svg), false, `Icon ${id} must not contain Unicode emojis`)
+    svgBodySet.add(SEMANTIC_ICON_REGISTRY[id].svgBody.trim())
+  }
+  assert.equal(svgBodySet.size, iconIds.length, 'Every registered semantic icon must have unique SVG geometry')
+
+  // Distinct icons for Owner approval vs Worker ask, Sub-worker vs Subagent, Dev vs Review vs Release, PR vs Automation vs Gate
+  assert.equal(nodeToIconId({ kind: 'qa' }), 'event_decision_seal')
+  assert.notEqual(nodeToIconId({ kind: 'qa' }), 'event_worker_ask')
+  assert.equal(nodeToIconId({ kind: 'milestone', milestoneKind: 'link' }), 'node_pr_merge')
+  assert.equal(nodeToIconId({ kind: 'milestone', milestoneKind: 'automation' }), 'trigger_automation')
+  assert.equal(nodeToIconId({ kind: 'milestone', milestoneKind: 'gate' }), 'trigger_gate')
+  assert.equal(nodeToIconId({ kind: 'cross_bot', crossKind: 'cross_chat' }), 'cross_chat')
+
+  // Ensure ZERO cheap UI emojis remain in icons.ts, canvas.ts, or canvas.html
+  const forbiddenEmojis = /[⚙👁💬❓⚡⏰👤🔗]/u
+  for (const rel of ['src/editor/icons.ts', 'src/editor/canvas.ts', 'src/editor/canvas.html']) {
+    const src = readFileSync(join(REPO_ROOT, rel), 'utf8')
+    assert.equal(forbiddenEmojis.test(src), false, `Forbidden UI emoji found in ${rel}`)
+  }
+})
+
+test('IPC 1 MiB Stress Test: 260 tasks x multi-round x 4 KB bodies (>10 MB raw) compacts strictly < 850 KiB while getNodeDetail stays lossless', async () => {
+  const now = Date.parse('2026-06-21T14:00:00.000Z')
+  const makeBigText = (tag: string, len = 4200): string => {
+    const prefix = `[FULL-BODY:${tag}] `
+    return prefix + 'X'.repeat(Math.max(0, len - prefix.length - 12)) + ` [END:${tag}]`
+  }
+
+  const items: CollectedData['items'] = []
+  const itemEvents: CollectedData['itemEvents'] = []
+  const itemLinks: CollectedData['itemLinks'] = []
+  const dispatches: CollectedData['dispatches'] = []
+  const midRunMessages: NonNullable<CollectedData['midRunMessages']> = []
+  const workerAsks: NonNullable<CollectedData['workerAsks']> = []
+  const escalations: NonNullable<CollectedData['escalations']> = []
+
+  const TOTAL_TASKS = 260
+  for (let i = 0; i < TOTAL_TASKS; i += 1) {
+    const uid = `stress-item-${i}`
+    const status: CollectedData['items'][number]['status'] =
+      i < 3 ? 'needs_you' : i < 7 ? 'working' : i < 10 ? 'waiting' : 'done'
+    const ts = now - i * 600_000
+    items.push({
+      uid,
+      number: 1000 + i,
+      ownerBotId: 'bot-stress',
+      chatId: 'chat-stress',
+      title: `Stress Task #${1000 + i} — 分布式编排压测与长文本验证`,
+      description: makeBigText(`desc-${i}`),
+      doneMeans: makeBigText(`done-${i}`, 2400),
+      status,
+      createdAt: ts - 120_000,
+      updatedAt: ts,
+      closedAt: status === 'done' ? ts : undefined,
+      lastActivityAt: ts
+    })
+    for (let r = 0; r < 3; r += 1) {
+      const dId = `stress-d-${i}-${r}`
+      dispatches.push({
+        dispatchId: dId,
+        runId: `run-stress-${i}`,
+        taskId: `t-stress-${i}-${r}`,
+        title: `Round ${r + 1} 实施与压测验证`,
+        taskDescription: makeBigText(`task-desc-${i}-${r}`),
+        taskStatus: status === 'working' && r === 2 ? 'in_progress' : 'done',
+        dispatchStatus: status === 'working' && r === 2 ? 'active' : 'completed',
+        workerState: status === 'working' && r === 2 ? 'working' : 'done',
+        progressNote: makeBigText(`prog-${i}-${r}`),
+        followUpOfDispatchId: r > 0 ? `stress-d-${i}-${r - 1}` : undefined,
+        assigneeOrcaSessionId: `sess-stress-${i}`,
+        creatorOrcaSessionId: 'chat-stress',
+        createdAt: ts - (3 - r) * 30_000,
+        dispatchedAt: ts - (3 - r) * 30_000,
+        completedAt: status === 'working' && r === 2 ? undefined : ts - (2 - r) * 20_000,
+        changedAt: ts - (2 - r) * 20_000
+      })
+      if (r === 0) {
+        itemLinks.push({ itemUid: uid, kind: 'dispatch', ref: dId, addedEvent: 1 })
+        midRunMessages.push({
+          id: `mm-stress-${i}`,
+          runId: `run-stress-${i}`,
+          dispatchId: dId,
+          fromHandle: 'bot:StressBot',
+          toHandle: `dispatch:${dId}`,
+          subject: `追加指令 #${i}`,
+          bodyPreview: makeBigText(`midmsg-${i}`),
+          type: 'handoff',
+          createdAt: ts - 80_000,
+          deliveredAt: ts - 79_000,
+          delivered: true
+        })
+        workerAsks.push({
+          messageId: `wa-stress-${i}`,
+          runId: `run-stress-${i}`,
+          dispatchId: dId,
+          askerHandle: `orca_session_id:sess-stress-${i}`,
+          questionSubject: `内部请示 #${i}`,
+          questionText: makeBigText(`ask-q-${i}`),
+          answerText: makeBigText(`ask-a-${i}`),
+          status: 'answered',
+          createdAt: ts - 70_000,
+          answeredAt: ts - 65_000
+        })
+        escalations.push({
+          id: `esc-stress-${i}`,
+          runId: `run-stress-${i}`,
+          dispatchId: dId,
+          fromHandle: `orca_session_id:sess-stress-${i}`,
+          subject: `瞬时超时 #${i}`,
+          bodyPreview: makeBigText(`esc-${i}`),
+          createdAt: ts - 60_000
+        })
+      }
+    }
+  }
+
+  const rawData: CollectedData = {
+    bots: [{ id: 'bot-stress', name: 'StressBot', agent: 'claude', dirPath: '/demo/s', folderName: 's' }],
+    items,
+    itemEvents,
+    itemQaPairs: [],
+    itemLinks,
+    waitingAsks: [],
+    dispatches,
+    midRunMessages,
+    workerAsks,
+    escalations,
+    botWorks: [],
+    delegations: [],
+    crossMessages: [],
+    sessions: [],
+    subagents: [],
+    sessionToBotId: { 'chat-stress': 'bot-stress' },
+    sourceStatus: {
+      botsOk: true,
+      itemsOk: true,
+      orchestrationOk: true,
+      botWorkOk: true,
+      sessionsOk: true,
+      warnings: []
+    }
+  }
+
+  // Verify synthetic input genuinely exceeds 10 MB!
+  const rawBytes = Buffer.byteLength(JSON.stringify(rawData), 'utf8')
+  assert.ok(rawBytes > 10 * 1024 * 1024, `Expected raw synthetic payload > 10 MB, got ${(rawBytes / 1024 / 1024).toFixed(2)} MB`)
+
+  // Compacted snapshot MUST stay strictly within 768 KiB (< 850 KiB ceiling, well under 1 MiB IPC cap)
+  const fullSnap = buildGraphSnapshot(rawData, { range: 'all', nowMs: now })
+  const compacted = workerMod.compactSnapshotForIpc(fullSnap)
+  const compactedBytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8')
+  assert.ok(
+    compactedBytes <= workerMod.MAX_SNAPSHOT_IPC_BYTES && compactedBytes < 850 * 1024,
+    `Compacted snapshot (${compactedBytes} bytes) must stay <= 768 KiB and strictly < 850 KiB`
+  )
+  // All 10 active/needs_you/waiting tasks MUST be prioritized and preserved!
+  for (let i = 0; i < 10; i += 1) {
+    assert.ok(compacted.taskGraphs[`item:stress-item-${i}`], `Active task stress-item-${i} must never be dropped`)
+  }
+  assert.ok(compacted.taskOrder.length > 10, 'Should retain active tasks plus newest completed history')
+
+  // On-demand getNodeDetail MUST return FULL untruncated 4 KB bodies losslessly!
+  const stepDetail = workerMod.resolveNodeDetailFromData(rawData, {
+    nodeId: 'worker:stress-d-0-0',
+    taskId: 'item:stress-item-0',
+    itemUid: 'stress-item-0',
+    dispatchId: 'stress-d-0-0'
+  })
+  assert.equal(stepDetail.found, true)
+  assert.equal(stepDetail.description, makeBigText('task-desc-0-0'))
+  assert.equal(stepDetail.midRunMessages?.[0].bodyPreview, makeBigText('midmsg-0'))
+  assert.equal(stepDetail.workerAsks?.[0].questionText, makeBigText('ask-q-0'))
+  assert.equal(stepDetail.workerAsks?.[0].answerText, makeBigText('ask-a-0'))
+  assert.equal(stepDetail.escalations?.[0].reason, makeBigText('esc-0'))
+
+  const itemDetail = workerMod.resolveNodeDetailFromData(rawData, {
+    nodeId: 'item:stress-item-0',
+    itemUid: 'stress-item-0'
+  })
+  assert.equal(itemDetail.found, true)
+  assert.equal(itemDetail.description, makeBigText('desc-0'))
+  assert.equal(itemDetail.doneMeans, makeBigText('done-0', 2400))
+
+  // Also verify mounted worker RPC `graph.getNodeDetail` works cleanly with 0 capability refusals
+  env = createRichFixtureEnv()
+  prevBotsEnv = process.env.ORCA_BOT_GRAPH_BOTS_DIR
+  prevDataEnv = process.env.ORCA_BOT_GRAPH_DATA_DIR
+  process.env.ORCA_BOT_GRAPH_BOTS_DIR = env.paths.botsDir
+  process.env.ORCA_BOT_GRAPH_DATA_DIR = `${env.rootDir}/data`
+
+  const host = mockHost({
+    capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'notifications:show', 'storage:own'],
+    results: { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
+  })
+  const worker = await mountWorker(workerMod, { host })
+  try {
+    const snapRpc = await worker.request('graph.getSnapshot', { range: 'active_24h' })
+    assert.ok(Buffer.byteLength(JSON.stringify(snapRpc), 'utf8') < 850 * 1024)
+    const detailRpc = await worker.request('graph.getNodeDetail', {
+      nodeId: 'item:item-101',
+      itemUid: 'item-101'
+    })
+    assert.equal(detailRpc.found, true)
+    assert.ok(detailRpc.description && detailRpc.description.length > 0)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+  }
 })

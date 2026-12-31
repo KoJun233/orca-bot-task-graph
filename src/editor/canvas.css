@@ -1524,8 +1524,9 @@
 .wc-step {
   appearance: none;
   display: flex;
-  align-items: center;
-  gap: 7px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
   width: 100%;
   height: 36px;
   padding: 0 9px;
@@ -1539,6 +1540,30 @@
     border-color 140ms ease,
     background 140ms ease,
     box-shadow 140ms ease;
+}
+
+.wc-step.has-badges {
+  height: 60px;
+  padding: 4.5px 9px;
+  gap: 4px;
+}
+
+.wc-step-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.wc-step-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 2px;
 }
 
 .wc-step:hover {
@@ -4619,4 +4644,695 @@ html[data-theme-override="light"] [data-w-slot="4"] {
   .wc-worker-tag {
     transition: none !important;
   }
+  .btg-ico-orbit,
+  .ico-orbit,
+  .ibadge-pulse-dot,
+  .edge-reply-pulse {
+    animation: none !important;
+  }
+}
+
+/* ==================== Custom Semantic SVG Icons & P0+P1 Interactions (v1.2.0) ==================== */
+.st-ico-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+  color: var(--btg-fg-muted);
+}
+
+.st-ico-wrap[data-status="working"] {
+  color: var(--st-working);
+}
+
+.st-ico-wrap[data-status="needs_you"] {
+  color: var(--st-needs-you);
+}
+
+.st-ico-wrap[data-status="waiting"] {
+  color: var(--st-waiting);
+}
+
+.st-ico-wrap[data-status="done"] {
+  color: var(--st-done);
+}
+
+.st-ico-wrap[data-status="failed"] {
+  color: var(--st-failed);
+}
+
+.st-ico-wrap[data-status="canceled"],
+.st-ico-wrap[data-status="planned"],
+.st-ico-wrap[data-status="idle"] {
+  color: var(--btg-fg-muted);
+}
+
+.btg-ico,
+.sem-ico {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.status-ico-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+@keyframes btg-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btg-ico-orbit,
+.ico-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: btg-orbit-spin 2.6s linear infinite;
+}
+
+/* Upgraded Bottom Legend Bar with Custom Semantic SVG Icons */
+.legend-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.legend-ico.is-needs-you {
+  color: var(--st-needs-you);
+}
+
+.legend-ico.is-ask {
+  color: #14b8a6;
+}
+
+.legend-ico.is-midmsg {
+  color: #6366f1;
+}
+
+.legend-ico.is-done {
+  color: var(--st-done);
+}
+
+.legend-ico.is-worker {
+  color: var(--st-working);
+}
+
+.legend-ico.is-review {
+  color: #8b5cf6;
+}
+
+.legend-ico.is-subworker {
+  color: var(--edge-subworker);
+}
+
+.legend-ico.is-subagent {
+  color: var(--edge-subagent);
+}
+
+.legend-ico.is-auto {
+  color: var(--st-waiting);
+}
+
+.legend-ico.is-handoff {
+  color: var(--edge-handoff);
+}
+
+.legend-ico.is-sync {
+  color: var(--edge-sync);
+}
+
+.legend-ico.is-question {
+  color: var(--edge-question);
+}
+
+html.light .legend-ico.is-ask,
+html[data-theme-override="light"] .legend-ico.is-ask {
+  color: #0d9488;
+}
+
+html.light .legend-ico.is-midmsg,
+html[data-theme-override="light"] .legend-ico.is-midmsg {
+  color: #4f46e5;
+}
+
+html.light .legend-ico.is-review,
+html[data-theme-override="light"] .legend-ico.is-review {
+  color: #7c3aed;
+}
+
+/* Single-session rail icon alignment & Remote Host Header Badge */
+.wc-count-pill.is-single-session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+}
+
+.wc-step-new-tag {
+  gap: 3px;
+}
+
+.wc-remote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  height: 19px;
+  padding: 0 6.5px;
+  border-radius: 99px;
+  font-family: var(--btg-font-mono);
+  font-size: 9.8px;
+  font-weight: 500;
+  color: #06b6d4;
+  background: rgba(6, 182, 212, 0.13);
+  border: 1px solid rgba(6, 182, 212, 0.36);
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 142px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.light .wc-remote-badge,
+html[data-theme-override="light"] .wc-remote-badge {
+  color: #0e7490;
+  background: #ecfeff;
+  border-color: #a5f3fc;
+}
+
+/* Step-level P0 + P1 Interaction Badges */
+.step-ibadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  height: 19px;
+  padding: 0 6.5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: help;
+  transition: transform 120ms ease, box-shadow 120ms ease, filter 120ms ease;
+}
+
+.step-ibadge:hover,
+.step-ibadge:focus-visible {
+  transform: translateY(-0.5px);
+  outline: none;
+  filter: brightness(1.06);
+}
+
+/* P0-1: Mid-run injected messages (Indigo) */
+.step-ibadge.is-midmsg {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.18);
+  border: 1px solid rgba(129, 140, 248, 0.42);
+}
+
+html.light .step-ibadge.is-midmsg,
+html[data-theme-override="light"] .step-ibadge.is-midmsg {
+  color: #4338ca;
+  background: #eef2ff;
+  border-color: #c7d2fe;
+}
+
+/* P0-2: Worker internal ask to Bot (Teal — distinct from Amber Owner Approval!) */
+.step-ibadge.is-ask {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.16);
+  border: 1px solid rgba(45, 212, 191, 0.44);
+}
+
+html.light .step-ibadge.is-ask,
+html[data-theme-override="light"] .step-ibadge.is-ask {
+  color: #0f766e;
+  background: #f0fdfa;
+  border-color: #99f6e4;
+}
+
+.step-ibadge.is-ask.is-pending {
+  border-style: dashed;
+  border-color: #2dd4bf;
+  box-shadow: 0 0 0 1.5px rgba(20, 184, 166, 0.18);
+}
+
+.ibadge-check {
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+@keyframes btg-mini-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+.ibadge-pulse-dot,
+.edge-reply-pulse {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+  animation: btg-mini-pulse 1.5s ease-in-out infinite;
+}
+
+/* P0-3: Escalation Recovered (Amber-Coral) & Active Escalated (Rose) & Retry */
+.step-ibadge.is-recovered {
+  color: #fbbf24;
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(244, 63, 94, 0.14));
+  border: 1px solid rgba(245, 158, 11, 0.44);
+}
+
+html.light .step-ibadge.is-recovered,
+html[data-theme-override="light"] .step-ibadge.is-recovered {
+  color: #b45309;
+  background: linear-gradient(90deg, #fffbeb, #fff1f2);
+  border-color: #fcd34d;
+}
+
+.step-ibadge.is-escalated {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.18);
+  border: 1px solid rgba(251, 113, 133, 0.48);
+}
+
+html.light .step-ibadge.is-escalated,
+html[data-theme-override="light"] .step-ibadge.is-escalated {
+  color: #be123c;
+  background: #fff1f2;
+  border-color: #fda4af;
+}
+
+.step-ibadge.is-retry {
+  color: #fdba74;
+  background: rgba(234, 88, 12, 0.16);
+  border: 1px solid rgba(251, 146, 60, 0.42);
+}
+
+html.light .step-ibadge.is-retry,
+html[data-theme-override="light"] .step-ibadge.is-retry {
+  color: #c2410c;
+  background: #fff7ed;
+  border-color: #fed7aa;
+}
+
+/* P1-7: Decision Gate step badge */
+.step-ibadge.is-gate.is-pending {
+  color: var(--st-needs-you-ink);
+  background: var(--st-needs-you-soft);
+  border: 1px solid var(--st-needs-you-border);
+}
+
+.step-ibadge.is-gate.is-resolved {
+  color: var(--st-done-ink);
+  background: var(--st-done-soft);
+  border: 1px solid var(--st-done-border);
+}
+
+.step-ibadge.is-more {
+  color: var(--btg-fg-muted);
+  background: var(--btg-muted-bg);
+  border: 1px solid var(--btg-border-subtle);
+  padding: 0 5px;
+  font-family: var(--btg-font-mono);
+}
+
+.node-ibadge-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.node-chip-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.node-chip.is-remote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #06b6d4;
+  border-color: rgba(6, 182, 212, 0.36);
+}
+
+html.light .node-chip.is-remote-chip,
+html[data-theme-override="light"] .node-chip.is-remote-chip {
+  color: #0e7490;
+  background: #ecfeff;
+  border-color: #a5f3fc;
+}
+
+.node-chip.is-auto-chip {
+  color: var(--st-waiting-ink);
+  background: var(--st-waiting-soft);
+  border-color: var(--st-waiting-border);
+}
+
+.node-chip.is-gate-chip.is-pending {
+  color: var(--st-needs-you-ink);
+  background: var(--st-needs-you-soft);
+  border-color: var(--st-needs-you-border);
+}
+
+.node-chip.is-gate-chip.is-resolved {
+  color: var(--st-done-ink);
+  background: var(--st-done-soft);
+  border-color: var(--st-done-border);
+}
+
+/* P1-5: Cross-Bot Reply Status Micro-Badges & Cross-Chat Cards */
+.edge-reply-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.edge-reply-badge.is-answered {
+  color: var(--st-done-ink);
+  background: var(--st-done-soft);
+  border: 1px solid var(--st-done-border);
+}
+
+.edge-reply-badge.is-pending {
+  color: var(--st-needs-you);
+  background: var(--st-needs-you-soft);
+  border: 1px solid var(--st-needs-you-border);
+}
+
+.node-reply-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5.5px;
+  border-radius: 99px;
+  font-size: 9.8px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.node-reply-tag.is-answered {
+  color: var(--st-done-ink);
+  background: var(--st-done-soft);
+  border: 1px solid var(--st-done-border);
+}
+
+.node-reply-tag.is-pending {
+  color: var(--st-needs-you-ink);
+  background: var(--st-needs-you-soft);
+  border: 1px solid var(--st-needs-you-border);
+}
+
+.tree-mini-pill.kind-cross-chat {
+  color: #0f766e;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+}
+
+html.dark .tree-mini-pill.kind-cross-chat,
+html[data-theme-override="dark"] .tree-mini-pill.kind-cross-chat {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.16);
+  border-color: rgba(45, 212, 191, 0.4);
+}
+
+.g-node.kind-cross_bot[data-cross-kind="cross_chat"] {
+  border-style: dashed;
+  border-color: color-mix(in srgb, #14b8a6 52%, var(--btg-border));
+}
+
+/* P1-6: Automation Wake Milestone Card & Dashed Indigo Edge */
+.g-node.kind-milestone[data-milestone="automation"] {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--st-waiting) 62%, var(--btg-border));
+  background: color-mix(in srgb, var(--st-waiting) 7%, var(--btg-surface));
+}
+
+.g-node.kind-milestone[data-milestone="gate"] {
+  border-color: color-mix(in srgb, var(--st-needs-you) 56%, var(--btg-border));
+}
+
+.edge-group.is-auto-wake .edge-path {
+  stroke: var(--st-waiting);
+  stroke-dasharray: 5 3.5;
+  stroke-width: 1.75;
+}
+
+.edge-label-pill.is-auto-wake {
+  color: var(--st-waiting-ink);
+  background: var(--st-waiting-soft);
+  border-color: var(--st-waiting-border);
+}
+
+/* Rich Tooltip subject line */
+.wtip-subj {
+  font-size: 11.6px;
+  font-weight: 500;
+  color: var(--btg-fg);
+  line-height: 1.38;
+}
+
+/* Drawer Rich Interaction Cards (Mid-run, Worker Asks, Escalations, Gate, Automation) */
+.insp-section h4 {
+  display: flex;
+  align-items: center;
+  gap: 5.5px;
+}
+
+.insp-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.insp-event-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--btg-border-subtle);
+  background: var(--btg-muted-bg);
+}
+
+.insp-event-card.is-midmsg {
+  border-left: 3px solid #6366f1;
+}
+
+.insp-event-card.is-ask {
+  border-left: 3px solid #14b8a6;
+}
+
+.insp-event-card.is-recovered {
+  border-left: 3px solid #f59e0b;
+}
+
+.insp-event-card.is-escalated {
+  border-left: 3px solid #f43f5e;
+}
+
+.insp-event-card.is-gate {
+  border-left: 3px solid var(--st-needs-you);
+}
+
+.insp-event-card.is-auto {
+  border-left: 3px solid var(--st-waiting);
+}
+
+.insp-event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.insp-event-actor {
+  font-size: 11.4px;
+  font-weight: 600;
+  color: var(--btg-fg);
+}
+
+.insp-event-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.insp-event-subj {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--btg-fg);
+  line-height: 1.38;
+}
+
+.insp-event-body {
+  font-size: 11.6px;
+  line-height: 1.48;
+  color: var(--btg-fg-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.insp-event-foot {
+  font-size: 11px;
+  color: var(--btg-fg-muted);
+}
+
+.insp-event-foot code {
+  font-family: var(--btg-font-mono);
+  font-size: 10.5px;
+  padding: 1px 4.5px;
+  border-radius: 4px;
+  background: var(--btg-surface);
+  color: var(--btg-fg);
+}
+
+.insp-delivery-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5.5px;
+  border-radius: 99px;
+  font-size: 9.6px;
+  font-weight: 600;
+}
+
+.insp-delivery-pill.is-delivered {
+  color: var(--st-done-ink);
+  background: var(--st-done-soft);
+  border: 1px solid var(--st-done-border);
+}
+
+.insp-delivery-pill.is-queued {
+  color: var(--st-needs-you-ink);
+  background: var(--st-needs-you-soft);
+  border: 1px solid var(--st-needs-you-border);
+}
+
+.insp-delivery-pill.is-recovered {
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+}
+
+html.dark .insp-delivery-pill.is-recovered,
+html[data-theme-override="dark"] .insp-delivery-pill.is-recovered {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.insp-delivery-pill.is-escalated {
+  color: var(--st-failed-ink);
+  background: var(--st-failed-soft);
+  border: 1px solid var(--st-failed-border);
+}
+
+.ask-tag-q,
+.ask-tag-a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5.5px;
+  border-radius: 4.5px;
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ask-tag-q {
+  color: #0f766e;
+  background: #ccfbf1;
+}
+
+.ask-tag-a {
+  color: #0369a1;
+  background: #e0f2fe;
+}
+
+html.dark .ask-tag-q,
+html[data-theme-override="dark"] .ask-tag-q {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.22);
+}
+
+html.dark .ask-tag-a,
+html[data-theme-override="dark"] .ask-tag-a {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.2);
+}
+
+.insp-ask-reply {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--btg-border-subtle);
+}
+
+.insp-ask-reply-body {
+  font-size: 11.6px;
+  line-height: 1.46;
+  color: var(--btg-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.insp-ask-pending {
+  font-size: 11.2px;
+  color: #14b8a6;
+  font-style: italic;
+}
+
+/* Gentle Truncation Banner when 768 KiB IPC budget prunes oldest completed history */
+.truncation-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  max-width: min(680px, calc(100% - 32px));
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--st-waiting-ink);
+  background: color-mix(in srgb, var(--btg-elevated) 92%, var(--st-waiting-soft));
+  border: 1px solid color-mix(in srgb, var(--st-waiting) 42%, var(--btg-border));
+  box-shadow: var(--btg-shadow-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
 }

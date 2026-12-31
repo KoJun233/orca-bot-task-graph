@@ -9,6 +9,7 @@ import type {
   GraphNode,
   GraphSnapshot,
   LanguagePref,
+  NodeDetailResult,
   PendingDecision,
   ResolvedLocale,
   SidebarSide,
@@ -63,6 +64,7 @@ import {
   formatIdleDividerLabel,
   formatSingleSessionCountLabel,
   formatTopbarStats,
+  formatTruncatedBanner,
   formatWorkerFoldPillLabel,
   formatWorkerParticipationSummary,
   LOCAL_LANGUAGE_STORAGE_KEY,
@@ -117,6 +119,12 @@ import {
   resolveTooltipClickTrigger
 } from './tooltip-ui.ts'
 import { computeWheelCameraAction, isScrollableOverlayTarget } from './wheel-nav.ts'
+import {
+  renderNodeIcon,
+  renderSemanticSvg,
+  renderStatusIcon,
+  renderWorkerRoleIcon
+} from './icons.ts'
 
 // ==================== DOM References ====================
 const brandTitleEl = document.getElementById('brand-title') as HTMLElement
@@ -187,6 +195,7 @@ const lanesLayer = document.getElementById('lanes-layer') as HTMLElement
 const edgesLayer = document.getElementById('edges-layer') as unknown as SVGSVGElement
 const nodesLayer = document.getElementById('nodes-layer') as HTMLElement
 const edgeLabelsLayer = document.getElementById('edge-labels-layer') as HTMLElement
+const truncationBannerEl = document.getElementById('truncation-banner') as HTMLElement | null
 const canvasEmptyEl = document.getElementById('canvas-empty') as HTMLElement
 const canvasEmptyTitleEl = document.getElementById('canvas-empty-title') as HTMLElement
 const canvasEmptyDescEl = document.getElementById('canvas-empty-desc') as HTMLElement
@@ -274,6 +283,10 @@ interface DecisionDraftState {
 
 const decisionDrafts = new Map<string, DecisionDraftState>()
 let decisionRefreshTimer: ReturnType<typeof setTimeout> | undefined
+const nodeDetailCache = new Map<string, NodeDetailResult>()
+let nodeDetailCacheRevision = -1
+let nodeDetailFetchSeq = 0
+let lastFetchHadError = false
 
 const sidebarZen = createSidebarZenController({
   toggleSidebar: async (side: SidebarSide) => {
@@ -415,12 +428,9 @@ async function openExternalUrl(rawUrl: string): Promise<void> {
 }
 
 const FILTER_FEATURE_ICONS: Record<FilterFeatureKey, string> = {
-  has_mr:
-    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
-  has_cross_bot:
-    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8L22 12L18 16"/><path d="M2 12H22"/><circle cx="6" cy="12" r="2.5"/></svg>',
-  has_qa:
-    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>'
+  has_mr: renderSemanticSvg('node_pr_merge', { size: 12 }),
+  has_cross_bot: renderSemanticSvg('cross_handoff', { size: 12 }),
+  has_qa: renderSemanticSvg('event_decision_seal', { size: 12 })
 }
 
 function syncLanguageSegmentUi(): void {
@@ -622,7 +632,7 @@ function syncFilterUi(): void {
               class="${cls}"
               data-filter-status="${escapeHtml(statusKey)}"
               aria-pressed="${String(isAct)}">
-        <span class="status-dot" data-status="${escapeHtml(statusKey)}"></span>
+        <span class="st-ico-wrap" data-status="${escapeHtml(statusKey)}">${renderStatusIcon(statusKey, 12)}</span>
         <span class="filter-chip-label">${escapeHtml(statusLabel(statusKey, locale))}</span>
         <span class="filter-chip-count">${count}</span>
       </button>
@@ -643,7 +653,7 @@ function syncFilterUi(): void {
                   data-filter-bot="${escapeHtml(bot.id)}"
                   aria-pressed="${String(isAct)}"
                   title="${escapeHtml(bot.name)}">
-            <span class="status-dot" data-status="${escapeHtml(bot.status)}"></span>
+            <span class="st-ico-wrap" data-status="${escapeHtml(bot.status)}">${renderStatusIcon(bot.status, 12)}</span>
             <span class="filter-chip-label">${escapeHtml(bot.name)}</span>
             <span class="filter-chip-count">${count}</span>
           </button>
@@ -1208,20 +1218,21 @@ function panToKeepBoxVisible(box: FitBox): void {
 function renderLegendBar(): void {
   const locale = getLocale()
   legendBarEl.innerHTML = `
-    <span class="legend-item"><span class="status-dot" data-status="working"></span>${escapeHtml(statusLabel('working', locale))}</span>
-    <span class="legend-item"><span class="legend-qa-swatch"></span>${escapeHtml(nodeKindLabel('qa', undefined, undefined, locale))}${renderHelpDot('问答拍板', '', locale)}</span>
-    <span class="legend-item"><span class="status-dot" data-status="needs_you"></span>${escapeHtml(nodeKindLabel('milestone', 'needs_you', undefined, locale))}${renderHelpDot('当前卡点', '', locale)}</span>
-    <span class="legend-item"><span class="status-dot" data-status="done"></span>${escapeHtml(nodeKindLabel('milestone', 'link', undefined, locale))}${renderHelpDot('MR 产出', '', locale)}</span>
+    <span class="legend-item"><span class="st-ico-wrap" data-status="working">${renderStatusIcon('working', 12.5)}</span>${escapeHtml(statusLabel('working', locale))}</span>
+    <span class="legend-item"><span class="legend-ico is-needs-you">${renderSemanticSvg('event_decision_seal', { size: 12.5 })}</span>${escapeHtml(nodeKindLabel('qa', undefined, undefined, locale))}${renderHelpDot('问答拍板', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-ask">${renderSemanticSvg('event_worker_ask', { size: 12.5 })}</span>${escapeHtml(t(locale, 'workerAskAnswered'))}</span>
+    <span class="legend-item"><span class="legend-ico is-midmsg">${renderSemanticSvg('event_mid_msg', { size: 12.5 })}</span>${escapeHtml(t(locale, 'midRunBadgePrefix'))}</span>
+    <span class="legend-item"><span class="legend-ico is-done">${renderSemanticSvg('node_pr_merge', { size: 12.5 })}</span>${escapeHtml(nodeKindLabel('milestone', 'link', undefined, locale))}${renderHelpDot('MR 产出', '', locale)}</span>
     <span class="legend-sep"></span>
-    <span class="legend-item">Worker${renderHelpDot('Worker', '', locale)}</span>
-    <span class="legend-item"><span class="edge-line followup"></span>${escapeHtml(edgeKindLabel('follow_up', locale))}${renderHelpDot('追派', '', locale)}</span>
-    <span class="legend-item"><span class="edge-line retry"></span>${escapeHtml(edgeKindLabel('retry', locale))}${renderHelpDot('返工', '', locale)}</span>
-    <span class="legend-item"><span class="edge-line subworker"></span>${escapeHtml(edgeKindLabel('sub_worker', locale))}${renderHelpDot('子 Worker', '', locale)}</span>
-    <span class="legend-item"><span class="edge-line subagent"></span>Subagent${renderHelpDot('Subagent', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-worker">${renderSemanticSvg('role_dev', { size: 12.5 })}</span>Worker${renderHelpDot('Worker', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-review">${renderSemanticSvg('role_review', { size: 12.5 })}</span>${escapeHtml(t(locale, 'workerRoleReview'))}</span>
+    <span class="legend-item"><span class="legend-ico is-subworker">${renderSemanticSvg('node_subworker', { size: 12.5 })}</span>${escapeHtml(edgeKindLabel('sub_worker', locale))}${renderHelpDot('子 Worker', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-subagent">${renderSemanticSvg('node_subagent', { size: 12.5 })}</span>Subagent${renderHelpDot('Subagent', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-auto">${renderSemanticSvg('trigger_automation', { size: 12.5 })}</span>${escapeHtml(t(locale, 'automationBadge'))}${renderHelpDot('自动化唤醒', '', locale)}</span>
     <span class="legend-sep"></span>
-    <span class="legend-item"><span class="edge-line handoff"></span>${escapeHtml(crossRelationLabel('handoff', locale))}${renderHelpDot('派发', '', locale)}</span>
-    <span class="legend-item"><span class="edge-line sync"></span>${escapeHtml(crossRelationLabel('sync_back', locale))}${renderHelpDot('回传同步', '', locale)}</span>
-    <span class="legend-item"><span class="edge-line question"></span>${escapeHtml(crossRelationLabel('question', locale))}${renderHelpDot('问询', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-handoff">${renderSemanticSvg('cross_handoff', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('handoff', locale))}${renderHelpDot('派发', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-sync">${renderSemanticSvg('cross_sync', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('sync_back', locale))}${renderHelpDot('回传同步', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-question">${renderSemanticSvg('cross_question', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('question', locale))}${renderHelpDot('问询', '', locale)}</span>
   `
 }
 
@@ -1752,28 +1763,7 @@ function buildUnifiedEdgePath(
 }
 
 function nodeIconSvg(node: GraphNode): string {
-  if (node.kind === 'item') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>`
-  }
-  if (node.kind === 'worker') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg>`
-  }
-  if (node.kind === 'qa') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`
-  }
-  if (node.kind === 'subagent') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5 15.4 17.5M15.4 6.5 8.6 10.5"/></svg>`
-  }
-  if (node.kind === 'cross_bot') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8L22 12L18 16"/><path d="M2 12H22"/><circle cx="6" cy="12" r="2.5"/></svg>`
-  }
-  if (node.milestoneKind === 'link') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`
-  }
-  if (node.milestoneKind === 'needs_you' || node.milestoneKind === 'waiting') {
-    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>`
-  }
-  return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>`
+  return renderNodeIcon(node, 13.5)
 }
 
 // ==================== Node Renderers (Col 1 Bot / Col 2 Task / Col 3+ Chain) ====================
@@ -1823,7 +1813,7 @@ function renderBotCard(bot: UnifiedBotNode): string {
         <span class="tree-bot-avatar" data-status="${escapeHtml(bot.status)}">${escapeHtml(botInitials(bot.botName))}</span>
         <div class="tree-bot-info">
           <div class="tree-bot-name-line">
-            <span class="status-dot ${pulseCls}" data-status="${escapeHtml(bot.status)}"></span>
+            <span class="st-ico-wrap ${pulseCls}" data-status="${escapeHtml(bot.status)}">${renderStatusIcon(bot.status, 13)}</span>
             <span class="tree-bot-name" title="${escapeHtml(bot.botName)}">${escapeHtml(bot.botName)}</span>
             ${countHtml}
           </div>
@@ -1864,6 +1854,9 @@ function renderTaskCard(task: UnifiedTaskNode): string {
   if (task.crossBotKinds.includes('question')) {
     badges.push(`<span class="tree-mini-pill kind-question">${escapeHtml(crossRelationLabel('question', locale))}</span>`)
   }
+  if (task.crossBotKinds.includes('cross_chat') && badges.length < 2) {
+    badges.push(`<span class="tree-mini-pill kind-cross-chat">${escapeHtml(t(locale, 'crossChatBadge'))}</span>`)
+  }
   if (task.hasMrLink && badges.length < 2) {
     badges.push(`<span class="tree-mini-pill kind-mr">${escapeHtml(t(locale, 'mrMiniBadge'))}</span>`)
   }
@@ -1883,7 +1876,7 @@ function renderTaskCard(task: UnifiedTaskNode): string {
          style="left: ${task.x}px; top: ${task.y}px; width: ${task.width}px; height: ${task.height}px;">
       <div class="tree-task-head">
         <span class="tree-task-head-left">
-          <span class="status-dot ${pulseCls}" data-status="${escapeHtml(task.status)}"></span>
+          <span class="st-ico-wrap ${pulseCls}" data-status="${escapeHtml(task.status)}">${renderStatusIcon(task.status, 13)}</span>
           <span class="node-num">${escapeHtml(numText)}</span>
           <span class="tree-task-status" data-status="${escapeHtml(task.status)}">${escapeHtml(statusLabel(task.status, locale))}</span>
         </span>
@@ -1908,14 +1901,11 @@ function renderTaskCard(task: UnifiedTaskNode): string {
 }
 
 function workerRoleIconSvg(role: WorkerRole | undefined, size = 11.5): string {
-  if (role === 'review') {
-    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></svg>`
-  }
-  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M8 9.5 10.8 12 8 14.5M12.5 14.5H16"/></svg>`
+  return renderWorkerRoleIcon(role, size)
 }
 
 function handoffHeaderIconSvg(size = 13): string {
-  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4l4 4-4 4"/><path d="M3 8h18"/><path d="M7 20l-4-4 4-4"/><path d="M21 16H3"/></svg>`
+  return renderSemanticSvg('session_handoff', { size })
 }
 
 function formatWorkerBadgeText(
@@ -1927,10 +1917,84 @@ function formatWorkerBadgeText(
   if (role === 'review') {
     return `W${index} · ${t(locale, 'workerRoleReview')}`
   }
+  if (role === 'release') {
+    return `W${index} · ${t(locale, 'workerRoleRelease')}`
+  }
   if (includeDevLabel) {
     return `W${index} · ${t(locale, 'workerRoleDev')}`
   }
   return `W${index}`
+}
+
+function renderStepInteractionBadges(
+  s: GraphNode,
+  locale: ResolvedLocale,
+  maxPills?: number
+): string {
+  const pills: string[] = []
+  const midCnt = s.midRunMsgCount ?? s.midRunMessages?.length ?? 0
+  if (midCnt > 0) {
+    const label =
+      locale === 'en'
+        ? `+${midCnt} ${pluralEn(midCnt, 'msg')}`
+        : `${t(locale, 'midRunBadgePrefix')} ×${midCnt}`
+    pills.push(
+      `<span class="step-ibadge is-midmsg" data-midmsg-tip="true" data-step-node-id="${escapeHtml(s.id)}" tabindex="0">${renderSemanticSvg('event_mid_msg', { size: 10.5 })}<span>${escapeHtml(label)}</span></span>`
+    )
+  }
+
+  const askCnt = s.workerAskCount ?? s.workerAsks?.length ?? 0
+  if (askCnt > 0) {
+    const hasPendingAsk = Boolean(s.workerAsks?.some((a) => a.status === 'pending'))
+    const label = hasPendingAsk
+      ? t(locale, 'workerAskPending')
+      : askCnt > 1
+        ? `${t(locale, 'workerAskAnswered')} ×${askCnt}`
+        : t(locale, 'workerAskAnswered')
+    const checkSvg = !hasPendingAsk
+      ? `<svg class="ibadge-check" viewBox="0 0 12 12" width="9.5" height="9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 6.4 5 9 9.7 3.4"/></svg>`
+      : `<span class="ibadge-pulse-dot" aria-hidden="true"></span>`
+    pills.push(
+      `<span class="step-ibadge is-ask ${hasPendingAsk ? 'is-pending' : 'is-answered'}" data-ask-tip="true" data-step-node-id="${escapeHtml(s.id)}" tabindex="0">${renderSemanticSvg('event_worker_ask', { size: 10.5 })}<span>${escapeHtml(label)}</span>${checkSvg}</span>`
+    )
+  }
+
+  const escCnt = s.escalationCount ?? s.escalations?.length ?? 0
+  if (escCnt > 0) {
+    const allRecovered =
+      s.escalations && s.escalations.length > 0
+        ? s.escalations.every((e) => e.recovered)
+        : s.status === 'done'
+    const iconId = allRecovered ? 'event_recovered' : 'event_escalated'
+    const cls = allRecovered ? 'is-recovered' : 'is-escalated'
+    const label = allRecovered
+      ? t(locale, 'escalationRecoveredBadge')
+      : t(locale, 'escalationActiveBadge')
+    pills.push(
+      `<span class="step-ibadge ${cls}" data-esc-tip="true" data-step-node-id="${escapeHtml(s.id)}" tabindex="0">${renderSemanticSvg(iconId, { size: 10.5 })}<span>${escapeHtml(label)}</span></span>`
+    )
+  }
+
+  if (s.isRetry) {
+    pills.push(
+      `<span class="step-ibadge is-retry">${renderSemanticSvg('event_retry', { size: 10 })}<span>${escapeHtml(t(locale, 'retryBadge'))}</span></span>`
+    )
+  }
+
+  if (s.gateInfo) {
+    const isPending = s.gateInfo.status === 'pending'
+    const label = isPending ? t(locale, 'gateBadgePending') : t(locale, 'gateBadgeResolved')
+    pills.push(
+      `<span class="step-ibadge is-gate ${isPending ? 'is-pending' : 'is-resolved'}" data-gate-tip="true" data-step-node-id="${escapeHtml(s.id)}" tabindex="0">${renderSemanticSvg('trigger_gate', { size: 10.5 })}<span>${escapeHtml(label)}</span></span>`
+    )
+  }
+
+  if (maxPills !== undefined && pills.length > maxPills) {
+    const overflow = pills.length - maxPills
+    return `${pills.slice(0, maxPills).join('')}<span class="step-ibadge is-more">+${overflow}</span>`
+  }
+
+  return pills.join('')
 }
 
 function renderWorkerContainerNode(
@@ -1992,8 +2056,12 @@ function renderWorkerContainerNode(
              data-session-worktree="${escapeHtml(node.workerGroupLabel ?? '')}"
              data-session-steps="${stepCount}"
              data-session-dur="${escapeHtml(durText)}"
-             tabindex="0">${escapeHtml(countPillText)}</span>`
+             tabindex="0">${renderSemanticSvg('session_single', { size: 10.5 })}<span>${escapeHtml(countPillText)}</span></span>`
     : `<span class="wc-count-pill">${escapeHtml(countPillText)}</span>`
+
+  const remoteBadgeHtml = node.remoteHost
+    ? `<span class="wc-remote-badge" title="${escapeHtml(`${t(locale, 'remoteBadgePrefix')}: ${node.remoteHost}`)}">${renderSemanticSvg('trigger_remote', { size: 10.5 })}<span>${escapeHtml(`${t(locale, 'remoteBadgePrefix')} · ${node.remoteHost}`)}</span></span>`
+    : ''
 
   const multiHeaderBadgeHtml =
     isMultiDistinctBox && node.workerIndex !== undefined
@@ -2046,7 +2114,12 @@ function renderWorkerContainerNode(
         locale,
         item.hiddenStepCount,
         item.hiddenQaCount,
-        item.hiddenWorkerCount
+        item.hiddenWorkerCount,
+        {
+          hiddenMidMsgCount: item.hiddenMidMsgCount,
+          hiddenAskCount: item.hiddenAskCount,
+          hiddenEscalationCount: item.hiddenEscalationCount
+        }
       )
       const anchoredCnt = anchoredGroupCounts?.get(item.id) ?? 0
       const hasAnchored = anchoredCnt > 0
@@ -2085,25 +2158,30 @@ function renderWorkerContainerNode(
       const newBadgeText =
         s.workerRole === 'review' ? t(locale, 'workerNewReviewBadge') : t(locale, 'workerNewBadge')
       const newBadgeHtml = isNew
-        ? `<span class="wc-step-new-tag" data-w-slot="${stepSlot}">${escapeHtml(newBadgeText)}</span>`
+        ? `<span class="wc-step-new-tag" data-w-slot="${stepSlot}">${renderSemanticSvg('session_new', { size: 9.5 })}<span>${escapeHtml(newBadgeText)}</span></span>`
         : ''
+      const ibadgesHtml = renderStepInteractionBadges(s, locale)
+      const hasIbadges = ibadgesHtml.length > 0
       return `
         <button type="button"
-                class="wc-step ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''} ${isSearchHit ? 'is-search-match' : ''} ${isSwitch ? 'is-session-switch' : ''}"
+                class="wc-step ${hasIbadges ? 'has-badges' : ''} ${isStepSel ? 'selected' : ''} ${isStepCurrent ? 'is-current' : ''} ${isSearchHit ? 'is-search-match' : ''} ${isSwitch ? 'is-session-switch' : ''}"
                 data-inner-node-id="${escapeHtml(s.id)}"
                 data-status="${escapeHtml(s.status)}"
                 ${s.workerSessionKey ? `data-worker-session-key="${escapeHtml(s.workerSessionKey)}"` : ''}
                 ${stepSlot ? `data-w-slot="${stepSlot}"` : ''}
                 title="${escapeHtml(s.title)}">
-          ${stepChipHtml}
-          <span class="wc-step-idx">#${item.index}</span>
-          <span class="wc-step-title">${escapeHtml(s.title)}</span>
-          <span class="wc-step-right">
-            ${newBadgeHtml}
-            ${isStepCurrent ? `<span class="wc-step-live">${escapeHtml(t(locale, 'stepLiveTag'))}</span>` : ''}
-            <span class="status-dot ${sPulse}" data-status="${escapeHtml(s.status)}"></span>
-            ${sDur ? `<span class="wc-step-dur">${escapeHtml(sDur)}</span>` : ''}
+          <span class="wc-step-main">
+            ${stepChipHtml}
+            <span class="wc-step-idx">#${item.index}</span>
+            <span class="wc-step-title">${escapeHtml(s.title)}</span>
+            <span class="wc-step-right">
+              ${newBadgeHtml}
+              ${isStepCurrent ? `<span class="wc-step-live">${escapeHtml(t(locale, 'stepLiveTag'))}</span>` : ''}
+              <span class="st-ico-wrap ${sPulse}" data-status="${escapeHtml(s.status)}">${renderStatusIcon(s.status, 12.5)}</span>
+              ${sDur ? `<span class="wc-step-dur">${escapeHtml(sDur)}</span>` : ''}
+            </span>
           </span>
+          ${hasIbadges ? `<span class="wc-step-badges">${ibadgesHtml}</span>` : ''}
         </button>
       `
     }
@@ -2117,7 +2195,7 @@ function renderWorkerContainerNode(
 
     const compactLabel = formatQaCompactLabel(qaStatus, roundCount, locale)
     const leadingMarker = isPending
-      ? `<span class="status-dot qa-pill-dot pulse-amber" data-status="needs_you" aria-hidden="true"></span>`
+      ? `<span class="st-ico-wrap pulse-amber" data-status="needs_you" aria-hidden="true">${renderStatusIcon('needs_you', 11.5)}</span>`
       : ''
     const countHtml = compactLabel.countText
       ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
@@ -2214,10 +2292,11 @@ function renderWorkerContainerNode(
           }
           <span class="wc-name">${escapeHtml(headerTitle)}</span>
           ${countPillHtml}
+          ${remoteBadgeHtml}
           ${collapseMiddleBtnHtml}
         </span>
         <span class="wc-head-right">
-          <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
+          <span class="st-ico-wrap ${pulseClass}" data-status="${escapeHtml(node.status)}">${renderStatusIcon(node.status, 13)}</span>
           ${durText ? `<span class="wc-dur">${escapeHtml(durText)}</span>` : ''}
         </span>
       </div>
@@ -2255,7 +2334,7 @@ function renderChainNode(
       .join(' ')
 
     const leadingMarker = isPending
-      ? `<span class="status-dot qa-pill-dot pulse-amber" data-status="needs_you" aria-hidden="true"></span>`
+      ? `<span class="st-ico-wrap pulse-amber" data-status="needs_you" aria-hidden="true">${renderStatusIcon('needs_you', 11.5)}</span>`
       : ''
     const countHtml = compactLabel.countText
       ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
@@ -2337,15 +2416,44 @@ function renderChainNode(
   const primaryExtLink = node.milestoneKind === 'link' ? validHttpLinks[0] : undefined
 
   let leftChip = ''
-  if (node.wakeChildCount && node.wakeChildCount > 0) {
+  const singleStepIbadges = node.kind === 'worker' ? renderStepInteractionBadges(node, locale, 2) : ''
+  if (singleStepIbadges) {
+    leftChip = `<span class="node-ibadge-strip">${singleStepIbadges}</span>`
+  } else if (node.kind === 'worker' && node.remoteHost) {
+    leftChip = `<span class="node-chip is-remote-chip">${renderSemanticSvg('trigger_remote', { size: 10 })}<span>${escapeHtml(`${t(locale, 'remoteBadgePrefix')} · ${node.remoteHost}`)}</span></span>`
+  } else if (node.wakeChildCount && node.wakeChildCount > 0) {
     leftChip = `<span class="node-chip children">${
       isEn
         ? `+${node.wakeChildCount} ${pluralEn(node.wakeChildCount, 'child', 'children')}`
         : `+${node.wakeChildCount} 子节点`
     }</span>`
-  } else if (node.kind === 'cross_bot' && node.targetBotName) {
+  } else if (node.kind === 'cross_bot') {
     const targetSuffix = node.targetTaskNumber ? ` #${node.targetTaskNumber}` : ''
-    leftChip = `<span class="node-chip">→ ${escapeHtml(node.targetBotName + targetSuffix)}</span>`
+    const targetStr =
+      node.crossKind === 'cross_chat'
+        ? node.subtitle || t(locale, 'crossChatBadge')
+        : node.targetBotName
+          ? `→ ${node.targetBotName}${targetSuffix}`
+          : ''
+    const replyPill =
+      node.replyStatus === 'answered'
+        ? `<span class="node-reply-tag is-answered"><svg viewBox="0 0 12 12" width="9.5" height="9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 6.4 5 9 9.7 3.4"/></svg><span>${escapeHtml(t(locale, 'replyAnsweredTag'))}</span></span>`
+        : node.replyStatus === 'pending'
+          ? `<span class="node-reply-tag is-pending"><span class="ibadge-pulse-dot" aria-hidden="true"></span><span>${escapeHtml(t(locale, 'replyPendingTag'))}</span></span>`
+          : ''
+    leftChip = `<span class="node-chip-pair">${targetStr ? `<span class="node-chip">${escapeHtml(targetStr)}</span>` : ''}${replyPill}</span>`
+  } else if (node.milestoneKind === 'automation' && node.automationInfo) {
+    const autoMeta =
+      node.automationInfo.schedule ??
+      (node.automationInfo.kind === 'pr_watch'
+        ? t(locale, 'prWatchBadge')
+        : t(locale, 'automationBadge'))
+    leftChip = `<span class="node-chip is-auto-chip">${escapeHtml(autoMeta)}</span>`
+  } else if (node.milestoneKind === 'gate' && node.gateInfo) {
+    const isPendingGate = node.gateInfo.status === 'pending'
+    leftChip = `<span class="node-chip is-gate-chip ${isPendingGate ? 'is-pending' : 'is-resolved'}">${escapeHtml(
+      isPendingGate ? t(locale, 'gateBadgePending') : t(locale, 'gateBadgeResolved')
+    )}</span>`
   } else if (node.milestoneKind === 'summary' && node.eventCount) {
     leftChip = `<span class="node-chip">${
       isEn ? `${node.eventCount} ${pluralEn(node.eventCount, 'event')}` : `${node.eventCount} 条动态`
@@ -2399,7 +2507,7 @@ function renderChainNode(
       ${currentTag}
       <div class="node-head">
         <span class="node-kind-row">${isIndexedSingleWorker ? '' : nodeIconSvg(node)}${headBadge}</span>
-        <span class="status-dot ${pulseClass}" data-status="${escapeHtml(node.status)}"></span>
+        <span class="st-ico-wrap ${pulseClass}" data-status="${escapeHtml(node.status)}">${renderStatusIcon(node.status, 13)}</span>
       </div>
       <div class="node-title">${escapeHtml(displayTitle)}</div>
       <div class="node-foot">
@@ -2547,6 +2655,21 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
   syncDisplaySettingsUi()
   syncFilterUi()
 
+  // Show gentle truncation notice when the 768 KiB IPC budget pruned older completed tasks
+  if (truncationBannerEl) {
+    if (snapshot.truncatedCount && snapshot.truncatedCount > 0) {
+      truncationBannerEl.hidden = false
+      truncationBannerEl.textContent = formatTruncatedBanner(
+        locale,
+        snapshot.taskOrder.length,
+        snapshot.truncatedCount
+      )
+    } else {
+      truncationBannerEl.hidden = true
+      truncationBannerEl.textContent = ''
+    }
+  }
+
   // Update Topbar Live Stats Pill
   const hasFacetOrSearch = q.length > 0 || countActiveFilters(filterState) > 0
   topbarStatsTextEl.textContent = formatTopbarStats(locale, {
@@ -2606,7 +2729,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
 
   // 2. Build Lookup Maps for Edge Routing
   const boxMap = new Map<string, FitBox>()
-  const nodeKindMap = new Map<string, Pick<GraphNode, 'kind'>>()
+  const nodeKindMap = new Map<string, Pick<GraphNode, 'kind' | 'milestoneKind'>>()
   for (const b of g.bots) {
     boxMap.set(b.id, b)
     nodeKindMap.set(b.id, { kind: 'bot' })
@@ -2617,7 +2740,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
   }
   for (const cn of g.chainNodes) {
     boxMap.set(cn.id, cn)
-    nodeKindMap.set(cn.id, { kind: cn.node.kind })
+    nodeKindMap.set(cn.id, { kind: cn.node.kind, milestoneKind: cn.node.milestoneKind })
   }
 
   // Draw owns edges first, then cross-bot corridor arcs, then chain edges on top
@@ -2662,12 +2785,15 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
             labelX,
             labelY,
             isCrossCorridor: true,
+            replyStatus: edge.replyStatus,
             locale
           })
         )
       } else if (edge.category === 'chain' && shouldShowEdgeLabel(edge, fromKind)) {
         const isRelay = Boolean(edge.handoffRole)
         const isParallel = Boolean(edge.parallelWorker)
+        const toKindInfo = nodeKindMap.get(edge.to)
+        const isAutoWake = toKindInfo?.milestoneKind === 'automation'
         const extraClass =
           edge.handoffRole === 'review'
             ? 'is-worker-relay is-review-relay'
@@ -2675,7 +2801,9 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
               ? 'is-worker-relay'
               : isParallel
                 ? 'is-parallel-worker'
-                : undefined
+                : isAutoWake
+                  ? 'is-auto-wake'
+                  : undefined
         edgeLabelParts.push(
           renderHtmlEdgePill({
             edgeId: edge.id,
@@ -2683,7 +2811,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
             kind: edge.kind,
             labelX,
             labelY,
-            compact: isRelay || isParallel,
+            compact: isRelay || isParallel || isAutoWake,
             extraClass,
             locale
           })
@@ -2707,6 +2835,8 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
         ? `<path class="edge-hit-path" d="${d}"></path>`
         : ''
 
+      const toKindForEdge = nodeKindMap.get(edge.to)
+      const isAutoWakeEdge = toKindForEdge?.milestoneKind === 'automation'
       const groupClasses = [
         'edge-group',
         isActiveFlow ? 'is-active-flow' : '',
@@ -2714,7 +2844,8 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
         isCrossCorridor ? 'is-cross-corridor' : '',
         edge.handoffRole ? 'is-worker-relay' : '',
         edge.handoffRole === 'review' ? 'is-review-relay' : '',
-        edge.parallelWorker ? 'is-parallel-worker' : ''
+        edge.parallelWorker ? 'is-parallel-worker' : '',
+        isAutoWakeEdge ? 'is-auto-wake' : ''
       ]
         .filter(Boolean)
         .join(' ')
@@ -2962,6 +3093,45 @@ async function handleExportMarkdown(): Promise<void> {
 
 // ==================== Right On-Demand Overlay Inspector Drawer ====================
 
+function hydrateNodeDetailAsync(nodeId: string): void {
+  if (isSnapshotMode || !snapshot || nodeId.startsWith('bot:')) return
+  if (typeof orca === 'undefined' || !orca.plugin?.request) return
+  if (nodeDetailCacheRevision !== snapshot.revision) {
+    nodeDetailCache.clear()
+    nodeDetailCacheRevision = snapshot.revision
+  }
+  if (nodeDetailCache.has(nodeId)) return
+  const resolved = findInspectableNode(currentUnifiedGraph, nodeId)
+  if (!resolved) return
+  const seq = (nodeDetailFetchSeq += 1)
+  const reqRev = snapshot.revision
+  void orca.plugin
+    .request('graph.getNodeDetail', {
+      nodeId: resolved.node.id,
+      taskId: resolved.taskId,
+      itemUid: resolved.node.itemUid,
+      dispatchId: resolved.node.dispatchId
+    })
+    .then((detail) => {
+      if (!detail || !detail.found) return
+      if (!snapshot || snapshot.revision !== reqRev) return
+      nodeDetailCache.set(nodeId, detail)
+      if (selectedNodeId !== nodeId || seq !== nodeDetailFetchSeq) return
+      // Avoid disrupting active user typing inside the Quick Decision card
+      const typingInsideDecision = Boolean(
+        document.activeElement &&
+          inspectorBodyEl.contains(document.activeElement) &&
+          (document.activeElement as HTMLElement).closest?.('.qd-card')
+      )
+      if (!typingInsideDecision) {
+        renderNodeInspector(nodeId)
+      }
+    })
+    .catch(() => {
+      // Snapshot preview already rendered cleanly; ignore transient detail fetch error
+    })
+}
+
 function openInspector(nodeId: string, options?: { instant?: boolean }): void {
   selectedNodeId = nodeId
   if (options?.instant) {
@@ -2974,6 +3144,7 @@ function openInspector(nodeId: string, options?: { instant?: boolean }): void {
     renderBotInspector(nodeId.slice(4))
   } else {
     renderNodeInspector(nodeId)
+    hydrateNodeDetailAsync(nodeId)
   }
   if (options?.instant) {
     void inspectorEl.offsetWidth
@@ -3042,7 +3213,7 @@ function renderBotInspector(botId: string): void {
                 return `
                   <button class="rel-chip" type="button" data-drill-task="${escapeHtml(tItem.taskId)}">
                     <span class="rel-main">
-                      <span class="status-dot" data-status="${escapeHtml(tItem.status)}"></span>
+                      <span class="st-ico-wrap" data-status="${escapeHtml(tItem.status)}">${renderStatusIcon(tItem.status, 12)}</span>
                       <span class="rel-title">${escapeHtml(tItem.number ? `#${tItem.number} ${tItem.title}` : tItem.title)}</span>
                     </span>
                     <span class="rel-edge-tag">${escapeHtml(edgeTag)}</span>
@@ -3326,7 +3497,7 @@ function renderQuickDecisionCardHtml(
     <section class="qd-card ${draft.status === 'success' ? 'is-sent' : ''}" data-qd-card="${escapeHtml(draftKey)}" aria-label="${escapeHtml(t(locale, 'decisionTitle'))}">
       <div class="qd-head">
         <span class="qd-head-left">
-          <span class="status-dot ${draft.status === 'success' ? '' : 'pulse-amber'}" data-status="${draft.status === 'success' ? 'done' : 'needs_you'}"></span>
+          <span class="st-ico-wrap ${draft.status === 'success' ? '' : 'pulse-amber'}" data-status="${draft.status === 'success' ? 'done' : 'needs_you'}">${renderStatusIcon(draft.status === 'success' ? 'done' : 'needs_you', 13)}</span>
           <span class="qd-title">${escapeHtml(t(locale, 'decisionTitle'))}</span>
           ${draft.status === 'success' ? `<span class="qd-sent-pill">${escapeHtml(t(locale, 'decisionSentBadge'))}</span>` : ''}
         </span>
@@ -3448,7 +3619,27 @@ function renderNodeInspector(nodeId: string): void {
     closeInspector()
     return
   }
-  const { node, taskId, container: parentContainer, stepIndex } = resolved
+  const { node: rawNode, taskId, container: parentContainer, stepIndex } = resolved
+  const hydrated = nodeDetailCache.get(nodeId)
+  const node: GraphNode = hydrated
+    ? {
+        ...rawNode,
+        ...(hydrated.description !== undefined ? { description: hydrated.description } : {}),
+        ...(hydrated.doneMeans !== undefined ? { doneMeans: hydrated.doneMeans } : {}),
+        ...(hydrated.summary !== undefined ? { summary: hydrated.summary } : {}),
+        ...(hydrated.pendingDecision !== undefined ? { pendingDecision: hydrated.pendingDecision } : {}),
+        ...(hydrated.qaRounds !== undefined ? { qaRounds: hydrated.qaRounds } : {}),
+        ...(hydrated.midRunMessages !== undefined ? { midRunMessages: hydrated.midRunMessages } : {}),
+        ...(hydrated.workerAsks !== undefined ? { workerAsks: hydrated.workerAsks } : {}),
+        ...(hydrated.escalations !== undefined ? { escalations: hydrated.escalations } : {}),
+        ...(hydrated.gateInfo !== undefined ? { gateInfo: hydrated.gateInfo } : {}),
+        ...(hydrated.automationInfo !== undefined ? { automationInfo: hydrated.automationInfo } : {}),
+        ...(hydrated.remoteHost !== undefined ? { remoteHost: hydrated.remoteHost } : {}),
+        ...(hydrated.timeline !== undefined && hydrated.timeline.length > rawNode.timeline.length
+          ? { timeline: hydrated.timeline }
+          : {})
+      }
+    : rawNode
   const baseTg: TaskGraph | undefined = snapshot.taskGraphs[taskId]
 
   let incoming: { edge: GraphEdge; peer: GraphNode }[] = []
@@ -3660,6 +3851,12 @@ function renderNodeInspector(nodeId: string): void {
       val: node.workerGroupLabel
     })
   }
+  if (node.remoteHost) {
+    metaItems.push({
+      label: t(locale, 'remoteBadgePrefix'),
+      val: node.remoteHost
+    })
+  }
   if (node.kind === 'worker' && node.workerCollabMode) {
     const modeKey =
       node.workerCollabMode === 'serial_relay'
@@ -3755,7 +3952,7 @@ function renderNodeInspector(nodeId: string): void {
                   return `
                     <button class="rel-chip" type="button" data-jump-node="${escapeHtml(s.id)}">
                       <span class="rel-main">
-                        <span class="status-dot" data-status="${escapeHtml(s.status)}"></span>
+                        <span class="st-ico-wrap" data-status="${escapeHtml(s.status)}">${renderStatusIcon(s.status, 12)}</span>
                         ${wTag}
                         <span class="rel-title">#${item.index} ${escapeHtml(s.title)}</span>
                         ${newTag}
@@ -3777,7 +3974,7 @@ function renderNodeInspector(nodeId: string): void {
                   <button class="rel-chip has-qa-reply" type="button" data-jump-node="${escapeHtml(q.id)}">
                     <span class="rel-chip-row">
                       <span class="rel-main">
-                        <span class="status-dot" data-status="needs_you"></span>
+                        <span class="st-ico-wrap" data-status="needs_you">${renderStatusIcon('needs_you', 12)}</span>
                         <span class="rel-title">${escapeHtml(q.title)}</span>
                       </span>
                       <span class="rel-edge-tag">${escapeHtml(tag)}</span>
@@ -3910,7 +4107,7 @@ function renderNodeInspector(nodeId: string): void {
                     `
                     : `
                       <div class="qa-bubble qa-bubble-pending">
-                        <span class="status-dot pulse-amber" data-status="needs_you"></span>
+                        <span class="st-ico-wrap pulse-amber" data-status="needs_you">${renderStatusIcon('needs_you', 12.5)}</span>
                         <span>${escapeHtml(t(locale, 'inspectorQaPending'))}</span>
                       </div>
                     `
@@ -3974,7 +4171,7 @@ function renderNodeInspector(nodeId: string): void {
                 <button class="rel-chip ${triggerReply ? 'has-qa-reply' : ''}" type="button" data-jump-node="${escapeHtml(jumpTargetId)}">
                   <span class="rel-chip-row">
                     <span class="rel-main">
-                      <span class="status-dot" data-status="${escapeHtml(peerDotStatus)}"></span>
+                      <span class="st-ico-wrap" data-status="${escapeHtml(peerDotStatus)}">${renderStatusIcon(peerDotStatus, 12)}</span>
                       <span class="rel-title">${escapeHtml(peerTitle)}</span>
                     </span>
                     <span class="rel-edge-tag">${escapeHtml(relText)}${renderHelpDot(relTerm, '', locale)}</span>
@@ -3992,6 +4189,162 @@ function renderNodeInspector(nodeId: string): void {
       </div>
     `
   }
+
+  // P0-1: Mid-run messages section in drawer
+  const midRunList = node.midRunMessages ?? []
+  const midRunSectionHtml =
+    midRunList.length > 0
+      ? `
+        <div class="insp-section insp-midmsg-section">
+          <h4>${renderSemanticSvg('event_mid_msg', { size: 13 })}<span>${escapeHtml(t(locale, 'midRunDrawerHeading'))} (${midRunList.length})</span></h4>
+          <div class="insp-event-list">
+            ${midRunList
+              .map(
+                (m) => `
+                  <div class="insp-event-card is-midmsg">
+                    <div class="insp-event-head">
+                      <span class="insp-event-actor">${escapeHtml(m.fromLabel)}</span>
+                      <span class="insp-event-meta">
+                        <span class="insp-delivery-pill ${m.delivered ? 'is-delivered' : 'is-queued'}">${escapeHtml(
+                          m.delivered ? t(locale, 'midRunDelivered') : t(locale, 'midRunQueued')
+                        )}</span>
+                        <span class="tl-time">${escapeHtml(formatClockTime(m.createdAt))}</span>
+                      </span>
+                    </div>
+                    <div class="insp-event-subj">${escapeHtml(m.subject)}</div>
+                    ${m.bodyPreview ? `<div class="insp-event-body">${escapeHtml(m.bodyPreview)}</div>` : ''}
+                  </div>
+                `
+              )
+              .join('')}
+          </div>
+        </div>
+      `
+      : ''
+
+  // P0-2: Worker internal asks section in drawer (Teal theme — distinct from Amber Owner Q&A)
+  const workerAskList = node.workerAsks ?? []
+  const workerAskSectionHtml =
+    workerAskList.length > 0
+      ? `
+        <div class="insp-section insp-ask-section">
+          <h4>${renderSemanticSvg('event_worker_ask', { size: 13 })}<span>${escapeHtml(t(locale, 'workerAskDrawerHeading'))} (${workerAskList.length})</span></h4>
+          <div class="insp-event-list">
+            ${workerAskList
+              .map((a) => {
+                const durStr =
+                  a.responseDurationMs !== undefined ? formatDuration(a.responseDurationMs) : ''
+                return `
+                  <div class="insp-event-card is-ask" data-ask-status="${escapeHtml(a.status)}">
+                    <div class="insp-event-head">
+                      <span class="ask-tag-q">${escapeHtml(t(locale, 'workerAskQuestionTag'))}</span>
+                      <span class="insp-event-subj">${escapeHtml(a.questionSubject)}</span>
+                      <span class="tl-time">${escapeHtml(formatClockTime(a.createdAt))}${durStr ? ` · ${escapeHtml(durStr)}` : ''}</span>
+                    </div>
+                    <div class="insp-event-body">${escapeHtml(a.questionText)}</div>
+                    ${
+                      a.answerText
+                        ? `<div class="insp-ask-reply"><span class="ask-tag-a">${escapeHtml(t(locale, 'workerAskAnswerTag'))}</span><div class="insp-ask-reply-body">${escapeHtml(a.answerText)}</div></div>`
+                        : `<div class="insp-ask-pending">${escapeHtml(t(locale, 'workerAskWaitingReply'))}</div>`
+                    }
+                  </div>
+                `
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : ''
+
+  // P0-3: Escalation events section in drawer
+  const escList = node.escalations ?? []
+  const escSectionHtml =
+    escList.length > 0
+      ? `
+        <div class="insp-section insp-esc-section">
+          <h4>${renderSemanticSvg(escList.every((e) => e.recovered) ? 'event_recovered' : 'event_escalated', { size: 13 })}<span>${escapeHtml(t(locale, 'escalationDrawerHeading'))} (${escList.length})</span></h4>
+          <div class="insp-event-list">
+            ${escList
+              .map((e) => {
+                const recDur =
+                  e.recoveryDurationMs !== undefined
+                    ? `${t(locale, 'escalationRecoveryTime')} ${formatDuration(e.recoveryDurationMs)}`
+                    : ''
+                return `
+                  <div class="insp-event-card ${e.recovered ? 'is-recovered' : 'is-escalated'}">
+                    <div class="insp-event-head">
+                      <span class="insp-event-subj">${escapeHtml(e.subject)}</span>
+                      <span class="insp-event-meta">
+                        <span class="insp-delivery-pill ${e.recovered ? 'is-recovered' : 'is-escalated'}">${escapeHtml(
+                          e.recovered
+                            ? t(locale, 'escalationRecoveredBadge')
+                            : t(locale, 'escalationActiveBadge')
+                        )}</span>
+                        <span class="tl-time">${escapeHtml(formatClockTime(e.createdAt))}</span>
+                      </span>
+                    </div>
+                    <div class="insp-event-body">${escapeHtml(e.reason)}</div>
+                    ${recDur ? `<div class="insp-event-foot">${escapeHtml(recDur)}</div>` : ''}
+                  </div>
+                `
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : ''
+
+  // P1-7: Decision Gate detail section in drawer
+  const gateSectionHtml = node.gateInfo
+    ? `
+      <div class="insp-section insp-gate-section">
+        <h4>${renderSemanticSvg('trigger_gate', { size: 13 })}<span>${escapeHtml(t(locale, 'gateDrawerHeading'))}</span></h4>
+        <div class="insp-event-card is-gate">
+          <div class="insp-event-head">
+            <span class="insp-delivery-pill ${node.gateInfo.status === 'pending' ? 'is-queued' : 'is-delivered'}">${escapeHtml(
+              node.gateInfo.status === 'pending'
+                ? t(locale, 'gateBadgePending')
+                : t(locale, 'gateBadgeResolved')
+            )}</span>
+            <span class="tl-time">${escapeHtml(formatClockTime(node.gateInfo.createdAt))}</span>
+          </div>
+          <div class="insp-event-body">${escapeHtml(node.gateInfo.question)}</div>
+          ${
+            node.gateInfo.resolution
+              ? `<div class="insp-event-foot"><strong>${escapeHtml(t(locale, 'gateResolutionLabel'))}:</strong> ${escapeHtml(node.gateInfo.resolution)}</div>`
+              : ''
+          }
+        </div>
+      </div>
+    `
+    : ''
+
+  // P1-6: Automation / PR-Watch wake trigger detail section in drawer
+  const automationSectionHtml = node.automationInfo
+    ? `
+      <div class="insp-section insp-auto-section">
+        <h4>${renderSemanticSvg('trigger_automation', { size: 13 })}<span>${escapeHtml(t(locale, 'automationDrawerHeading'))}</span></h4>
+        <div class="insp-event-card is-auto">
+          <div class="insp-event-subj">${escapeHtml(node.automationInfo.name)}</div>
+          ${
+            node.automationInfo.schedule
+              ? `<div class="insp-event-foot"><strong>${escapeHtml(t(locale, 'automationScheduleLabel'))}:</strong> <code>${escapeHtml(node.automationInfo.schedule)}</code></div>`
+              : ''
+          }
+          ${
+            node.automationInfo.nextRunAt
+              ? `<div class="insp-event-foot"><strong>${escapeHtml(t(locale, 'automationNextRunLabel'))}:</strong> ${escapeHtml(formatClockTime(node.automationInfo.nextRunAt))}</div>`
+              : ''
+          }
+          ${
+            node.automationInfo.waitNote
+              ? `<div class="insp-event-body">${escapeHtml(node.automationInfo.waitNote)}</div>`
+              : ''
+          }
+        </div>
+      </div>
+    `
+    : ''
 
   const timelineHtml =
     node.timeline.length > 0
@@ -4032,6 +4385,9 @@ function renderNodeInspector(nodeId: string): void {
     ${quickDecisionHtml}
     ${actionButtons.length > 0 ? `<div class="insp-actions">${actionButtons.join('')}</div>` : ''}
     <div id="insp-feedback" class="insp-feedback" hidden></div>
+    ${midRunSectionHtml}
+    ${workerAskSectionHtml}
+    ${escSectionHtml}
 
     <div class="meta-grid">
       ${metaItems
@@ -4061,6 +4417,8 @@ function renderNodeInspector(nodeId: string): void {
     }
 
     ${qaSectionHtml}
+    ${gateSectionHtml}
+    ${automationSectionHtml}
     ${containerStepsHtml}
 
     ${
@@ -4129,7 +4487,12 @@ async function fetchSnapshot(
       forceRefresh
     })
     isSnapshotMode = false
+    lastFetchHadError = false
     const hadSnapshot = Boolean(snapshot)
+    if (!snapshot || snapshot.revision !== next.revision) {
+      nodeDetailCache.clear()
+      nodeDetailCacheRevision = next.revision
+    }
     snapshot = next
     filterState = pruneFilterBotIds(filterState, new Set(next.bots.map((b) => b.id)))
 
@@ -4156,12 +4519,22 @@ async function fetchSnapshot(
     }
   } catch (err) {
     const locale = getLocale()
+    lastFetchHadError = true
+    const errMsg = err instanceof Error ? err.message : String(err)
+    const isTransportError = /unreachable|disconnect|closed|timeout|unavailable|not connected/i.test(
+      errMsg
+    )
     topbarStatsTextEl.textContent = t(locale, 'offlineMode')
     if (!snapshot) {
       canvasEmptyEl.hidden = false
-      canvasEmptyTitleEl.textContent = t(locale, 'workerUnreachableTitle')
-      canvasEmptyDescEl.textContent = err instanceof Error ? err.message : String(err)
-      btnEmptyAction.hidden = true
+      canvasEmptyTitleEl.textContent = isTransportError
+        ? t(locale, 'workerUnreachableTitle')
+        : t(locale, 'workerQueryErrorTitle')
+      canvasEmptyDescEl.textContent = errMsg
+      btnEmptyAction.hidden = false
+      btnEmptyAction.textContent = t(locale, 'retryLoadBtn')
+    } else {
+      showToast(`${t(locale, 'workerQueryErrorTitle')}: ${errMsg}`, 'error')
     }
   } finally {
     btnRefresh.classList.remove('spinning')
@@ -4478,6 +4851,11 @@ btnRefresh.addEventListener('click', () => {
 })
 
 btnEmptyAction.addEventListener('click', () => {
+  if (lastFetchHadError && !snapshot && !isSnapshotMode) {
+    lastFetchHadError = false
+    void fetchSnapshot(true, { resetExpansion: true, autoFit: true })
+    return
+  }
   if (countActiveFilters(filterState) > 0 || searchQuery.trim().length > 0) {
     resetAllFilters({ keepRange: true })
     return
@@ -4649,12 +5027,15 @@ function lookupWorkerContextForHover(
   if (!currentUnifiedGraph) return {}
   let containerNode: GraphNode | undefined
   let stepNode: GraphNode | undefined
+  let matchedTaskId: string | undefined
   for (const cn of currentUnifiedGraph.chainNodes) {
     if (containerId && cn.id === containerId) {
       containerNode = cn.node
+      matchedTaskId = cn.taskId
     }
     if (stepNodeId && cn.id === stepNodeId) {
       stepNode = cn.node
+      matchedTaskId = cn.taskId
     }
     if (stepNodeId && cn.node.isWorkerContainer) {
       const items = cn.node.allContainerItems ?? cn.node.containerItems ?? []
@@ -4662,10 +5043,12 @@ function lookupWorkerContextForHover(
       if (hit && hit.kind === 'step') {
         stepNode = hit.node
         containerNode = cn.node
+        matchedTaskId = cn.taskId
       }
     }
   }
-  const sessions = containerNode?.workerSessions ?? stepNode?.workerSessions ?? []
+  const tgSessions = matchedTaskId ? snapshot?.taskGraphs[matchedTaskId]?.workerSessions : undefined
+  const sessions = containerNode?.workerSessions ?? stepNode?.workerSessions ?? tgSessions ?? []
   const summary = sessionKey ? sessions.find((s) => s.sessionKey === sessionKey) : sessions[0]
   return { summary, stepNode, containerNode }
 }
@@ -4682,6 +5065,151 @@ function workerTransitionText(
 
 function showWorkerHoverForTarget(target: Element | null): boolean {
   const locale = getLocale()
+
+  // P0-1: Mid-run message badge hover preview
+  const midMsgTrigger = target?.closest?.('[data-midmsg-tip="true"]') as HTMLElement | null
+  if (midMsgTrigger) {
+    if (activeWorkerHoverTrigger === midMsgTrigger) return true
+    clearWorkerHoverHighlight()
+    activeWorkerHoverTrigger = midMsgTrigger
+    const found = midMsgTrigger.dataset.stepNodeId
+      ? findInspectableNode(currentUnifiedGraph, midMsgTrigger.dataset.stepNodeId)
+      : null
+    const msgs = found?.node.midRunMessages ?? []
+    const latest = msgs[msgs.length - 1]
+    const cnt = found?.node.midRunMsgCount ?? msgs.length
+    const title = `${t(locale, 'midRunDrawerHeading')} (${cnt})`
+    const bodyHtml = latest
+      ? `
+        <div class="wtip-rows">
+          <div class="wtip-meta">
+            <span>${escapeHtml(latest.fromLabel)}</span>
+            <span>·</span>
+            <code>${escapeHtml(formatClockTime(latest.createdAt))}</code>
+            <span class="insp-delivery-pill ${latest.delivered ? 'is-delivered' : 'is-queued'}">${escapeHtml(
+              latest.delivered ? t(locale, 'midRunDelivered') : t(locale, 'midRunQueued')
+            )}</span>
+          </div>
+          <div class="wtip-subj">${escapeHtml(latest.subject)}</div>
+          ${latest.bodyPreview ? `<div class="wtip-note">${escapeHtml(latest.bodyPreview)}</div>` : ''}
+        </div>
+      `
+      : `<div class="wtip-note">${escapeHtml(t(locale, 'inspectorLoadingDetail'))}</div>`
+    tooltip.showCustomForElement(midMsgTrigger, {
+      title,
+      body: latest ? `${latest.fromLabel}: ${latest.subject}` : title,
+      bodyHtml,
+      tone: 'waiting',
+      preferPlacement: 'bottom'
+    })
+    return true
+  }
+
+  // P0-2: Worker internal ask badge hover preview (Teal)
+  const askTrigger = target?.closest?.('[data-ask-tip="true"]') as HTMLElement | null
+  if (askTrigger) {
+    if (activeWorkerHoverTrigger === askTrigger) return true
+    clearWorkerHoverHighlight()
+    activeWorkerHoverTrigger = askTrigger
+    const found = askTrigger.dataset.stepNodeId
+      ? findInspectableNode(currentUnifiedGraph, askTrigger.dataset.stepNodeId)
+      : null
+    const asks = found?.node.workerAsks ?? []
+    const latest = asks[asks.length - 1]
+    const cnt = found?.node.workerAskCount ?? asks.length
+    const title = `${t(locale, 'workerAskDrawerHeading')} (${cnt})`
+    const durStr =
+      latest?.responseDurationMs !== undefined ? formatDuration(latest.responseDurationMs) : ''
+    const bodyHtml = latest
+      ? `
+        <div class="wtip-rows">
+          <div class="wtip-subj">${escapeHtml(latest.questionText)}</div>
+          ${
+            latest.answerText
+              ? `<div class="wtip-note"><strong>${escapeHtml(t(locale, 'workerAskAnswerTag'))}:</strong> ${escapeHtml(latest.answerText)}</div>`
+              : `<div class="wtip-note">${escapeHtml(t(locale, 'workerAskWaitingReply'))}</div>`
+          }
+          ${durStr ? `<div class="wtip-stat">${escapeHtml(`${t(locale, 'inspectorMetaResponseDuration')}: ${durStr}`)}</div>` : ''}
+        </div>
+      `
+      : `<div class="wtip-note">${escapeHtml(t(locale, 'inspectorLoadingDetail'))}</div>`
+    tooltip.showCustomForElement(askTrigger, {
+      title,
+      body: latest ? `${latest.questionText} / ${latest.answerText ?? ''}` : title,
+      bodyHtml,
+      tone: 'sync',
+      preferPlacement: 'bottom'
+    })
+    return true
+  }
+
+  // P0-3: Escalation / Recovered badge hover preview
+  const escTrigger = target?.closest?.('[data-esc-tip="true"]') as HTMLElement | null
+  if (escTrigger) {
+    if (activeWorkerHoverTrigger === escTrigger) return true
+    clearWorkerHoverHighlight()
+    activeWorkerHoverTrigger = escTrigger
+    const found = escTrigger.dataset.stepNodeId
+      ? findInspectableNode(currentUnifiedGraph, escTrigger.dataset.stepNodeId)
+      : null
+    const escs = found?.node.escalations ?? []
+    const latest = escs[escs.length - 1]
+    const title = latest?.recovered
+      ? t(locale, 'escalationRecoveredBadge')
+      : t(locale, 'escalationActiveBadge')
+    const recStr =
+      latest?.recoveryDurationMs !== undefined
+        ? `${t(locale, 'escalationRecoveryTime')}: ${formatDuration(latest.recoveryDurationMs)}`
+        : ''
+    const bodyHtml = latest
+      ? `
+        <div class="wtip-rows">
+          <div class="wtip-meta"><code>${escapeHtml(formatClockTime(latest.createdAt))}</code>${recStr ? ` · <span>${escapeHtml(recStr)}</span>` : ''}</div>
+          <div class="wtip-subj">${escapeHtml(latest.subject)}</div>
+          ${latest.reason !== latest.subject ? `<div class="wtip-note">${escapeHtml(latest.reason)}</div>` : ''}
+        </div>
+      `
+      : `<div class="wtip-note">${escapeHtml(t(locale, 'escalationDrawerHeading'))}</div>`
+    tooltip.showCustomForElement(escTrigger, {
+      title,
+      body: latest ? `${latest.subject}: ${latest.reason}` : title,
+      bodyHtml,
+      tone: latest?.recovered ? 'followup' : 'needs_you',
+      preferPlacement: 'bottom'
+    })
+    return true
+  }
+
+  // P1-7: Decision gate badge hover preview
+  const gateTrigger = target?.closest?.('[data-gate-tip="true"]') as HTMLElement | null
+  if (gateTrigger) {
+    if (activeWorkerHoverTrigger === gateTrigger) return true
+    clearWorkerHoverHighlight()
+    activeWorkerHoverTrigger = gateTrigger
+    const found = gateTrigger.dataset.stepNodeId
+      ? findInspectableNode(currentUnifiedGraph, gateTrigger.dataset.stepNodeId)
+      : null
+    const gate = found?.node.gateInfo
+    const title =
+      gate?.status === 'pending' ? t(locale, 'gateBadgePending') : t(locale, 'gateBadgeResolved')
+    const bodyHtml = gate
+      ? `
+        <div class="wtip-rows">
+          <div class="wtip-subj">${escapeHtml(gate.question)}</div>
+          ${gate.resolution ? `<div class="wtip-note"><strong>${escapeHtml(t(locale, 'gateResolutionLabel'))}:</strong> ${escapeHtml(gate.resolution)}</div>` : ''}
+        </div>
+      `
+      : ''
+    tooltip.showCustomForElement(gateTrigger, {
+      title,
+      body: gate?.question ?? title,
+      bodyHtml,
+      tone: gate?.status === 'pending' ? 'needs_you' : 'done',
+      preferPlacement: 'bottom'
+    })
+    return true
+  }
+
   const sessionBadge = target?.closest?.('[data-session-badge="true"]') as HTMLElement | null
   if (sessionBadge) {
     if (activeWorkerHoverTrigger === sessionBadge) return true
@@ -4735,7 +5263,12 @@ function showWorkerHoverForTarget(target: Element | null): boolean {
   const totalSteps = summary?.stepCount ?? containerNode?.workerStepsCount ?? 1
   const totalDurMs = summary?.durationMs ?? containerNode?.durationMs ?? stepNode?.durationMs
   const durStr = totalDurMs !== undefined && totalDurMs > 0 ? formatDuration(totalDurMs) : undefined
-  const roleFull = wRole === 'review' ? t(locale, 'workerRoleReviewFull') : t(locale, 'workerRoleDevFull')
+  const roleFull =
+    wRole === 'review'
+      ? t(locale, 'workerRoleReviewFull')
+      : wRole === 'release'
+        ? t(locale, 'workerRoleReleaseFull')
+        : t(locale, 'workerRoleDevFull')
   const title = wt ? `W${wIndex} · ${roleFull} · ${wt}` : `W${wIndex} · ${roleFull}`
   const transLabel = stepNode ? workerTransitionText(stepNode.workerStepTransition, locale) : undefined
   const statLine = formatWorkerParticipationSummary(locale, totalSteps, durStr)
@@ -4756,11 +5289,14 @@ function showWorkerHoverForTarget(target: Element | null): boolean {
       <div class="wtip-stat">${escapeHtml(statLine)}</div>
     </div>
   `
+  const triggerRect = workerTrigger.getBoundingClientRect()
+  const preferBottom = triggerRect.top > (window.innerHeight || 800) * 0.45
   tooltip.showCustomForElement(workerTrigger, {
     title,
     body: `${title} · session: ${shortId} · ${statLine}`,
     bodyHtml,
-    tone
+    tone,
+    preferPlacement: preferBottom ? 'bottom' : 'top'
   })
   return true
 }
@@ -4788,10 +5324,10 @@ const handleNodeLeave = (ev: Event): void => {
   const prevTarget = ev.target as Element | null
   const related = (ev as MouseEvent).relatedTarget as Element | null
   const prevWorkerTrigger = prevTarget?.closest?.(
-    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"], [data-midmsg-tip="true"], [data-ask-tip="true"], [data-esc-tip="true"], [data-gate-tip="true"]'
   ) as HTMLElement | null
   const nextWorkerTrigger = related?.closest?.(
-    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"], [data-midmsg-tip="true"], [data-ask-tip="true"], [data-esc-tip="true"], [data-gate-tip="true"]'
   ) as HTMLElement | null
   if (prevWorkerTrigger && prevWorkerTrigger !== nextWorkerTrigger) {
     if (nextWorkerTrigger) {
@@ -4846,10 +5382,10 @@ nodesLayer.addEventListener('focusout', (ev) => {
   const prevTarget = ev.target as Element | null
   const related = (ev as FocusEvent).relatedTarget as Element | null
   const prevWorkerTrigger = prevTarget?.closest?.(
-    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"], [data-midmsg-tip="true"], [data-ask-tip="true"], [data-esc-tip="true"], [data-gate-tip="true"]'
   ) as HTMLElement | null
   const nextWorkerTrigger = related?.closest?.(
-    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"]'
+    '[data-worker-tip="true"], [data-worker-legend="true"], [data-session-badge="true"], [data-midmsg-tip="true"], [data-ask-tip="true"], [data-esc-tip="true"], [data-gate-tip="true"]'
   ) as HTMLElement | null
   if (prevWorkerTrigger && !nextWorkerTrigger) {
     clearWorkerHoverHighlight()

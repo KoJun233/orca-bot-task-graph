@@ -57,6 +57,12 @@ const REVIEW_SIGNAL_RE =
 const REVIEW_LEAD_RE =
   /^\s*(?:(?:首轮|二轮|三轮|再次|最终|独立|全量|并发|安全|代码|接口|回归)\s*)*(?:复审|审查|审阅|评审|审计|re-?review|review(?:ing)?|audit(?:ing)?)(?!\s*(?:通过|完成|意见))/i
 
+const IMPL_CODE_RE =
+  /(?:实现|开发|编码|重构|修改|补齐|新增|初始化|搭建|implement(?:ing|ed)?|develop(?:ing|ed)?|refactor(?:ing|ed)?|build(?:ing)?)/i
+
+const SHIP_RELEASE_RE =
+  /(?:执行单提交|HTTPS\s*推送|推送分支|提交\s*(?:PR|MR|补丁|代码)|发布|合入|部署|归档|打\s*tag|发版|push(?:ing|ed)?|commit(?:ting|ted)?|release|deploy(?:ing|ed)?|merge\s+(?:pr|mr)|open\s+(?:pr|mr)|publish)/i
+
 const IMPL_OR_SHIP_RE =
   /(?:执行单提交|HTTPS\s*推送|推送分支|提交\s*(?:PR|MR|补丁|代码)|实现|开发|编码|重构|修改|补齐|新增|初始化|搭建|推送|发布|合入|部署|implement(?:ing|ed)?|develop(?:ing|ed)?|refactor(?:ing|ed)?|build(?:ing)?|push(?:ing|ed)?|commit(?:ting|ted)?|release|deploy(?:ing|ed)?|merge\s+(?:pr|mr)|open\s+(?:pr|mr))/i
 
@@ -134,18 +140,31 @@ function extractWorktreeLeaf(worktreeId?: string): string | undefined {
  * the session from being labeled a pure review Worker (e.g. "Step 1 硬审通过：执行单提交、HTTPS 推送"),
  * while pure re-review titles (e.g. "复审并发修复与安全审计") remain accurately recognized as `review`.
  */
-export function inferWorkerSessionRole(steps: readonly WorkerDispatchLike[]): WorkerRole {
+export function inferWorkerSessionRole(
+  steps: readonly WorkerDispatchLike[],
+  options: { allowReleaseRole?: boolean } = {}
+): WorkerRole {
   if (steps.length === 0) return 'worker'
   let pureReviewCount = 0
   let implOrShipCount = 0
+  let pureReleaseCount = 0
+  let implCodeCount = 0
 
   for (const step of steps) {
     const title = step.title.trim()
     const text = [title, step.progressNote, step.reason].filter(Boolean).join(' ')
     const hasShipOrImpl = IMPL_OR_SHIP_RE.test(text)
+    const hasImplCode = IMPL_CODE_RE.test(text)
+    const hasShip = SHIP_RELEASE_RE.test(text)
     const leadsWithReview = REVIEW_LEAD_RE.test(title) && !hasShipOrImpl
     const hasFixAction = !leadsWithReview && FIX_ACTION_RE.test(text)
     const hasReview = REVIEW_SIGNAL_RE.test(text)
+
+    if (hasImplCode || hasFixAction) {
+      implCodeCount += 1
+    } else if (hasShip) {
+      pureReleaseCount += 1
+    }
 
     if (hasShipOrImpl || hasFixAction) {
       implOrShipCount += 1
@@ -156,6 +175,9 @@ export function inferWorkerSessionRole(steps: readonly WorkerDispatchLike[]): Wo
 
   if (pureReviewCount > 0 && implOrShipCount === 0) {
     return 'review'
+  }
+  if (options.allowReleaseRole && pureReleaseCount > 0 && implCodeCount === 0) {
+    return 'release'
   }
   return 'worker'
 }
@@ -240,9 +262,10 @@ export function classifyTaskWorkers(
     arr.push(d)
   }
 
+  const isMultiSession = sessionOrder.length >= 2
   const sessions: WorkerSessionSummary[] = sessionOrder.map((sessionKey, idx) => {
     const steps = dispatchesBySession.get(sessionKey) ?? []
-    const role = inferWorkerSessionRole(steps)
+    const role = inferWorkerSessionRole(steps, { allowReleaseRole: isMultiSession && idx > 0 })
     const worktreeLabel = steps.map((s) => extractWorktreeLeaf(s.worktreeId)).find(Boolean)
     const firstStartedAt = Math.min(...steps.map(dispatchStartTime))
     let allEnded = true
@@ -378,6 +401,7 @@ export interface WorkerVisualTone {
 export function getWorkerVisualSlot(index: number | undefined, role?: WorkerRole): 1 | 2 | 3 | 4 {
   const idx = Math.max(1, index ?? 1)
   if (role === 'review' && idx === 1) return 2
+  if (role === 'release') return 3
   const mod = ((idx - 1) % 4) + 1
   return mod as 1 | 2 | 3 | 4
 }

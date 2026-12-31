@@ -95,7 +95,84 @@ export interface RawDecisionGate {
   question: string
   options: DecisionOption[]
   status: 'pending' | 'resolved' | 'timeout'
+  resolution?: string
   createdAt: number
+  resolvedAt?: number
+}
+
+export interface RawMidRunMessage {
+  id: string
+  runId: string
+  dispatchId: string
+  fromHandle: string
+  toHandle: string
+  subject: string
+  bodyPreview: string
+  type: string
+  createdAt: number
+  deliveredAt?: number
+  delivered: boolean
+}
+
+export interface RawWorkerAsk {
+  messageId: string
+  runId: string
+  dispatchId: string
+  askerHandle: string
+  questionSubject: string
+  questionText: string
+  answerMessageId?: string
+  answerText?: string
+  status: 'pending' | 'answered' | 'closed'
+  createdAt: number
+  answeredAt?: number
+}
+
+export interface RawEscalation {
+  id: string
+  runId: string
+  dispatchId?: string
+  taskId?: string
+  fromHandle: string
+  subject: string
+  bodyPreview: string
+  createdAt: number
+}
+
+export interface RawBotRequestOutcome {
+  messageId: string
+  fromBotId?: string
+  toBotId?: string
+  purpose?: string
+  awaiting?: boolean
+  outcome?: 'answered' | 'posted' | 'unanswered' | 'dropped'
+  recordedAt?: number
+}
+
+export interface RawPrWatch {
+  botId: string
+  prSubject: string
+  itemUid: string
+  pausedReason?: string
+  updatedAt: number
+}
+
+export interface RawRemoteDispatch {
+  dispatchId: string
+  environmentId: string
+  taskId: string
+  status: string
+  workerState?: string
+  agent?: string
+  worktreeId?: string
+}
+
+export interface RawAutomationMeta {
+  id: string
+  name: string
+  rrule?: string
+  nextRunAt?: number
+  enabled: boolean
 }
 
 export interface RawDispatch {
@@ -104,6 +181,7 @@ export interface RawDispatch {
   taskId: string
   parentTaskId?: string
   title: string
+  taskDescription?: string
   taskStatus: string
   dispatchStatus: string
   workerState?: string
@@ -122,6 +200,10 @@ export interface RawDispatch {
   retryOfDispatchId?: string
   creatorOrcaSessionId?: string
   assigneeOrcaSessionId?: string
+  failureCount?: number
+  lastFailure?: string
+  terminationReason?: string
+  hostScope?: string
   createdAt: number
   dispatchedAt?: number
   completedAt?: number
@@ -159,6 +241,7 @@ export interface RawCrossMessage {
   subject: string
   bodyPreview: string
   type: 'handoff' | 'question'
+  replyTo?: string
   createdAt: number
 }
 
@@ -186,6 +269,8 @@ export interface RawSubagentRun {
   startedAt?: number
   settledAt?: number
   lastMessage?: string
+  turnId?: string
+  turnPromptPreview?: string
 }
 
 export interface CollectedData {
@@ -202,6 +287,14 @@ export interface CollectedData {
   sessions: RawSessionMeta[]
   subagents: RawSubagentRun[]
   decisionGates?: RawDecisionGate[]
+  midRunMessages?: RawMidRunMessage[]
+  workerAsks?: RawWorkerAsk[]
+  escalations?: RawEscalation[]
+  botRequestOutcomes?: RawBotRequestOutcome[]
+  repliedMessageIds?: string[]
+  prWatches?: RawPrWatch[]
+  remoteDispatches?: RawRemoteDispatch[]
+  automations?: Record<string, RawAutomationMeta>
   sessionToBotId: Record<string, string>
   sourceStatus: SourceStatus
 }
@@ -914,6 +1007,7 @@ export async function collectLocalBotData(options?: {
   paths?: Partial<CollectorPaths>
   workspaces?: readonly WorkspaceHint[]
   sqliteOptions?: SqliteReadOptions
+  automations?: ReadonlyMap<string, RawAutomationMeta> | Record<string, RawAutomationMeta>
 }): Promise<CollectedData> {
   const paths = resolveDefaultPaths(options?.paths)
   const workspaces = options?.workspaces ?? []
@@ -939,11 +1033,20 @@ export async function collectLocalBotData(options?: {
     linksRes,
     asksRes,
     dispatchesRes,
+    dispatchExtrasRes,
+    taskDescRes,
     wtrRes,
     delegationsRes,
     messagesRes,
     runsRes,
     gatesRes,
+    midMsgsRes,
+    asksThreadsRes,
+    escalationsRes,
+    botReqsRes,
+    repliedMsgsRes,
+    remoteDispatchesRes,
+    prWatchesRes,
     botWorkRes,
     sessionsRes,
     subagentsRes
@@ -1012,6 +1115,16 @@ export async function collectLocalBotData(options?: {
     ),
     querySqliteReadOnly(
       paths.orchestrationDb,
+      `SELECT id, failure_count, host_scope FROM dispatch_contexts`,
+      sqliteOpts
+    ),
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT id, substr(description, 1, 16000) AS description FROM tasks`,
+      sqliteOpts
+    ),
+    querySqliteReadOnly(
+      paths.orchestrationDb,
       `SELECT origin_dispatch_id, owner_dispatch_id, worktree_id, terminal_handle, pane_key, ownership_state, release_state
        FROM worker_terminal_resources`,
       sqliteOpts
@@ -1037,10 +1150,73 @@ export async function collectLocalBotData(options?: {
     ),
     querySqliteReadOnly(
       paths.orchestrationDb,
-      `SELECT id, run_id, task_id, question, options, status, created_at
+      `SELECT id, run_id, task_id, question, options, status, resolution, created_at, resolved_at
        FROM decision_gates
-       WHERE status = 'pending'
        ORDER BY created_at DESC`,
+      sqliteOpts
+    ),
+    // P0-1: Mid-run messages addressed to a running dispatch (`to_handle = 'dispatch:<id>'`)
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT id, run_id, from_handle, to_handle, subject, substr(body, 1, 16000) AS body_preview,
+              type, created_at, delivered_at
+       FROM messages
+       WHERE to_handle LIKE 'dispatch:%'
+         AND (reply_to IS NULL OR reply_to = '')
+         AND type NOT IN ('heartbeat', 'worker_done')
+       ORDER BY created_at ASC`,
+      sqliteOpts
+    ),
+    // P0-2: Worker internal asks to Bot (question_threads joined with messages)
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT qt.message_id, qt.run_id, qt.dispatch_id, qt.asker_handle, qt.status,
+              qt.answer_message_id, substr(qt.answer_body, 1, 16000) AS answer_body,
+              qt.created_at, qt.answered_at,
+              m.subject AS q_subject, substr(m.body, 1, 16000) AS q_body
+       FROM question_threads qt
+       LEFT JOIN messages m ON m.id = qt.message_id
+       ORDER BY qt.created_at ASC`,
+      sqliteOpts
+    ),
+    // P0-3: Escalations linked via message_dispatch_provenance (or fallback from_handle + timestamp)
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT m.id, m.run_id, m.from_handle, m.subject, substr(m.body, 1, 16000) AS body_preview,
+              m.created_at, mdp.dispatch_id AS prov_dispatch_id, mdp.task_id AS prov_task_id
+       FROM messages m
+       LEFT JOIN message_dispatch_provenance mdp ON mdp.message_id = m.id
+       WHERE m.type = 'escalation'
+       ORDER BY m.created_at ASC`,
+      sqliteOpts
+    ),
+    // P1-5: Cross-Bot request reply status (bot_requests + bot_request_outcomes)
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT br.message_id, br.from_bot_id, br.to_bot_id, br.purpose, br.awaiting,
+              bro.outcome, bro.recorded_at
+       FROM bot_requests br
+       LEFT JOIN bot_request_outcomes bro ON bro.message_id = br.message_id`,
+      sqliteOpts
+    ),
+    // P1-5 fallback: messages that received explicit reply_to answers
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT DISTINCT reply_to FROM messages WHERE reply_to IS NOT NULL AND reply_to != ''`,
+      sqliteOpts
+    ),
+    // P1-7: Remote dispatches across paired hosts
+    querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT dispatch_id, environment_id, task_id, status, worker_state, agent, worktree_id
+       FROM remote_dispatches`,
+      sqliteOpts
+    ),
+    // P1-6: PR watches in bot-items.sqlite
+    querySqliteReadOnly(
+      paths.botItemsDb,
+      `SELECT bot_id, pr_subject, item_uid, paused_reason, updated_at
+       FROM bot_pr_watches`,
       sqliteOpts
     ),
     querySqliteReadOnly(
@@ -1071,7 +1247,18 @@ export async function collectLocalBotData(options?: {
               jn.subagent_id,
               jn.item_id,
               ji.lifecycle_state,
-              substr(ji.payload_json, 1, 2000) AS payload_json
+              ji.turn_id,
+              ji.turn_completed_at,
+              substr(ji.payload_json, 1, 2000) AS payload_json,
+              (SELECT substr(jp.payload_json, 1, 480)
+               FROM journal_items jp
+               WHERE jp.session_id = ji.session_id
+                 AND jp.epoch = ji.epoch
+                 AND jp.turn_id = ji.turn_id
+                 AND jp.prompt = 1
+                 AND jp.hidden = 0
+               ORDER BY jp.sequence ASC
+               LIMIT 1) AS turn_prompt_json
        FROM journal_item_subagent_names jn
        JOIN journal_items ji
          ON ji.session_id = jn.session_id
@@ -1082,21 +1269,91 @@ export async function collectLocalBotData(options?: {
     )
   ])
 
-  // Fallback for subagents if journal_item_subagent_names doesn't exist in a test/partial DB
-  let subagentRows = subagentsRes.rows
-  let subagentsOk = subagentsRes.ok
-  if (!subagentsRes.ok && subagentsRes.warning?.includes('no such table')) {
-    const fb = await querySqliteReadOnly(
-      paths.agentSessionsDb,
-      `SELECT session_id, item_id, lifecycle_state, substr(payload_json, 1, 2000) AS payload_json
-       FROM journal_items
-       WHERE subagent_row = 1 AND hidden = 0
-       LIMIT 200`,
+  // Graceful fallbacks for optional/newer columns on older DB schemas
+  let midMsgRows = midMsgsRes.rows
+  if (!midMsgsRes.ok && midMsgsRes.warning?.includes('no such column')) {
+    const fbMid = await querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT id, run_id, from_handle, to_handle, subject, substr(body, 1, 16000) AS body_preview,
+              type, created_at
+       FROM messages
+       WHERE to_handle LIKE 'dispatch:%'
+         AND type NOT IN ('heartbeat', 'worker_done')
+       ORDER BY created_at ASC`,
       sqliteOpts
     )
-    if (fb.ok) {
-      subagentRows = fb.rows
+    if (fbMid.ok) midMsgRows = fbMid.rows
+  }
+
+  let escalationRows = escalationsRes.rows
+  if (!escalationsRes.ok && escalationsRes.warning?.includes('no such table')) {
+    const fbEsc = await querySqliteReadOnly(
+      paths.orchestrationDb,
+      `SELECT id, run_id, from_handle, subject, substr(body, 1, 16000) AS body_preview, created_at
+       FROM messages
+       WHERE type = 'escalation'
+       ORDER BY created_at ASC`,
+      sqliteOpts
+    )
+    if (fbEsc.ok) escalationRows = fbEsc.rows
+  }
+
+  const dispatchExtrasById = new Map<string, { failureCount?: number; hostScope?: string }>()
+  if (dispatchExtrasRes.ok) {
+    for (const r of dispatchExtrasRes.rows) {
+      const id = asString(r.id)
+      if (!id) continue
+      dispatchExtrasById.set(id, {
+        failureCount: asNumber(r.failure_count),
+        hostScope: asString(r.host_scope)
+      })
+    }
+  }
+
+  const taskDescById = new Map<string, string>()
+  if (taskDescRes.ok) {
+    for (const r of taskDescRes.rows) {
+      const id = asString(r.id)
+      const desc = asString(r.description)
+      if (id && desc) taskDescById.set(id, desc)
+    }
+  }
+
+  // Fallback for subagents if turn_id / prompt columns or journal_item_subagent_names don't exist in partial DB
+  let subagentRows = subagentsRes.rows
+  let subagentsOk = subagentsRes.ok
+  if (!subagentsRes.ok) {
+    const fbSimple = await querySqliteReadOnly(
+      paths.agentSessionsDb,
+      `SELECT jn.session_id,
+              jn.subagent_id,
+              jn.item_id,
+              ji.lifecycle_state,
+              substr(ji.payload_json, 1, 2000) AS payload_json
+       FROM journal_item_subagent_names jn
+       JOIN journal_items ji
+         ON ji.session_id = jn.session_id
+        AND ji.epoch = jn.epoch
+        AND ji.item_id = jn.item_id
+       WHERE jn.hidden = 0`,
+      sqliteOpts
+    )
+    if (fbSimple.ok) {
+      subagentRows = fbSimple.rows
       subagentsOk = true
+    } else if (fbSimple.warning?.includes('no such table')) {
+      const fb = await querySqliteReadOnly(
+        paths.agentSessionsDb,
+        `SELECT session_id, item_id, lifecycle_state, substr(payload_json, 1, 2000) AS payload_json
+         FROM journal_items
+         WHERE subagent_row = 1 AND hidden = 0
+         LIMIT 200`,
+        sqliteOpts
+      )
+      if (fb.ok) {
+        subagentRows = fb.rows
+        subagentsOk = true
+      }
     }
   }
 
@@ -1233,6 +1490,7 @@ export async function collectLocalBotData(options?: {
         taskId,
         parentTaskId: asString(r.parent_task_id),
         title: asString(r.title) ?? taskId,
+        taskDescription: taskDescById.get(taskId),
         taskStatus: asString(r.task_status) ?? 'pending',
         dispatchStatus: asString(r.dispatch_status) ?? 'pending',
         workerState: asString(r.worker_state),
@@ -1251,6 +1509,10 @@ export async function collectLocalBotData(options?: {
         retryOfDispatchId: asString(r.retry_of_dispatch_id),
         creatorOrcaSessionId: asString(r.creator_orca_session_id),
         assigneeOrcaSessionId: asString(r.assignee_orca_session_id),
+        failureCount: dispatchExtrasById.get(dispatchId)?.failureCount,
+        lastFailure: asString(r.last_failure),
+        terminationReason: asString(r.termination_reason),
+        hostScope: dispatchExtrasById.get(dispatchId)?.hostScope,
         createdAt,
         dispatchedAt: parseTimestampMs(r.dispatched_at),
         completedAt: parseTimestampMs(r.completed_at),
@@ -1259,7 +1521,7 @@ export async function collectLocalBotData(options?: {
     })
     .filter((x): x is RawDispatch => x !== null)
 
-  // Parse pending orchestration decision gates (optional table)
+  // Parse orchestration decision gates (pending, resolved, timeout — optional table)
   const decisionGates: RawDecisionGate[] = gatesRes.rows
     .map((r) => {
       const id = asString(r.id)
@@ -1275,6 +1537,8 @@ export async function collectLocalBotData(options?: {
         }
       }
       const status = (asString(r.status) ?? 'pending') as RawDecisionGate['status']
+      const resolution = asString(r.resolution)
+      const resolvedAt = parseTimestampMs(r.resolved_at)
       return {
         id,
         runId: asString(r.run_id) ?? '',
@@ -1282,10 +1546,152 @@ export async function collectLocalBotData(options?: {
         question,
         options: parsedOptions,
         status,
-        createdAt: parseTimestampMs(r.created_at) ?? 0
+        ...(resolution ? { resolution } : {}),
+        createdAt: parseTimestampMs(r.created_at) ?? 0,
+        ...(resolvedAt !== undefined ? { resolvedAt } : {})
       } satisfies RawDecisionGate
     })
     .filter((x): x is RawDecisionGate => x !== null)
+
+  // Parse P0-1 mid-run messages addressed to dispatch:<id>
+  const midRunMessages: RawMidRunMessage[] = midMsgRows
+    .map((r) => {
+      const id = asString(r.id)
+      const toHandle = asString(r.to_handle)
+      if (!id || !toHandle || !toHandle.startsWith('dispatch:')) return null
+      const dispatchId = toHandle.slice('dispatch:'.length).trim()
+      if (!dispatchId) return null
+      const deliveredAt = parseTimestampMs(r.delivered_at)
+      return {
+        id,
+        runId: asString(r.run_id) ?? '',
+        dispatchId,
+        fromHandle: asString(r.from_handle) ?? 'coordinator',
+        toHandle,
+        subject: asString(r.subject) ?? '追加指令',
+        bodyPreview: asString(r.body_preview) ?? '',
+        type: asString(r.type) ?? 'status',
+        createdAt: parseTimestampMs(r.created_at) ?? 0,
+        ...(deliveredAt !== undefined ? { deliveredAt } : {}),
+        delivered: deliveredAt !== undefined
+      } satisfies RawMidRunMessage
+    })
+    .filter((x): x is RawMidRunMessage => x !== null)
+
+  // Parse P0-2 Worker internal asks (question_threads)
+  const workerAsks: RawWorkerAsk[] = asksThreadsRes.rows
+    .map((r) => {
+      const messageId = asString(r.message_id)
+      const dispatchId = asString(r.dispatch_id)
+      if (!messageId || !dispatchId) return null
+      const rawStatus = asString(r.status) ?? 'pending'
+      const status: RawWorkerAsk['status'] =
+        rawStatus === 'answered' ? 'answered' : rawStatus === 'closed' ? 'closed' : 'pending'
+      const answerMessageId = asString(r.answer_message_id)
+      const answerText = asString(r.answer_body)
+      const answeredAt = parseTimestampMs(r.answered_at)
+      const qSubject = asString(r.q_subject) ?? 'Worker 请示'
+      const qBody = asString(r.q_body) ?? qSubject
+      return {
+        messageId,
+        runId: asString(r.run_id) ?? '',
+        dispatchId,
+        askerHandle: asString(r.asker_handle) ?? '',
+        questionSubject: qSubject,
+        questionText: qBody,
+        ...(answerMessageId ? { answerMessageId } : {}),
+        ...(answerText ? { answerText } : {}),
+        status,
+        createdAt: parseTimestampMs(r.created_at) ?? 0,
+        ...(answeredAt !== undefined ? { answeredAt } : {})
+      } satisfies RawWorkerAsk
+    })
+    .filter((x): x is RawWorkerAsk => x !== null)
+
+  // Parse P0-3 Escalations
+  const escalations: RawEscalation[] = escalationRows
+    .map((r) => {
+      const id = asString(r.id)
+      if (!id) return null
+      const dispatchId = asString(r.prov_dispatch_id)
+      const taskId = asString(r.prov_task_id)
+      return {
+        id,
+        runId: asString(r.run_id) ?? '',
+        ...(dispatchId ? { dispatchId } : {}),
+        ...(taskId ? { taskId } : {}),
+        fromHandle: asString(r.from_handle) ?? '',
+        subject: asString(r.subject) ?? '异常中断',
+        bodyPreview: asString(r.body_preview) ?? '',
+        createdAt: parseTimestampMs(r.created_at) ?? 0
+      } satisfies RawEscalation
+    })
+    .filter((x): x is RawEscalation => x !== null)
+
+  // Parse P1-5 Bot request outcomes & explicit reply_to message IDs
+  const botRequestOutcomes: RawBotRequestOutcome[] = botReqsRes.rows
+    .map((r) => {
+      const messageId = asString(r.message_id)
+      if (!messageId) return null
+      const outcomeRaw = asString(r.outcome)
+      const outcome =
+        outcomeRaw === 'answered' ||
+        outcomeRaw === 'posted' ||
+        outcomeRaw === 'unanswered' ||
+        outcomeRaw === 'dropped'
+          ? outcomeRaw
+          : undefined
+      const recordedAt = parseTimestampMs(r.recorded_at)
+      return {
+        messageId,
+        fromBotId: asString(r.from_bot_id),
+        toBotId: asString(r.to_bot_id),
+        purpose: asString(r.purpose),
+        awaiting: asNumber(r.awaiting) === 1,
+        ...(outcome ? { outcome } : {}),
+        ...(recordedAt !== undefined ? { recordedAt } : {})
+      } satisfies RawBotRequestOutcome
+    })
+    .filter((x): x is RawBotRequestOutcome => x !== null)
+
+  const repliedMessageIds: string[] = repliedMsgsRes.rows
+    .map((r) => asString(r.reply_to))
+    .filter((x): x is string => Boolean(x))
+
+  // Parse P1-7 Remote dispatches
+  const remoteDispatches: RawRemoteDispatch[] = remoteDispatchesRes.rows
+    .map((r) => {
+      const dispatchId = asString(r.dispatch_id)
+      const environmentId = asString(r.environment_id)
+      if (!dispatchId || !environmentId) return null
+      return {
+        dispatchId,
+        environmentId,
+        taskId: asString(r.task_id) ?? '',
+        status: asString(r.status) ?? 'pending',
+        workerState: asString(r.worker_state),
+        agent: asString(r.agent),
+        worktreeId: asString(r.worktree_id)
+      } satisfies RawRemoteDispatch
+    })
+    .filter((x): x is RawRemoteDispatch => x !== null)
+
+  // Parse P1-6 PR watches
+  const prWatches: RawPrWatch[] = prWatchesRes.rows
+    .map((r) => {
+      const botId = asString(r.bot_id)
+      const prSubject = asString(r.pr_subject)
+      const itemUid = asString(r.item_uid)
+      if (!botId || !prSubject || !itemUid) return null
+      return {
+        botId,
+        prSubject,
+        itemUid,
+        pausedReason: asString(r.paused_reason),
+        updatedAt: parseTimestampMs(r.updated_at) ?? 0
+      } satisfies RawPrWatch
+    })
+    .filter((x): x is RawPrWatch => x !== null)
 
   // Parse bot_work
   const botWorks: RawBotWork[] = botWorkRes.rows
@@ -1380,7 +1786,7 @@ export async function collectLocalBotData(options?: {
     })
     .filter((x): x is RawSessionMeta => x !== null)
 
-  // Parse subagent runs
+  // Parse subagent runs (carrying turn_id, turn_completed_at & turn prompt preview for exact P0-4 attribution)
   const subagents: RawSubagentRun[] = subagentRows
     .map((r) => {
       const sessionId = asString(r.session_id)
@@ -1388,13 +1794,33 @@ export async function collectLocalBotData(options?: {
       if (!sessionId || !itemId) return null
       const subagentId =
         asString(r.subagent_id) ?? itemId.replace(/^orca:subagent%3A/i, '')
-      return parseSubagentPayload(
+      const parsed = parseSubagentPayload(
         sessionId,
         subagentId,
         itemId,
         asString(r.lifecycle_state),
         r.payload_json
       )
+      const turnId = asString(r.turn_id)
+      if (turnId) parsed.turnId = turnId
+      const turnCompletedAt = parseTimestampMs(r.turn_completed_at)
+      if (parsed.settledAt === undefined && turnCompletedAt !== undefined) {
+        parsed.settledAt = turnCompletedAt
+      }
+      const turnPromptObj = safeJsonParse(r.turn_prompt_json)
+      if (turnPromptObj) {
+        const body = turnPromptObj.body as Record<string, unknown> | undefined
+        const text =
+          asString(body?.text) ??
+          (Array.isArray(body?.blocks)
+            ? (body.blocks as Record<string, unknown>[])
+                .map((b) => asString(b.text))
+                .filter(Boolean)
+                .join(' ')
+            : undefined)
+        if (text) parsed.turnPromptPreview = text.slice(0, 320)
+      }
+      return parsed
     })
     .filter((x): x is RawSubagentRun => x !== null)
 
@@ -1451,6 +1877,20 @@ export async function collectLocalBotData(options?: {
     }
   }
 
+  let automationsRecord: Record<string, RawAutomationMeta> | undefined
+  if (options?.automations) {
+    automationsRecord = {}
+    if (options.automations instanceof Map) {
+      for (const [k, v] of options.automations.entries()) {
+        automationsRecord[k] = v
+      }
+    } else {
+      for (const [k, v] of Object.entries(options.automations)) {
+        automationsRecord[k] = v
+      }
+    }
+  }
+
   return {
     bots,
     items,
@@ -1465,6 +1905,14 @@ export async function collectLocalBotData(options?: {
     sessions,
     subagents,
     decisionGates,
+    midRunMessages,
+    workerAsks,
+    escalations,
+    botRequestOutcomes,
+    repliedMessageIds,
+    prWatches,
+    remoteDispatches,
+    ...(automationsRecord ? { automations: automationsRecord } : {}),
     sessionToBotId,
     sourceStatus: {
       botsOk: botScan.ok,

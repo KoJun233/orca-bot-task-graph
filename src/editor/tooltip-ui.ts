@@ -10,6 +10,7 @@ export interface HtmlEdgePillSpec {
   labelX: number
   labelY: number
   isCrossCorridor?: boolean
+  replyStatus?: 'answered' | 'pending'
   compact?: boolean
   extraClass?: string
   locale?: ResolvedLocale
@@ -20,6 +21,7 @@ export interface CustomTooltipContent {
   body: string
   bodyHtml?: string
   tone?: string
+  preferPlacement?: 'top' | 'bottom'
 }
 
 export interface TooltipControllerDeps {
@@ -88,6 +90,12 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
   const helpBtn = resolvedKey
     ? `<button type="button" class="help-dot edge-pill-help" data-term="${escapeHtml(resolvedKey)}" aria-label="${escapeHtml(aria)}">?</button>`
     : ''
+  const replyBadge =
+    spec.replyStatus === 'answered'
+      ? `<span class="edge-reply-badge is-answered" title="${escapeHtml(t(locale, 'replyAnsweredTag'))}" aria-label="${escapeHtml(t(locale, 'replyAnsweredTag'))}"><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.3 5 8.8 9.6 3.5"/></svg></span>`
+      : spec.replyStatus === 'pending'
+        ? `<span class="edge-reply-badge is-pending" title="${escapeHtml(t(locale, 'replyPendingTag'))}" aria-label="${escapeHtml(t(locale, 'replyPendingTag'))}"><span class="edge-reply-pulse" aria-hidden="true"></span></span>`
+        : ''
 
   return `
     <div class="${cls}"
@@ -96,6 +104,7 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
          ${resolvedKey ? `data-term="${escapeHtml(resolvedKey)}"` : ''}
          style="left: ${spec.labelX.toFixed(1)}px; top: ${spec.labelY.toFixed(1)}px;">
       <span class="edge-pill-label">${escapeHtml(spec.label)}</span>
+      ${replyBadge}
       ${helpBtn}
     </div>
   `.trim()
@@ -149,7 +158,10 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
   let activeAnchor: Element | null = null
   let pinnedAnchor: Element | null = null
 
-  const positionForAnchor = (anchor: Element): void => {
+  const positionForAnchor = (
+    anchor: Element,
+    preferPlacement: 'top' | 'bottom' = 'top'
+  ): void => {
     const rect = anchor.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0) {
       hide(true)
@@ -167,13 +179,25 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     let left = rect.left + rect.width / 2 - tipW / 2
     left = Math.max(margin, Math.min(vw - tipW - margin, left))
 
-    let placement: 'top' | 'bottom' = 'top'
-    let top = rect.top - tipH - gap
-    if (top < margin) {
-      placement = 'bottom'
+    let placement: 'top' | 'bottom' = preferPlacement
+    let top: number
+    if (preferPlacement === 'bottom') {
       top = rect.bottom + gap
-      if (top + tipH > vh - margin) {
-        top = Math.max(margin, vh - tipH - margin)
+      if (top + tipH > vh - 48) {
+        placement = 'top'
+        top = rect.top - tipH - gap
+        if (top < margin) {
+          top = Math.max(margin, vh - tipH - margin)
+        }
+      }
+    } else {
+      top = rect.top - tipH - gap
+      if (top < margin) {
+        placement = 'bottom'
+        top = rect.bottom + gap
+        if (top + tipH > vh - margin) {
+          top = Math.max(margin, vh - tipH - margin)
+        }
       }
     }
 
@@ -204,7 +228,7 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
     }
     tooltipEl.style.left = '12px'
     tooltipEl.style.top = '12px'
-    positionForAnchor(anchor)
+    positionForAnchor(anchor, content.preferPlacement ?? 'top')
     tooltipEl.classList.add('visible')
     if (instant) {
       void tooltipEl.offsetWidth
@@ -277,7 +301,9 @@ export function createTooltipController(deps: TooltipControllerDeps): TooltipCon
   const isCustomWorkerTrigger = (target: EventTarget | null): boolean => {
     if (!target || typeof (target as Element).closest !== 'function') return false
     return Boolean(
-      (target as Element).closest('[data-worker-tip], [data-worker-legend], [data-session-badge]')
+      (target as Element).closest(
+        '[data-worker-tip], [data-worker-legend], [data-session-badge], [data-midmsg-tip], [data-ask-tip], [data-esc-tip], [data-gate-tip]'
+      )
     )
   }
 

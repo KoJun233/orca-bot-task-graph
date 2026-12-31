@@ -260,6 +260,36 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     description: '本机运行的常驻自主协调体，负责接单、拆解工作、派发 Worker 及跨 Bot 协作。',
     descriptionEn:
       'A local autonomous coordinator running on your machine that accepts items, dispatches Workers, and collaborates with peer Bots.'
+  },
+  自动化唤醒: {
+    key: '自动化唤醒',
+    term: '自动化唤醒',
+    termEn: 'Automation Wake',
+    category: 'node',
+    tone: 'waiting',
+    description: '绑定在等待中任务上的定时规则或 PR 监听触发器，条件满足或到点后自动唤醒 Bot 继续推进。',
+    descriptionEn:
+      'A scheduled automation rule or PR watch attached to a task that wakes the Bot automatically when triggered.'
+  },
+  决策闸门: {
+    key: '决策闸门',
+    term: '决策闸门',
+    termEn: 'Decision Gate',
+    category: 'node',
+    tone: 'needs_you',
+    description: '编排器在关键节点设置的显式阻塞闸门，需人工拍板放行后后续流水线才能继续执行。',
+    descriptionEn:
+      'An explicit orchestration blocking gate that pauses execution until resolved by an owner decision.'
+  },
+  跨会话问询: {
+    key: '跨会话问询',
+    term: '跨会话问询',
+    termEn: 'Cross-chat',
+    category: 'edge',
+    tone: 'question',
+    description: '同一个 Bot 在不同聊天室/会话线程之间发起的内部协同问询与消息同步。',
+    descriptionEn:
+      'Internal collaboration between two distinct chat sessions owned by the same Bot.'
   }
 }
 
@@ -268,7 +298,14 @@ const ALIAS_MAP: Record<string, string> = {
   '跨 Bot 回传同步': '回传同步',
   '跨 Bot 问询': '问询',
   关联产出: 'MR 产出',
+  拍板: '问答拍板',
   已拍板: '问答拍板',
+  'PR 监听': '自动化唤醒',
+  自动唤醒: '自动化唤醒',
+  'Auto-wake': '自动化唤醒',
+  Automation: '自动化唤醒',
+  'Decision Gate': '决策闸门',
+  'Cross-chat': '跨会话问询',
   历史拍板: '待拍板',
   历史等待: '等待中',
   推进中: '执行',
