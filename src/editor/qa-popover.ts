@@ -1,5 +1,5 @@
 import type { GraphNode, QaRound, ResolvedLocale } from '../protocol.ts'
-import { escapeHtml, formatDuration } from '../shared/format.ts'
+import { escapeHtml, formatDuration, formatSnoozeBadgeLabel } from '../shared/format.ts'
 import { pluralEn, t } from '../shared/i18n.ts'
 
 export const QA_HOVER_MAX_ROUNDS = 3
@@ -66,6 +66,10 @@ export function renderQaOverviewHtml(
 ): string {
   const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
   const isPending = qaStatus === 'pending'
+  const isSnoozed = isPending && Boolean(node.isSnoozed) && typeof node.snoozedUntil === 'number'
+  const snoozeText = isSnoozed
+    ? formatSnoozeBadgeLabel(node.snoozedUntil!, Date.now(), locale)
+    : ''
   const rawRounds = node.qaRounds ?? []
   const totalRounds = Math.max(1, rawRounds.length || node.eventCount || 1)
   const durText = node.durationMs !== undefined ? formatDuration(node.durationMs) : ''
@@ -111,7 +115,9 @@ export function renderQaOverviewHtml(
           ? `<div class="qa-pop-text qa-pop-answer-text">${escapeHtml(
               formatQaHoverAnswer(round) || t(locale, 'qaPopoverFallbackDone')
             )}</div>`
-          : `<div class="qa-pop-text qa-pop-pending-text">${escapeHtml(t(locale, 'qaPopoverPendingWait'))}</div>`
+          : `<div class="qa-pop-text qa-pop-pending-text">${escapeHtml(
+              isSnoozed ? snoozeText : t(locale, 'qaPopoverPendingWait')
+            )}</div>`
 
       return `
         <div class="qa-pop-round" data-qa-status="${escapeHtml(round.status)}">
@@ -148,8 +154,12 @@ export function renderQaOverviewHtml(
   return `
     <div class="qa-pop-head">
       <span class="qa-pop-head-left">
-        <span class="qa-state-pill" data-qa-status="${escapeHtml(qaStatus)}">${escapeHtml(
-          isPending ? t(locale, 'qaCompactPending') : t(locale, 'inspectorQaDecided')
+        <span class="qa-state-pill" data-qa-status="${escapeHtml(isSnoozed ? 'snoozed' : qaStatus)}">${escapeHtml(
+          isSnoozed
+            ? snoozeText
+            : isPending
+              ? t(locale, 'qaCompactPending')
+              : t(locale, 'inspectorQaDecided')
         )}</span>
         <span class="qa-pop-rounds-label">${escapeHtml(roundsLabel)}</span>
       </span>

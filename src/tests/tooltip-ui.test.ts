@@ -30,7 +30,8 @@ import {
 import {
   createTooltipController,
   renderHelpDot,
-  renderHtmlEdgePill
+  renderHtmlEdgePill,
+  renderLegendBarHtml
 } from '../editor/tooltip-ui.ts'
 import type { GraphNode } from '../protocol.ts'
 import { GLOSSARY } from '../shared/glossary.ts'
@@ -532,10 +533,13 @@ test('HTML & CSS enforce CJK-first font stack, anti-aliasing, font-weight 500 ti
   assert.equal(html.includes('data-worker-grouping='), false, 'Old worker-grouping UI must be removed')
   assert.equal(html.includes('data-qa-display='), false, 'Old qa-display UI must be removed')
   assert.equal(html.includes('data-wrap-mode='), false, 'Old wrap-mode UI must be removed')
-  // Only the 3 core display controls remain
+  // Core display controls including inline glossary hints & bottom legend switches
   assert.ok(html.includes('id="btn-toggle-cross-bot"'))
+  assert.ok(html.includes('id="btn-toggle-inline-hints"'))
+  assert.ok(html.includes('id="btn-toggle-bottom-legend"'))
   assert.ok(html.includes('id="btn-keep-single-expanded"'))
   assert.ok(html.includes('id="btn-collapse-all-chains"'))
+  assert.ok(html.includes('id="legend-bar" class="legend-bar is-collapsed"'))
   // Focus ring rules: suppress native click outline while preserving :focus-visible
   assert.match(themeCss, /button:focus:not\(:focus-visible\)/)
   assert.match(themeCss, /button:focus-visible/)
@@ -939,7 +943,7 @@ test('QA hover overview popover renders multi-round summary, clamps inside viewp
   assert.equal(popoverEl.classList.contains('visible'), true)
 })
 
-test('Simplified DisplayPrefs persists showCrossBotLines & autoCollapseSidebars cleanly and ignores removed legacy keys', () => {
+test('DisplayPrefs persists showCrossBotLines, autoCollapseLeftSidebar, showInlineGlossaryHints & showBottomLegend cleanly and migrates v1.2.0 legacy keys safely', () => {
   const mem = new Map<string, string>()
   const storage = {
     getItem: (k: string) => mem.get(k) ?? null,
@@ -948,40 +952,169 @@ test('Simplified DisplayPrefs persists showCrossBotLines & autoCollapseSidebars 
     }
   }
 
+  const expectedDefaults = {
+    showCrossBotLines: true,
+    autoCollapseLeftSidebar: false,
+    showInlineGlossaryHints: false,
+    showBottomLegend: false
+  }
   assert.equal(DISPLAY_PREFS_STORAGE_KEY, 'btg.displayPrefs.v2')
-  assert.deepEqual(DEFAULT_DISPLAY_PREFS, { showCrossBotLines: true, autoCollapseSidebars: true })
-  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true, autoCollapseSidebars: true })
+  assert.deepEqual(DEFAULT_DISPLAY_PREFS, expectedDefaults)
+  assert.deepEqual(loadDisplayPrefs(storage), expectedDefaults)
   assert.equal(isDefaultDisplayPrefs(DEFAULT_DISPLAY_PREFS), true)
 
   // Save custom toggles & reload
-  const custom = { showCrossBotLines: false, autoCollapseSidebars: false }
+  const custom = {
+    showCrossBotLines: false,
+    autoCollapseLeftSidebar: true,
+    showInlineGlossaryHints: true,
+    showBottomLegend: true
+  }
   saveDisplayPrefs(custom, storage)
   assert.ok(mem.has(DISPLAY_PREFS_STORAGE_KEY))
   assert.deepEqual(loadDisplayPrefs(storage), custom)
   assert.equal(isDefaultDisplayPrefs(custom), false)
 
-  // Legacy payloads containing old keys normalize strictly to { showCrossBotLines, autoCollapseSidebars }
+  // Legacy v1.2.0 cached `{ autoCollapseSidebars: true }` MUST migrate to `autoCollapseLeftSidebar: false`
+  // so upgrading users NEVER trigger automatic sidebar toggling without explicit opt-in!
+  mem.set(
+    DISPLAY_PREFS_STORAGE_KEY,
+    JSON.stringify({ showCrossBotLines: false, autoCollapseSidebars: true })
+  )
+  assert.deepEqual(loadDisplayPrefs(storage), {
+    showCrossBotLines: false,
+    autoCollapseLeftSidebar: false,
+    showInlineGlossaryHints: false,
+    showBottomLegend: false
+  })
+
+  // Legacy payloads containing old keys normalize strictly to the 4 current keys with safe defaults
   assert.deepEqual(
     normalizeDisplayPrefs({
       workerGrouping: 'flat',
       qaDisplay: 'expanded',
       wrapMode: 'viewport',
-      showCrossBotLines: false
+      showCrossBotLines: false,
+      autoCollapseSidebars: true
     }),
-    { showCrossBotLines: false, autoCollapseSidebars: true }
+    {
+      showCrossBotLines: false,
+      autoCollapseLeftSidebar: false,
+      showInlineGlossaryHints: false,
+      showBottomLegend: false
+    }
   )
-  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision', autoCollapseSidebars: false }), {
+  assert.deepEqual(normalizeDisplayPrefs({ autoCollapseLeftSidebar: true }), {
     showCrossBotLines: true,
-    autoCollapseSidebars: false
+    autoCollapseLeftSidebar: true,
+    showInlineGlossaryHints: false,
+    showBottomLegend: false
   })
-  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision' }), {
+  assert.deepEqual(normalizeDisplayPrefs({ showInlineGlossaryHints: true, showBottomLegend: true }), {
     showCrossBotLines: true,
-    autoCollapseSidebars: true
+    autoCollapseLeftSidebar: false,
+    showInlineGlossaryHints: true,
+    showBottomLegend: true
   })
+  assert.deepEqual(normalizeDisplayPrefs({ wrapMode: 'decision' }), expectedDefaults)
 
   // Malformed JSON falls back safely
   mem.set(DISPLAY_PREFS_STORAGE_KEY, '{broken-json')
-  assert.deepEqual(loadDisplayPrefs(storage), { showCrossBotLines: true, autoCollapseSidebars: true })
+  assert.deepEqual(loadDisplayPrefs(storage), expectedDefaults)
+})
+
+test('Inline glossary ? toggle hides canvas help dots by default while preserving hover tooltips, and bottom legend defaults to compact pill with full ? lookup when expanded', () => {
+  const sb = setupTooltipSandbox()
+  try {
+    // 1. Default showHelpDot=false omits `?` button on both corridor & chain edge pills while keeping data-term & reply badge
+    parseHtmlInto(
+      sb.edgeLabelsLayer,
+      [
+        renderHtmlEdgePill({
+          edgeId: 'e-corridor-clean',
+          label: '回传同步 ×5',
+          kind: 'cross_bot_sync',
+          labelX: 120,
+          labelY: 180,
+          isCrossCorridor: true,
+          replyStatus: 'answered',
+          showHelpDot: false,
+          locale: 'zh-CN'
+        }),
+        renderHtmlEdgePill({
+          edgeId: 'e-fu-clean',
+          label: '追派',
+          kind: 'follow_up',
+          labelX: 420,
+          labelY: 220,
+          showHelpDot: false,
+          locale: 'zh-CN'
+        })
+      ].join('')
+    )
+    assert.equal(sb.edgeLabelsLayer.querySelector('.help-dot'), null, 'Inline ? must be omitted when showHelpDot=false')
+    const corridorPill = sb.edgeLabelsLayer.querySelector('.edge-label-pill.kind-cross_bot_sync')
+    assert.ok(corridorPill)
+    assert.equal(corridorPill.getAttribute('data-cross-corridor'), 'true')
+    assert.equal(corridorPill.classList.contains('has-help'), false)
+    assert.ok(corridorPill.querySelector('.edge-reply-badge.is-answered'))
+
+    // Hovering chain edge pill body STILL opens glossary tooltip cleanly without `?` dot
+    const followUpPill = sb.edgeLabelsLayer.querySelector('.edge-label-pill.kind-follow_up')
+    assert.ok(followUpPill)
+    followUpPill.dispatchEvent(new MiniEvent('mouseover'))
+    assert.equal(sb.tooltipEl.classList.contains('visible'), true)
+    assert.equal(sb.tooltipTitleEl.textContent, '追派')
+    sb.controller.hide(true)
+
+    // Turning showHelpDot=true restores `?` buttons cleanly
+    sb.edgeLabelsLayer.children = []
+    parseHtmlInto(
+      sb.edgeLabelsLayer,
+      renderHtmlEdgePill({
+        edgeId: 'e-corridor-hints',
+        label: '派发',
+        kind: 'cross_bot_handoff',
+        labelX: 120,
+        labelY: 180,
+        isCrossCorridor: true,
+        showHelpDot: true,
+        locale: 'zh-CN'
+      })
+    )
+    assert.ok(sb.edgeLabelsLayer.querySelector('.help-dot.edge-pill-help[data-term="派发"]'))
+
+    // 2. Bottom legend default collapsed state renders only a compact pill button (zh-CN & en)
+    sb.legendBar.children = []
+    parseHtmlInto(sb.legendBar, renderLegendBarHtml(false, 'zh-CN'))
+    const expandBtnZh = sb.legendBar.querySelector('#btn-legend-expand')
+    assert.ok(expandBtnZh, 'Collapsed legend must render #btn-legend-expand pill')
+    assert.equal(expandBtnZh.getAttribute('aria-expanded'), 'false')
+    assert.equal(sb.legendBar.querySelector('.legend-pill-label')?.textContent, '图例')
+    assert.equal(sb.legendBar.querySelector('.legend-item'), null, 'Collapsed legend must NOT render full items')
+    assert.equal(sb.legendBar.querySelector('.help-dot'), null)
+
+    sb.legendBar.children = []
+    parseHtmlInto(sb.legendBar, renderLegendBarHtml(false, 'en'))
+    assert.equal(sb.legendBar.querySelector('.legend-pill-label')?.textContent, 'Legend')
+
+    // 3. Expanded bottom legend restores all items + collapse button + clickable `?` glossary tooltips
+    sb.legendBar.children = []
+    parseHtmlInto(sb.legendBar, renderLegendBarHtml(true, 'zh-CN'))
+    const collapseBtn = sb.legendBar.querySelector('#btn-legend-collapse')
+    assert.ok(collapseBtn, 'Expanded legend must include a built-in #btn-legend-collapse button')
+    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+    const qaLegendDot = sb.legendBar.querySelector('.help-dot[data-term="问答拍板"]')
+    const handoffLegendDot = sb.legendBar.querySelector('.help-dot[data-term="派发"]')
+    assert.ok(qaLegendDot && handoffLegendDot, 'Expanded legend must keep ? glossary lookup buttons')
+
+    qaLegendDot.dispatchEvent(new MiniEvent('click'))
+    assert.equal(sb.tooltipEl.classList.contains('visible'), true)
+    assert.equal(sb.tooltipTitleEl.textContent, '问答拍板')
+    assert.equal(sb.tooltipBodyEl.textContent, GLOSSARY['问答拍板'].description)
+  } finally {
+    sb.controller.dispose()
+  }
 })
 
 test('FilterState persists multi-facet selections, normalizes invalid tokens, counts active conditions, and prunes stale botIds', () => {

@@ -44,6 +44,10 @@ import {
   formatClockTime,
   formatDuration,
   formatRelativeTime,
+  formatSnoozeBadgeLabel,
+  formatSnoozeCountdown,
+  formatSnoozeHoverTitle,
+  formatSnoozeUntilFull,
   isHttpUrl,
   localizeActorLabel,
   localizeEdgeLabel,
@@ -79,11 +83,11 @@ import {
   DEFAULT_DISPLAY_PREFS,
   isDefaultDisplayPrefs,
   loadDisplayPrefs,
-  PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY,
+  PREF_AUTO_COLLAPSE_LEFT_SIDEBAR_STORAGE_KEY,
   saveDisplayPrefs,
   type DisplayPrefs
 } from './display-prefs.ts'
-import { createSidebarZenController } from './sidebar-zen.ts'
+import { createSidebarZenController, type SidebarZenViewState } from './sidebar-zen.ts'
 import {
   buildExportFilename,
   buildReviewMarkdown,
@@ -116,6 +120,7 @@ import {
   createTooltipController,
   renderHelpDot,
   renderHtmlEdgePill,
+  renderLegendBarHtml,
   resolveTooltipClickTrigger
 } from './tooltip-ui.ts'
 import { computeWheelCameraAction, isScrollableOverlayTarget } from './wheel-nav.ts'
@@ -180,6 +185,16 @@ const btnToggleAutoCollapseSidebars = document.getElementById(
   'btn-toggle-auto-collapse-sidebars'
 ) as HTMLButtonElement
 const autoCollapseHintEl = document.getElementById('auto-collapse-hint') as HTMLElement
+const displayInlineHintsLabelEl = document.getElementById('display-inline-hints-label') as HTMLElement
+const btnToggleInlineHints = document.getElementById(
+  'btn-toggle-inline-hints'
+) as HTMLButtonElement
+const inlineHintsHintEl = document.getElementById('inline-hints-hint') as HTMLElement
+const displayBottomLegendLabelEl = document.getElementById('display-bottom-legend-label') as HTMLElement
+const btnToggleBottomLegend = document.getElementById(
+  'btn-toggle-bottom-legend'
+) as HTMLButtonElement
+const bottomLegendHintEl = document.getElementById('bottom-legend-hint') as HTMLElement
 const displayLangLabelEl = document.getElementById('display-lang-label') as HTMLElement
 const languageSegmentEl = document.getElementById('language-segment') as HTMLElement
 const btnKeepSingleExpanded = document.getElementById('btn-keep-single-expanded') as HTMLButtonElement
@@ -288,6 +303,47 @@ let nodeDetailCacheRevision = -1
 let nodeDetailFetchSeq = 0
 let lastFetchHadError = false
 
+function getEditorViewState(): SidebarZenViewState | null {
+  if (typeof orca === 'undefined' || !orca.document) return null
+  const docApi = orca.document as unknown as {
+    getViewState?: () => unknown
+  }
+  if (typeof docApi.getViewState !== 'function') return null
+  try {
+    const raw = docApi.getViewState()
+    if (!raw || typeof raw !== 'object') return null
+    const obj = raw as Record<string, unknown>
+    return {
+      ...(typeof obj.autoCollapsedLeft === 'boolean'
+        ? { autoCollapsedLeft: obj.autoCollapsedLeft }
+        : {}),
+      ...(typeof obj.zenActive === 'boolean' ? { zenActive: obj.zenActive } : {})
+    }
+  } catch {
+    return null
+  }
+}
+
+function setEditorViewState(next: SidebarZenViewState): void {
+  if (typeof orca === 'undefined' || !orca.document) return
+  const docApi = orca.document as unknown as {
+    getViewState?: () => unknown
+    setViewState?: (state: Record<string, unknown>) => void
+  }
+  if (typeof docApi.setViewState !== 'function') return
+  try {
+    const existing =
+      typeof docApi.getViewState === 'function' ? docApi.getViewState() : null
+    const base =
+      existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? (existing as Record<string, unknown>)
+        : {}
+    docApi.setViewState({ ...base, ...next })
+  } catch {
+    // ignore if host does not support setViewState
+  }
+}
+
 const sidebarZen = createSidebarZenController({
   toggleSidebar: async (side: SidebarSide) => {
     if (typeof orca === 'undefined' || !orca.plugin?.request) {
@@ -296,7 +352,9 @@ const sidebarZen = createSidebarZenController({
     return orca.plugin.request('toggleSidebar', { side })
   },
   getViewportWidth: () => window.innerWidth,
-  getOuterWidth: () => window.outerWidth
+  getOuterWidth: () => window.outerWidth,
+  getViewState: getEditorViewState,
+  setViewState: setEditorViewState
 })
 
 // Camera Pan & Zoom State
@@ -523,6 +581,10 @@ function applyLocaleUi(): void {
   btnToggleCrossBot.setAttribute('aria-label', t(locale, 'displayCrossBotAria'))
   displayAutoCollapseLabelEl.textContent = t(locale, 'displayAutoCollapseLabel')
   btnToggleAutoCollapseSidebars.setAttribute('aria-label', t(locale, 'displayAutoCollapseAria'))
+  displayInlineHintsLabelEl.textContent = t(locale, 'displayInlineHintsLabel')
+  btnToggleInlineHints.setAttribute('aria-label', t(locale, 'displayInlineHintsAria'))
+  displayBottomLegendLabelEl.textContent = t(locale, 'displayBottomLegendLabel')
+  btnToggleBottomLegend.setAttribute('aria-label', t(locale, 'displayBottomLegendAria'))
   displayLangLabelEl.textContent = t(locale, 'displayLanguageLabel')
   btnKeepSingleExpanded.textContent = t(locale, 'displayKeepSingle')
   btnCollapseAllChains.textContent = t(locale, 'displayCollapseAll')
@@ -537,6 +599,7 @@ function applyLocaleUi(): void {
   syncMinimapToggleButtonUi()
   syncDisplaySettingsUi()
   syncFilterUi()
+  renderLegendBar()
 }
 
 async function setLanguagePref(next: LanguagePref): Promise<void> {
@@ -591,14 +654,26 @@ function syncDisplaySettingsUi(): void {
     ? t(locale, 'displayCrossBotHintOn')
     : t(locale, 'displayCrossBotHintOff')
 
-  btnToggleAutoCollapseSidebars.classList.toggle('active', displayPrefs.autoCollapseSidebars)
+  btnToggleAutoCollapseSidebars.classList.toggle('active', displayPrefs.autoCollapseLeftSidebar)
   btnToggleAutoCollapseSidebars.setAttribute(
     'aria-checked',
-    String(displayPrefs.autoCollapseSidebars)
+    String(displayPrefs.autoCollapseLeftSidebar)
   )
-  autoCollapseHintEl.textContent = displayPrefs.autoCollapseSidebars
+  autoCollapseHintEl.textContent = displayPrefs.autoCollapseLeftSidebar
     ? t(locale, 'displayAutoCollapseHintOn')
     : t(locale, 'displayAutoCollapseHintOff')
+
+  btnToggleInlineHints.classList.toggle('active', displayPrefs.showInlineGlossaryHints)
+  btnToggleInlineHints.setAttribute('aria-checked', String(displayPrefs.showInlineGlossaryHints))
+  inlineHintsHintEl.textContent = displayPrefs.showInlineGlossaryHints
+    ? t(locale, 'displayInlineHintsHintOn')
+    : t(locale, 'displayInlineHintsHintOff')
+
+  btnToggleBottomLegend.classList.toggle('active', displayPrefs.showBottomLegend)
+  btnToggleBottomLegend.setAttribute('aria-checked', String(displayPrefs.showBottomLegend))
+  bottomLegendHintEl.textContent = displayPrefs.showBottomLegend
+    ? t(locale, 'displayBottomLegendHintOn')
+    : t(locale, 'displayBottomLegendHintOff')
 
   const expandedCnt = currentUnifiedGraph?.expandedTaskIds.length ?? expandedTaskIds.size
   btnKeepSingleExpanded.disabled = expandedCnt <= 1
@@ -627,13 +702,21 @@ function syncFilterUi(): void {
     const cls = ['filter-chip', isAct ? 'active' : '', count === 0 ? 'is-zero' : '']
       .filter(Boolean)
       .join(' ')
+    const iconHtml =
+      statusKey === 'snoozed'
+        ? renderSemanticSvg('status_snoozed', { size: 12 })
+        : renderStatusIcon(statusKey, 12)
+    const labelText =
+      statusKey === 'snoozed'
+        ? t(locale, 'snoozedStatusLabel')
+        : statusLabel(statusKey, locale)
     return `
       <button type="button"
               class="${cls}"
               data-filter-status="${escapeHtml(statusKey)}"
               aria-pressed="${String(isAct)}">
-        <span class="st-ico-wrap" data-status="${escapeHtml(statusKey)}">${renderStatusIcon(statusKey, 12)}</span>
-        <span class="filter-chip-label">${escapeHtml(statusLabel(statusKey, locale))}</span>
+        <span class="st-ico-wrap" data-status="${escapeHtml(statusKey)}">${iconHtml}</span>
+        <span class="filter-chip-label">${escapeHtml(labelText)}</span>
         <span class="filter-chip-count">${count}</span>
       </button>
     `
@@ -727,11 +810,17 @@ function setDisplayPopoverOpen(open: boolean): void {
 function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
   const next: DisplayPrefs = {
     showCrossBotLines: patch.showCrossBotLines ?? displayPrefs.showCrossBotLines,
-    autoCollapseSidebars: patch.autoCollapseSidebars ?? displayPrefs.autoCollapseSidebars
+    autoCollapseLeftSidebar:
+      patch.autoCollapseLeftSidebar ?? displayPrefs.autoCollapseLeftSidebar,
+    showInlineGlossaryHints: patch.showInlineGlossaryHints ?? displayPrefs.showInlineGlossaryHints,
+    showBottomLegend: patch.showBottomLegend ?? displayPrefs.showBottomLegend
   }
   const crossChanged = next.showCrossBotLines !== displayPrefs.showCrossBotLines
-  const autoCollapseChanged = next.autoCollapseSidebars !== displayPrefs.autoCollapseSidebars
-  if (!crossChanged && !autoCollapseChanged) {
+  const autoCollapseChanged =
+    next.autoCollapseLeftSidebar !== displayPrefs.autoCollapseLeftSidebar
+  const inlineHintsChanged = next.showInlineGlossaryHints !== displayPrefs.showInlineGlossaryHints
+  const bottomLegendChanged = next.showBottomLegend !== displayPrefs.showBottomLegend
+  if (!crossChanged && !autoCollapseChanged && !inlineHintsChanged && !bottomLegendChanged) {
     return
   }
   displayPrefs = next
@@ -739,13 +828,19 @@ function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
     saveDisplayPrefs(displayPrefs)
     if (autoCollapseChanged && typeof orca !== 'undefined' && orca.storage?.set) {
       void orca.storage
-        .set(PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY, displayPrefs.autoCollapseSidebars)
+        .set(PREF_AUTO_COLLAPSE_LEFT_SIDEBAR_STORAGE_KEY, displayPrefs.autoCollapseLeftSidebar)
         .catch(() => {
           // ignore if storage unavailable
         })
     }
   }
   syncDisplaySettingsUi()
+  if (bottomLegendChanged) {
+    if (!displayPrefs.showBottomLegend) {
+      tooltip.hide(true)
+    }
+    renderLegendBar()
+  }
   if (crossChanged) {
     qaPopover.hide()
     hideCrossPopover()
@@ -753,19 +848,24 @@ function updateDisplayPrefs(patch: Partial<DisplayPrefs>): void {
     if (!hasManualTransform) {
       requestAnimationFrame(() => fitView('focus', { animate: true }))
     }
+  } else if (inlineHintsChanged) {
+    if (!displayPrefs.showInlineGlossaryHints) {
+      tooltip.hide(true)
+    }
+    renderUnifiedCanvas()
   }
 }
 
 async function runAutoCollapseSidebarsOnOpen(): Promise<void> {
-  if (isSnapshotMode || hasAutoCollapsedOnOpen || !displayPrefs.autoCollapseSidebars) return
+  if (isSnapshotMode || hasAutoCollapsedOnOpen || !displayPrefs.autoCollapseLeftSidebar) return
   hasAutoCollapsedOnOpen = true
-  // Wait a frame so webview width is accurately settled before measuring wBefore
+  // Wait a frame so webview width is accurately settled before checking window width gap
   await new Promise<void>((resolveFrame) => {
     requestAnimationFrame(() => resolveFrame())
   })
   if (window.innerWidth < 120) return
-  const res = await sidebarZen.autoCollapseBoth()
-  if (res.collapsedSides.length > 0) {
+  const res = await sidebarZen.autoCollapseLeftOnOpen()
+  if (res.collapsed) {
     showToast(t(getLocale(), 'toastSidebarsCollapsed'), 'neutral')
     if (!hasManualTransform) {
       requestAnimationFrame(() => fitView('focus', { animate: true }))
@@ -1217,23 +1317,9 @@ function panToKeepBoxVisible(box: FitBox): void {
 
 function renderLegendBar(): void {
   const locale = getLocale()
-  legendBarEl.innerHTML = `
-    <span class="legend-item"><span class="st-ico-wrap" data-status="working">${renderStatusIcon('working', 12.5)}</span>${escapeHtml(statusLabel('working', locale))}</span>
-    <span class="legend-item"><span class="legend-ico is-needs-you">${renderSemanticSvg('event_decision_seal', { size: 12.5 })}</span>${escapeHtml(nodeKindLabel('qa', undefined, undefined, locale))}${renderHelpDot('问答拍板', '', locale)}</span>
-    <span class="legend-item"><span class="legend-ico is-ask">${renderSemanticSvg('event_worker_ask', { size: 12.5 })}</span>${escapeHtml(t(locale, 'workerAskAnswered'))}</span>
-    <span class="legend-item"><span class="legend-ico is-midmsg">${renderSemanticSvg('event_mid_msg', { size: 12.5 })}</span>${escapeHtml(t(locale, 'midRunBadgePrefix'))}</span>
-    <span class="legend-item"><span class="legend-ico is-done">${renderSemanticSvg('node_pr_merge', { size: 12.5 })}</span>${escapeHtml(nodeKindLabel('milestone', 'link', undefined, locale))}${renderHelpDot('MR 产出', '', locale)}</span>
-    <span class="legend-sep"></span>
-    <span class="legend-item"><span class="legend-ico is-worker">${renderSemanticSvg('role_dev', { size: 12.5 })}</span>Worker${renderHelpDot('Worker', '', locale)}</span>
-    <span class="legend-item"><span class="legend-ico is-review">${renderSemanticSvg('role_review', { size: 12.5 })}</span>${escapeHtml(t(locale, 'workerRoleReview'))}</span>
-    <span class="legend-item"><span class="legend-ico is-subworker">${renderSemanticSvg('node_subworker', { size: 12.5 })}</span>${escapeHtml(edgeKindLabel('sub_worker', locale))}${renderHelpDot('子 Worker', '', locale)}</span>
-    <span class="legend-item"><span class="legend-ico is-subagent">${renderSemanticSvg('node_subagent', { size: 12.5 })}</span>Subagent${renderHelpDot('Subagent', '', locale)}</span>
-    <span class="legend-item"><span class="legend-ico is-auto">${renderSemanticSvg('trigger_automation', { size: 12.5 })}</span>${escapeHtml(t(locale, 'automationBadge'))}${renderHelpDot('自动化唤醒', '', locale)}</span>
-    <span class="legend-sep"></span>
-    <span class="legend-item"><span class="legend-ico is-handoff">${renderSemanticSvg('cross_handoff', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('handoff', locale))}${renderHelpDot('派发', '', locale)}</span>
-    <span class="legend-item"><span class="legend-ico is-sync">${renderSemanticSvg('cross_sync', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('sync_back', locale))}${renderHelpDot('回传同步', '', locale)}</span>
-    <span class="legend-item"><span class="legend-ico is-question">${renderSemanticSvg('cross_question', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('question', locale))}${renderHelpDot('问询', '', locale)}</span>
-  `
+  const expanded = displayPrefs.showBottomLegend
+  legendBarEl.classList.toggle('is-collapsed', !expanded)
+  legendBarEl.innerHTML = renderLegendBarHtml(expanded, locale)
 }
 
 // ==================== Cross-Bot Corridor Hover Summary Popover ====================
@@ -1775,12 +1861,18 @@ function chevronIconSvg(expanded: boolean, size = 12): string {
 
 function renderBotCard(bot: UnifiedBotNode): string {
   const locale = getLocale()
+  const effectiveStatus = bot.isSnoozedOnly ? 'snoozed' : bot.status
   const pulseCls =
-    bot.status === 'working' ? 'pulse' : bot.status === 'needs_you' ? 'pulse-amber' : ''
+    bot.status === 'working'
+      ? 'pulse'
+      : bot.status === 'needs_you' && !bot.isSnoozedOnly
+        ? 'pulse-amber'
+        : ''
   const classes = [
     'g-node',
     'kind-tree-bot',
     bot.isIdle ? 'is-idle' : '',
+    bot.isSnoozedOnly ? 'is-snoozed-only' : '',
     bot.isCollapsed ? 'is-collapsed' : '',
     bot.status === 'working' ? 'is-current' : '',
     bot.isSearchMatch ? 'is-search-match' : '',
@@ -1802,6 +1894,10 @@ function renderBotCard(bot: UnifiedBotNode): string {
                aria-expanded="${String(!bot.isCollapsed)}"
                title="${escapeHtml(bot.isCollapsed ? t(locale, 'botExpandTasksTitle') : t(locale, 'botCollapseTasksTitle'))}">${chevronIconSvg(!bot.isCollapsed, 13)}</button>`
 
+  const botStatusIconHtml = bot.isSnoozedOnly
+    ? renderSemanticSvg('status_snoozed', { size: 13 })
+    : renderStatusIcon(bot.status, 13)
+
   return `
     <div class="${classes}"
          data-node-id="${escapeHtml(bot.id)}"
@@ -1810,10 +1906,10 @@ function renderBotCard(bot: UnifiedBotNode): string {
          data-status="${escapeHtml(bot.status)}"
          style="left: ${bot.x}px; top: ${bot.y}px; width: ${bot.width}px; height: ${bot.height}px;">
       <div class="tree-bot-row">
-        <span class="tree-bot-avatar" data-status="${escapeHtml(bot.status)}">${escapeHtml(botInitials(bot.botName))}</span>
+        <span class="tree-bot-avatar" data-status="${escapeHtml(effectiveStatus)}">${escapeHtml(botInitials(bot.botName))}</span>
         <div class="tree-bot-info">
           <div class="tree-bot-name-line">
-            <span class="st-ico-wrap ${pulseCls}" data-status="${escapeHtml(bot.status)}">${renderStatusIcon(bot.status, 13)}</span>
+            <span class="st-ico-wrap ${pulseCls}" data-status="${escapeHtml(effectiveStatus)}">${botStatusIconHtml}</span>
             <span class="tree-bot-name" title="${escapeHtml(bot.botName)}">${escapeHtml(bot.botName)}</span>
             ${countHtml}
           </div>
@@ -1827,13 +1923,23 @@ function renderBotCard(bot: UnifiedBotNode): string {
 
 function renderTaskCard(task: UnifiedTaskNode): string {
   const locale = getLocale()
+  const nowMs = snapshot?.generatedAt ?? Date.now()
+  const isSnoozed =
+    task.status === 'needs_you' &&
+    Boolean(task.isSnoozed) &&
+    typeof task.snoozedUntil === 'number'
   const pulseCls =
-    task.status === 'working' ? 'pulse' : task.status === 'needs_you' ? 'pulse-amber' : ''
+    task.status === 'working'
+      ? 'pulse'
+      : task.status === 'needs_you' && !isSnoozed
+        ? 'pulse-amber'
+        : ''
   const numText = task.itemNumber ? `#${task.itemNumber}` : t(locale, 'sessionBadge')
   const relTime = formatRelativeTime(task.updatedAt, snapshot?.generatedAt, locale)
   const classes = [
     'g-node',
     'kind-tree-task',
+    isSnoozed ? 'is-snoozed' : '',
     task.isExpanded ? 'is-expanded' : '',
     task.isCurrent ? 'is-current' : '',
     task.isSearchMatch ? 'is-search-match' : '',
@@ -1867,20 +1973,35 @@ function renderTaskCard(task: UnifiedTaskNode): string {
 
   const expandBtnText = task.isExpanded ? t(locale, 'taskExpandedBtn') : task.expandHint
 
+  const headLeftHtml = isSnoozed
+    ? `
+      <span class="st-ico-wrap" data-status="snoozed">${renderSemanticSvg('status_snoozed', { size: 13 })}</span>
+      <span class="node-num">${escapeHtml(numText)}</span>
+    `
+    : `
+      <span class="st-ico-wrap ${pulseCls}" data-status="${escapeHtml(task.status)}">${renderStatusIcon(task.status, 13)}</span>
+      <span class="node-num">${escapeHtml(numText)}</span>
+      <span class="tree-task-status" data-status="${escapeHtml(task.status)}">${escapeHtml(statusLabel(task.status, locale))}</span>
+    `
+
+  const headRightHtml =
+    isSnoozed && task.snoozedUntil !== undefined
+      ? `<span class="tree-snooze-pill" title="${escapeHtml(formatSnoozeHoverTitle(task.snoozedUntil, nowMs, locale))}">${escapeHtml(formatSnoozeBadgeLabel(task.snoozedUntil, nowMs, locale))}</span>`
+      : `<span class="tree-task-time">${escapeHtml(relTime)}</span>`
+
   return `
     <div class="${classes}"
          data-node-id="${escapeHtml(task.id)}"
          data-tree-kind="task"
          data-task-id="${escapeHtml(task.taskId)}"
          data-status="${escapeHtml(task.status)}"
+         ${isSnoozed ? 'data-snoozed="true"' : ''}
          style="left: ${task.x}px; top: ${task.y}px; width: ${task.width}px; height: ${task.height}px;">
       <div class="tree-task-head">
         <span class="tree-task-head-left">
-          <span class="st-ico-wrap ${pulseCls}" data-status="${escapeHtml(task.status)}">${renderStatusIcon(task.status, 13)}</span>
-          <span class="node-num">${escapeHtml(numText)}</span>
-          <span class="tree-task-status" data-status="${escapeHtml(task.status)}">${escapeHtml(statusLabel(task.status, locale))}</span>
+          ${headLeftHtml}
         </span>
-        <span class="tree-task-time">${escapeHtml(relTime)}</span>
+        ${headRightHtml}
       </div>
       <div class="tree-task-title" title="${escapeHtml(task.title)}">${escapeHtml(task.title)}</div>
       <div class="tree-task-foot">
@@ -2189,39 +2310,52 @@ function renderWorkerContainerNode(
     const q = item.node
     const qaStatus = q.qaStatus ?? (q.status === 'needs_you' ? 'pending' : 'answered')
     const isPending = qaStatus === 'pending'
+    const isSnoozedQa = isPending && Boolean(q.isSnoozed) && typeof q.snoozedUntil === 'number'
     const roundCount = q.qaRounds?.length ?? q.eventCount ?? 1
     const isQaSel = q.id === selectedNodeId
     const isSearchHit = Boolean(item.isSearchMatch)
+    const nowMs = snapshot?.generatedAt ?? Date.now()
 
     const compactLabel = formatQaCompactLabel(qaStatus, roundCount, locale)
-    const leadingMarker = isPending
-      ? `<span class="st-ico-wrap pulse-amber" data-status="needs_you" aria-hidden="true">${renderStatusIcon('needs_you', 11.5)}</span>`
-      : ''
+    const pillLabelText = isSnoozedQa ? t(locale, 'snoozedStatusLabel') : compactLabel.text
+    const leadingMarker = isSnoozedQa
+      ? ''
+      : isPending
+        ? `<span class="st-ico-wrap pulse-amber" data-status="needs_you" aria-hidden="true">${renderStatusIcon('needs_you', 11.5)}</span>`
+        : ''
     const countHtml = compactLabel.countText
       ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
       : ''
     const checkHtml = !isPending
       ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
       : ''
-    const ariaLabel = isEn
-      ? isPending
-        ? `Needs you, ${roundCount} Q&A ${pluralEn(roundCount, 'round')}, hover for overview, click for details`
-        : `Decided Q&A, ${roundCount} ${pluralEn(roundCount, 'round')}, hover for overview, click for details`
-      : isPending
-        ? `待拍板，共 ${roundCount} 轮问答，悬浮看概览，点击看详情`
-        : `已拍板问答，共 ${roundCount} 轮，悬浮看概览，点击看详情`
+    const snoozeTitleAttr =
+      isSnoozedQa && q.snoozedUntil !== undefined
+        ? ` title="${escapeHtml(formatSnoozeHoverTitle(q.snoozedUntil, nowMs, locale))}"`
+        : ''
+    const ariaLabel = isSnoozedQa && q.snoozedUntil !== undefined
+      ? formatSnoozeHoverTitle(q.snoozedUntil, nowMs, locale)
+      : isEn
+        ? isPending
+          ? `Needs you, ${roundCount} Q&A ${pluralEn(roundCount, 'round')}, hover for overview, click for details`
+          : `Decided Q&A, ${roundCount} ${pluralEn(roundCount, 'round')}, hover for overview, click for details`
+        : isPending
+          ? `待拍板，共 ${roundCount} 轮问答，悬浮看概览，点击看详情`
+          : `已拍板问答，共 ${roundCount} 轮，悬浮看概览，点击看详情`
 
     return `
       <div class="wc-qa-wrap">
         <button type="button"
-                class="wc-qa-btn qa-pill-trigger ${isQaSel ? 'selected' : ''} ${isSearchHit ? 'is-search-match' : ''}"
+                class="wc-qa-btn qa-pill-trigger ${isSnoozedQa ? 'is-snoozed' : ''} ${isQaSel ? 'selected' : ''} ${isSearchHit ? 'is-search-match' : ''}"
                 data-inner-node-id="${escapeHtml(q.id)}"
                 data-qa-node-id="${escapeHtml(q.id)}"
                 data-qa-status="${escapeHtml(qaStatus)}"
+                ${isSnoozedQa ? 'data-snoozed="true"' : ''}
+                ${snoozeTitleAttr}
                 aria-label="${escapeHtml(ariaLabel)}">
           ${leadingMarker}
           <span class="qa-pill-icon" aria-hidden="true">${nodeIconSvg(q)}</span>
-          <span class="qa-pill-label">${escapeHtml(compactLabel.text)}</span>
+          <span class="qa-pill-label">${escapeHtml(pillLabelText)}</span>
           ${countHtml}
           ${checkHtml}
         </button>
@@ -2320,35 +2454,47 @@ function renderChainNode(
   if (node.kind === 'qa') {
     const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
     const isPending = qaStatus === 'pending'
+    const isSnoozedQa = isPending && Boolean(node.isSnoozed) && typeof node.snoozedUntil === 'number'
     const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
     const compactLabel = formatQaCompactLabel(qaStatus, roundCount, locale)
+    const nowMs = snapshot?.generatedAt ?? Date.now()
+    const pillLabelText = isSnoozedQa ? t(locale, 'snoozedStatusLabel') : compactLabel.text
     const classes = [
       'g-node',
       'kind-qa',
       'qa-pill-btn',
       'qa-pill-trigger',
-      isPending ? 'is-current' : '',
+      isSnoozedQa ? 'is-snoozed' : '',
+      isPending && !isSnoozedQa ? 'is-current' : '',
       node.id === selectedNodeId ? 'selected' : ''
     ]
       .filter(Boolean)
       .join(' ')
 
-    const leadingMarker = isPending
-      ? `<span class="st-ico-wrap pulse-amber" data-status="needs_you" aria-hidden="true">${renderStatusIcon('needs_you', 11.5)}</span>`
-      : ''
+    const leadingMarker = isSnoozedQa
+      ? ''
+      : isPending
+        ? `<span class="st-ico-wrap pulse-amber" data-status="needs_you" aria-hidden="true">${renderStatusIcon('needs_you', 11.5)}</span>`
+        : ''
     const countHtml = compactLabel.countText
       ? `<span class="qa-pill-count">${escapeHtml(compactLabel.countText)}</span>`
       : ''
     const checkHtml = !isPending
       ? `<svg class="qa-pill-check" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`
       : ''
-    const ariaLabel = isEn
-      ? isPending
-        ? `Needs you, ${roundCount} Q&A ${pluralEn(roundCount, 'round')}, click for details`
-        : `Decided Q&A, ${roundCount} ${pluralEn(roundCount, 'round')}, click for details`
-      : isPending
-        ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
-        : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
+    const snoozeTitleAttr =
+      isSnoozedQa && node.snoozedUntil !== undefined
+        ? ` title="${escapeHtml(formatSnoozeHoverTitle(node.snoozedUntil, nowMs, locale))}"`
+        : ''
+    const ariaLabel = isSnoozedQa && node.snoozedUntil !== undefined
+      ? formatSnoozeHoverTitle(node.snoozedUntil, nowMs, locale)
+      : isEn
+        ? isPending
+          ? `Needs you, ${roundCount} Q&A ${pluralEn(roundCount, 'round')}, click for details`
+          : `Decided Q&A, ${roundCount} ${pluralEn(roundCount, 'round')}, click for details`
+        : isPending
+          ? `待拍板，共 ${roundCount} 轮问答，点击查看详情`
+          : `已拍板问答，共 ${roundCount} 轮，点击查看详情`
 
     return `
       <button type="button"
@@ -2357,34 +2503,44 @@ function renderChainNode(
               data-qa-node-id="${escapeHtml(node.id)}"
               data-status="${escapeHtml(node.status)}"
               data-qa-status="${escapeHtml(qaStatus)}"
+              ${isSnoozedQa ? 'data-snoozed="true"' : ''}
               ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
+              ${snoozeTitleAttr}
               aria-label="${escapeHtml(ariaLabel)}"
               style="left: ${node.x}px; top: ${node.y}px; width: ${node.width}px; height: ${node.height}px;">
         ${leadingMarker}
         <span class="qa-pill-icon" aria-hidden="true">${nodeIconSvg(node)}</span>
-        <span class="qa-pill-label">${escapeHtml(compactLabel.text)}</span>
+        <span class="qa-pill-label">${escapeHtml(pillLabelText)}</span>
         ${countHtml}
         ${checkHtml}
       </button>
     `
   }
 
+  const nowMs = snapshot?.generatedAt ?? Date.now()
+  const isSnoozedNode =
+    node.status === 'needs_you' && Boolean(node.isSnoozed) && typeof node.snoozedUntil === 'number'
   const showCurrentTag =
     node.isCurrent &&
     (node.status === 'working' || node.status === 'needs_you' || node.status === 'waiting')
   const currentTag = showCurrentTag
     ? `<span class="current-tag">${escapeHtml(
-        node.status === 'needs_you'
-          ? statusLabel('needs_you', locale)
-          : node.status === 'waiting'
-            ? statusLabel('waiting', locale)
-            : t(locale, 'currentTagActive')
+        isSnoozedNode
+          ? t(locale, 'snoozedStatusLabel')
+          : node.status === 'needs_you'
+            ? statusLabel('needs_you', locale)
+            : node.status === 'waiting'
+              ? statusLabel('waiting', locale)
+              : t(locale, 'currentTagActive')
       )}</span>`
     : ''
 
   const kindLabel = nodeKindLabel(node.kind, node.milestoneKind, node.crossKind, locale)
   const termKey = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
-  const helpHtml = termKey && node.kind !== 'item' ? renderHelpDot(termKey, '', locale) : ''
+  const helpHtml =
+    displayPrefs.showInlineGlossaryHints && termKey && node.kind !== 'item'
+      ? renderHelpDot(termKey, '', locale)
+      : ''
   const isIndexedSingleWorker =
     node.kind === 'worker' &&
     !node.isSubWorker &&
@@ -2462,6 +2618,8 @@ function renderChainNode(
     leftChip = `<span class="node-chip">${
       isEn ? `${node.links.length} ${pluralEn(node.links.length, 'link')}` : `${node.links.length} 项链接`
     }</span>`
+  } else if (isSnoozedNode && node.snoozedUntil !== undefined) {
+    leftChip = `<span class="node-chip is-snoozed-chip" title="${escapeHtml(formatSnoozeHoverTitle(node.snoozedUntil, nowMs, locale))}">${escapeHtml(formatSnoozeBadgeLabel(node.snoozedUntil, nowMs, locale))}</span>`
   } else if (isIndexedSingleWorker && node.shortSessionId) {
     leftChip = `<span class="node-chip is-session-chip">${escapeHtml(node.shortSessionId)}</span>`
   }
@@ -2476,7 +2634,7 @@ function renderChainNode(
   const pulseClass =
     node.isCurrent && node.status === 'working'
       ? 'pulse'
-      : node.isCurrent && node.status === 'needs_you'
+      : node.isCurrent && node.status === 'needs_you' && !isSnoozedNode
         ? 'pulse-amber'
         : ''
 
@@ -2489,6 +2647,7 @@ function renderChainNode(
   const classes = [
     'g-node',
     `kind-${node.kind}`,
+    isSnoozedNode ? 'is-snoozed' : '',
     isIndexedSingleWorker ? 'is-indexed-worker' : '',
     node.isCurrent ? 'is-current' : '',
     node.id === selectedNodeId ? 'selected' : ''
@@ -2496,10 +2655,16 @@ function renderChainNode(
     .filter(Boolean)
     .join(' ')
 
+  const chainStatusAttr = isSnoozedNode ? 'snoozed' : node.status
+  const chainStatusIconHtml = isSnoozedNode
+    ? renderSemanticSvg('status_snoozed', { size: 13 })
+    : renderStatusIcon(node.status, 13)
+
   return `
     <div class="${classes}"
          data-node-id="${escapeHtml(node.id)}"
          data-status="${escapeHtml(node.status)}"
+         ${isSnoozedNode ? 'data-snoozed="true"' : ''}
          ${singleWorkerSlot ? `data-w-slot="${singleWorkerSlot}"` : ''}
          ${node.milestoneKind ? `data-milestone="${escapeHtml(node.milestoneKind)}"` : ''}
          ${node.crossKind ? `data-cross-kind="${escapeHtml(node.crossKind)}"` : ''}
@@ -2507,7 +2672,7 @@ function renderChainNode(
       ${currentTag}
       <div class="node-head">
         <span class="node-kind-row">${isIndexedSingleWorker ? '' : nodeIconSvg(node)}${headBadge}</span>
-        <span class="st-ico-wrap ${pulseClass}" data-status="${escapeHtml(node.status)}">${renderStatusIcon(node.status, 13)}</span>
+        <span class="st-ico-wrap ${pulseClass}" data-status="${escapeHtml(chainStatusAttr)}">${chainStatusIconHtml}</span>
       </div>
       <div class="node-title">${escapeHtml(displayTitle)}</div>
       <div class="node-foot">
@@ -2670,14 +2835,27 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
     }
   }
 
-  // Update Topbar Live Stats Pill
+  // Update Topbar Live Stats Pill (separating immediate needs_you vs snoozed reminders)
   const hasFacetOrSearch = q.length > 0 || countActiveFilters(filterState) > 0
+  let workingCount = 0
+  let needsYouCount = 0
+  let snoozedCount = 0
+  for (const tItem of g.tasks) {
+    if (tItem.status === 'working') workingCount += 1
+    else if (tItem.status === 'needs_you') {
+      if (tItem.isSnoozed) snoozedCount += 1
+      else needsYouCount += 1
+    }
+  }
   topbarStatsTextEl.textContent = formatTopbarStats(locale, {
     hasFacetOrSearch,
     visibleTaskCount: g.visibleTaskCount,
     taskedBotCount: g.taskedBotCount,
     totalBotCount: g.bots.length,
-    activeBotCount: g.activeBotCount
+    activeBotCount: g.activeBotCount,
+    workingCount,
+    needsYouCount,
+    snoozedCount
   })
 
   if (g.bots.length === 0) {
@@ -2786,6 +2964,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
             labelY,
             isCrossCorridor: true,
             replyStatus: edge.replyStatus,
+            showHelpDot: displayPrefs.showInlineGlossaryHints,
             locale
           })
         )
@@ -2812,6 +2991,7 @@ function renderUnifiedCanvas(options?: { animateFlip?: boolean }): void {
             labelX,
             labelY,
             compact: isRelay || isParallel || isAutoWake,
+            showHelpDot: displayPrefs.showInlineGlossaryHints,
             extraClass,
             locale
           })
@@ -3174,9 +3354,13 @@ function renderBotInspector(botId: string): void {
     return
   }
 
+  const isBotSnoozedOnly =
+    bot.status === 'needs_you' && bot.needsYouCount === 0 && (bot.snoozedCount ?? 0) > 0
   inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(t(locale, 'inspectorBotKind'))}</span>${renderHelpDot('Bot', '', locale)}`
-  inspStatusEl.textContent = statusLabel(bot.status, locale)
-  inspStatusEl.dataset.status = bot.status
+  inspStatusEl.textContent = isBotSnoozedOnly
+    ? t(locale, 'snoozedStatusLabel')
+    : statusLabel(bot.status, locale)
+  inspStatusEl.dataset.status = isBotSnoozedOnly ? 'snoozed' : bot.status
 
   const actionButtons: string[] = []
   if (bot.workspaceId) {
@@ -3207,13 +3391,23 @@ function renderBotInspector(botId: string): void {
             ${bot.items
               .map((tItem) => {
                 const isExp = getEffectiveExpandedSet().has(tItem.taskId)
+                const isItemSnoozed =
+                  tItem.status === 'needs_you' &&
+                  Boolean(tItem.isSnoozed) &&
+                  typeof tItem.snoozedUntil === 'number'
                 const edgeTag = isExp
                   ? `${t(locale, 'taskExpandedBtn')} →`
-                  : `${statusLabel(tItem.status, locale)} →`
+                  : isItemSnoozed && tItem.snoozedUntil !== undefined
+                    ? `${formatSnoozeBadgeLabel(tItem.snoozedUntil, snapshot?.generatedAt, locale)} →`
+                    : `${statusLabel(tItem.status, locale)} →`
+                const iconStatus = isItemSnoozed ? 'snoozed' : tItem.status
+                const iconHtml = isItemSnoozed
+                  ? renderSemanticSvg('status_snoozed', { size: 12 })
+                  : renderStatusIcon(tItem.status, 12)
                 return `
                   <button class="rel-chip" type="button" data-drill-task="${escapeHtml(tItem.taskId)}">
                     <span class="rel-main">
-                      <span class="st-ico-wrap" data-status="${escapeHtml(tItem.status)}">${renderStatusIcon(tItem.status, 12)}</span>
+                      <span class="st-ico-wrap" data-status="${escapeHtml(iconStatus)}">${iconHtml}</span>
                       <span class="rel-title">${escapeHtml(tItem.number ? `#${tItem.number} ${tItem.title}` : tItem.title)}</span>
                     </span>
                     <span class="rel-edge-tag">${escapeHtml(edgeTag)}</span>
@@ -3288,6 +3482,14 @@ function renderBotInspector(botId: string): void {
         <span class="meta-label">${escapeHtml(t(locale, 'inspectorMetaRunNeedsYou'))}</span>
         <span class="meta-val">${bot.workingCount} / ${bot.needsYouCount}</span>
       </div>
+      ${
+        (bot.snoozedCount ?? 0) > 0
+          ? `<div class="meta-cell">
+        <span class="meta-label">${escapeHtml(t(locale, 'snoozedStatusLabel'))}</span>
+        <span class="meta-val">${bot.snoozedCount}</span>
+      </div>`
+          : ''
+      }
       <div class="meta-cell">
         <span class="meta-label">${escapeHtml(t(locale, 'inspectorMetaWaiting'))}</span>
         <span class="meta-val">${bot.waitingCount}</span>
@@ -3382,7 +3584,8 @@ function renderQuickDecisionCardHtml(
   decision: PendingDecision,
   draftKey: string,
   workspaceId: string | undefined,
-  locale: ResolvedLocale
+  locale: ResolvedLocale,
+  isSnoozed = false
 ): string {
   const draft = getOrCreateDecisionDraft(draftKey)
   const blocks = getDecisionQuestionBlocks(decision)
@@ -3493,11 +3696,19 @@ function renderQuickDecisionCardHtml(
     ? `<button type="button" class="qd-ws-btn" data-nav="workspace" data-workspace-id="${escapeHtml(workspaceId)}">${escapeHtml(t(locale, 'decisionFallbackOpenWs'))}</button>`
     : ''
 
+  const qdStatusAttr = draft.status === 'success' ? 'done' : isSnoozed ? 'snoozed' : 'needs_you'
+  const qdStatusIconHtml =
+    draft.status === 'success'
+      ? renderStatusIcon('done', 13)
+      : isSnoozed
+        ? renderSemanticSvg('status_snoozed', { size: 13 })
+        : renderStatusIcon('needs_you', 13)
+
   return `
-    <section class="qd-card ${draft.status === 'success' ? 'is-sent' : ''}" data-qd-card="${escapeHtml(draftKey)}" aria-label="${escapeHtml(t(locale, 'decisionTitle'))}">
+    <section class="qd-card ${draft.status === 'success' ? 'is-sent' : ''} ${isSnoozed ? 'is-snoozed' : ''}" data-qd-card="${escapeHtml(draftKey)}" aria-label="${escapeHtml(t(locale, 'decisionTitle'))}">
       <div class="qd-head">
         <span class="qd-head-left">
-          <span class="st-ico-wrap ${draft.status === 'success' ? '' : 'pulse-amber'}" data-status="${draft.status === 'success' ? 'done' : 'needs_you'}">${renderStatusIcon(draft.status === 'success' ? 'done' : 'needs_you', 13)}</span>
+          <span class="st-ico-wrap ${draft.status === 'success' || isSnoozed ? '' : 'pulse-amber'}" data-status="${qdStatusAttr}">${qdStatusIconHtml}</span>
           <span class="qd-title">${escapeHtml(t(locale, 'decisionTitle'))}</span>
           ${draft.status === 'success' ? `<span class="qd-sent-pill">${escapeHtml(t(locale, 'decisionSentBadge'))}</span>` : ''}
         </span>
@@ -3635,6 +3846,8 @@ function renderNodeInspector(nodeId: string): void {
         ...(hydrated.gateInfo !== undefined ? { gateInfo: hydrated.gateInfo } : {}),
         ...(hydrated.automationInfo !== undefined ? { automationInfo: hydrated.automationInfo } : {}),
         ...(hydrated.remoteHost !== undefined ? { remoteHost: hydrated.remoteHost } : {}),
+        ...(hydrated.snoozedUntil !== undefined ? { snoozedUntil: hydrated.snoozedUntil } : {}),
+        ...(hydrated.snoozedAt !== undefined ? { snoozedAt: hydrated.snoozedAt } : {}),
         ...(hydrated.timeline !== undefined && hydrated.timeline.length > rawNode.timeline.length
           ? { timeline: hydrated.timeline }
           : {})
@@ -3687,9 +3900,26 @@ function renderNodeInspector(nodeId: string): void {
   const kindTerm = nodeToGlossaryTerm(node.kind, node.milestoneKind, node.crossKind)
   inspKindWrapEl.innerHTML = `<span class="insp-kind">${escapeHtml(kindLabel)}</span>${renderHelpDot(kindTerm, '', locale)}`
 
-  if (node.kind === 'qa') {
-    const isPendingQa =
-      (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
+  const nowMs = snapshot.generatedAt ?? Date.now()
+  const rootItemNode = baseTg?.nodes.find((n) => n.kind === 'item') ?? baseTg?.nodes[0]
+  const isQaNode = node.kind === 'qa'
+  const isPendingQa =
+    (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
+  const effectiveSnoozedUntil =
+    node.snoozedUntil ??
+    (node.status === 'needs_you' || (isQaNode && isPendingQa)
+      ? rootItemNode?.snoozedUntil
+      : undefined)
+  const effectiveSnoozedAt = node.snoozedAt ?? rootItemNode?.snoozedAt
+  const isSnoozedActive =
+    (node.status === 'needs_you' || (isQaNode && isPendingQa)) &&
+    typeof effectiveSnoozedUntil === 'number' &&
+    effectiveSnoozedUntil > nowMs
+
+  if (isSnoozedActive) {
+    inspStatusEl.textContent = t(locale, 'snoozedStatusLabel')
+    inspStatusEl.dataset.status = 'snoozed'
+  } else if (isQaNode) {
     inspStatusEl.textContent = isPendingQa
       ? t(locale, 'qaCompactPending')
       : t(locale, 'inspectorQaDecided')
@@ -3699,13 +3929,33 @@ function renderNodeInspector(nodeId: string): void {
     inspStatusEl.dataset.status = node.status
   }
 
+  const snoozeBannerHtml =
+    isSnoozedActive && effectiveSnoozedUntil !== undefined
+      ? `
+        <section class="insp-snooze-banner" role="note" aria-label="${escapeHtml(t(locale, 'snoozedDrawerTitlePrefix'))}">
+          <div class="insp-snooze-head">
+            <span class="insp-snooze-head-left">
+              <span class="st-ico-wrap" data-status="snoozed">${renderSemanticSvg('status_snoozed', { size: 14 })}</span>
+              <span class="insp-snooze-title">${escapeHtml(t(locale, 'snoozedDrawerTitlePrefix'))} · ${escapeHtml(formatSnoozeUntilFull(effectiveSnoozedUntil))}</span>
+            </span>
+            <span class="insp-snooze-countdown">${escapeHtml(formatSnoozeCountdown(effectiveSnoozedUntil, nowMs, locale))}</span>
+          </div>
+          <div class="insp-snooze-meta">
+            ${effectiveSnoozedAt ? `<span class="insp-snooze-at">${escapeHtml(t(locale, 'snoozedSetAtPrefix'))} ${escapeHtml(formatClockTime(effectiveSnoozedAt))}</span>` : ''}
+            <span class="insp-snooze-hint">${escapeHtml(t(locale, 'snoozedDrawerActionHint'))}</span>
+          </div>
+        </section>
+      `
+      : ''
+
   const pendingDecision = resolvePendingDecisionForNode(node, baseTg)
   const quickDecisionHtml = pendingDecision
     ? renderQuickDecisionCardHtml(
         pendingDecision,
         decisionDraftKey(pendingDecision, node.id),
         node.workspaceId,
-        locale
+        locale,
+        isSnoozedActive
       )
     : ''
 
@@ -3758,11 +4008,8 @@ function renderNodeInspector(nodeId: string): void {
     )
   }
 
-  const isQaNode = node.kind === 'qa'
   const isContainerNode = Boolean(node.isWorkerContainer && node.containerItems)
   const qaRounds = node.qaRounds ?? []
-  const isPendingQa =
-    (node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')) === 'pending'
 
   const allInspectorContainerItems = (node.allContainerItems ?? node.containerItems ?? []).filter(
     (i): i is Exclude<WorkerContainerItem, { kind: 'collapsed_group' }> =>
@@ -3780,7 +4027,11 @@ function renderNodeInspector(nodeId: string): void {
     ? [
         {
           label: t(locale, 'inspectorMetaQaStatus'),
-          val: isPendingQa ? t(locale, 'qaCompactPending') : t(locale, 'inspectorQaDecided')
+          val: isSnoozedActive
+            ? t(locale, 'snoozedStatusLabel')
+            : isPendingQa
+              ? t(locale, 'qaCompactPending')
+              : t(locale, 'inspectorQaDecided')
         },
         {
           label: t(locale, 'inspectorMetaQaRounds'),
@@ -3814,7 +4065,10 @@ function renderNodeInspector(nodeId: string): void {
           }
         ]
       : [
-          { label: t(locale, 'inspectorMetaStatus'), val: statusLabel(node.status, locale) },
+          {
+            label: t(locale, 'inspectorMetaStatus'),
+            val: isSnoozedActive ? t(locale, 'snoozedStatusLabel') : statusLabel(node.status, locale)
+          },
           {
             label: t(locale, 'inspectorMetaLastActive'),
             val: formatClockTime(node.updatedAt ?? node.startedAt)
@@ -4002,20 +4256,29 @@ function renderNodeInspector(nodeId: string): void {
               .map((cl) => {
                 const relTerm = crossRelationToGlossaryTerm(cl.kind)
                 const relWord = crossRelationLabel(cl.kind, locale)
+                const countSuffix = cl.count > 1 ? ` ×${cl.count}` : ''
+                const replySuffix =
+                  cl.replyStatus === 'answered'
+                    ? ' ✓'
+                    : cl.replyStatus === 'pending'
+                      ? isEn
+                        ? ' · pending'
+                        : ' · 待答'
+                      : ''
                 const dirTag = isEn
                   ? cl.direction === 'incoming'
-                    ? `${relWord} ←`
-                    : `${relWord} →`
+                    ? `${relWord}${countSuffix} ←${replySuffix}`
+                    : `${relWord}${countSuffix} →${replySuffix}`
                   : cl.direction === 'incoming'
-                    ? `来自${relWord}`
-                    : `${relWord}给`
+                    ? `来自${relWord}${countSuffix}${replySuffix}`
+                    : `${relWord}给${countSuffix}${replySuffix}`
                 const canDrill = Boolean(cl.peerTaskId && snapshot?.taskGraphs[cl.peerTaskId])
                 const titleText = cl.peerTaskNumber
                   ? `${cl.peerBotName} · #${cl.peerTaskNumber} ${cl.peerTaskTitle ?? cl.subject}`
                   : `${cl.peerBotName} · ${cl.subject}`
                 if (canDrill) {
                   return `
-                    <button class="rel-chip" type="button" data-drill-task="${escapeHtml(cl.peerTaskId!)}">
+                    <button class="rel-chip" type="button" data-drill-task="${escapeHtml(cl.peerTaskId!)}" title="${escapeHtml(cl.subject)}">
                       <span class="rel-main">
                         <span class="rel-title">${escapeHtml(titleText)}</span>
                       </span>
@@ -4024,7 +4287,7 @@ function renderNodeInspector(nodeId: string): void {
                   `
                 }
                 return `
-                  <div class="rel-chip" style="cursor: default;">
+                  <div class="rel-chip" style="cursor: default;" title="${escapeHtml(cl.subject)}">
                     <span class="rel-main">
                       <span class="rel-title">${escapeHtml(titleText)}</span>
                     </span>
@@ -4105,12 +4368,19 @@ function renderNodeInspector(nodeId: string): void {
                         <div class="qa-answer-text">${escapeHtml(round.answerText ?? '')}</div>
                       </div>
                     `
-                    : `
-                      <div class="qa-bubble qa-bubble-pending">
-                        <span class="st-ico-wrap pulse-amber" data-status="needs_you">${renderStatusIcon('needs_you', 12.5)}</span>
-                        <span>${escapeHtml(t(locale, 'inspectorQaPending'))}</span>
-                      </div>
-                    `
+                    : isSnoozedActive && effectiveSnoozedUntil !== undefined
+                      ? `
+                        <div class="qa-bubble qa-bubble-pending is-snoozed">
+                          <span class="st-ico-wrap" data-status="snoozed">${renderSemanticSvg('status_snoozed', { size: 12.5 })}</span>
+                          <span>${escapeHtml(formatSnoozeBadgeLabel(effectiveSnoozedUntil, nowMs, locale))}</span>
+                        </div>
+                      `
+                      : `
+                        <div class="qa-bubble qa-bubble-pending">
+                          <span class="st-ico-wrap pulse-amber" data-status="needs_you">${renderStatusIcon('needs_you', 12.5)}</span>
+                          <span>${escapeHtml(t(locale, 'inspectorQaPending'))}</span>
+                        </div>
+                      `
 
                 return `
                   <div class="qa-round-card" data-qa-status="${escapeHtml(round.status)}">
@@ -4165,13 +4435,21 @@ function renderNodeInspector(nodeId: string): void {
                     (peer.qaStatus === 'answered' ? peer.qaAnswerPreview : undefined))
                   : undefined
 
-              const peerDotStatus = peer.kind === 'qa' ? 'needs_you' : peer.status
+              const isPeerSnoozed = peer.status === 'needs_you' && Boolean(peer.isSnoozed)
+              const peerDotStatus = isPeerSnoozed
+                ? 'snoozed'
+                : peer.kind === 'qa'
+                  ? 'needs_you'
+                  : peer.status
+              const peerIconHtml = isPeerSnoozed
+                ? renderSemanticSvg('status_snoozed', { size: 12 })
+                : renderStatusIcon(peer.kind === 'qa' ? 'needs_you' : peer.status, 12)
 
               return `
                 <button class="rel-chip ${triggerReply ? 'has-qa-reply' : ''}" type="button" data-jump-node="${escapeHtml(jumpTargetId)}">
                   <span class="rel-chip-row">
                     <span class="rel-main">
-                      <span class="st-ico-wrap" data-status="${escapeHtml(peerDotStatus)}">${renderStatusIcon(peerDotStatus, 12)}</span>
+                      <span class="st-ico-wrap" data-status="${escapeHtml(peerDotStatus)}">${peerIconHtml}</span>
                       <span class="rel-title">${escapeHtml(peerTitle)}</span>
                     </span>
                     <span class="rel-edge-tag">${escapeHtml(relText)}${renderHelpDot(relTerm, '', locale)}</span>
@@ -4382,6 +4660,7 @@ function renderNodeInspector(nodeId: string): void {
 
   inspectorBodyEl.innerHTML = `
     <h3 class="insp-title">${escapeHtml(headingTitle)}</h3>
+    ${snoozeBannerHtml}
     ${quickDecisionHtml}
     ${actionButtons.length > 0 ? `<div class="insp-actions">${actionButtons.join('')}</div>` : ''}
     <div id="insp-feedback" class="insp-feedback" hidden></div>
@@ -4564,7 +4843,10 @@ function applyDocument(doc: BotGraphDocument): void {
 
     displayPrefs = {
       showCrossBotLines: doc.showCrossBotLines ?? DEFAULT_DISPLAY_PREFS.showCrossBotLines,
-      autoCollapseSidebars: DEFAULT_DISPLAY_PREFS.autoCollapseSidebars
+      autoCollapseLeftSidebar: DEFAULT_DISPLAY_PREFS.autoCollapseLeftSidebar,
+      showInlineGlossaryHints:
+        doc.showInlineGlossaryHints ?? DEFAULT_DISPLAY_PREFS.showInlineGlossaryHints,
+      showBottomLegend: doc.showBottomLegend ?? DEFAULT_DISPLAY_PREFS.showBottomLegend
     }
     filterState = normalizeFilterState({
       statuses: doc.filterStatuses,
@@ -4781,7 +5063,17 @@ displaySettingsPopoverEl.addEventListener('click', (ev) => {
   }
 
   if (target.closest('#btn-toggle-auto-collapse-sidebars')) {
-    updateDisplayPrefs({ autoCollapseSidebars: !displayPrefs.autoCollapseSidebars })
+    updateDisplayPrefs({ autoCollapseLeftSidebar: !displayPrefs.autoCollapseLeftSidebar })
+    return
+  }
+
+  if (target.closest('#btn-toggle-inline-hints')) {
+    updateDisplayPrefs({ showInlineGlossaryHints: !displayPrefs.showInlineGlossaryHints })
+    return
+  }
+
+  if (target.closest('#btn-toggle-bottom-legend')) {
+    updateDisplayPrefs({ showBottomLegend: !displayPrefs.showBottomLegend })
     return
   }
 
@@ -4815,6 +5107,20 @@ displaySettingsPopoverEl.addEventListener('click', (ev) => {
 btnResetDisplayPrefs.addEventListener('click', (ev) => {
   ev.stopPropagation()
   updateDisplayPrefs({ ...DEFAULT_DISPLAY_PREFS })
+})
+
+legendBarEl.addEventListener('click', (ev) => {
+  const target = ev.target as HTMLElement | null
+  if (!target) return
+  if (target.closest('#btn-legend-expand')) {
+    ev.stopPropagation()
+    updateDisplayPrefs({ showBottomLegend: true })
+    return
+  }
+  if (target.closest('#btn-legend-collapse')) {
+    ev.stopPropagation()
+    updateDisplayPrefs({ showBottomLegend: false })
+  }
 })
 
 document.addEventListener('click', (ev) => {
@@ -5892,11 +6198,11 @@ if (typeof orca !== 'undefined' && typeof orca.storage?.onDidChange === 'functio
         renderUnifiedCanvas()
       }
     } else if (
-      change.key === PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY &&
+      change.key === PREF_AUTO_COLLAPSE_LEFT_SIDEBAR_STORAGE_KEY &&
       typeof change.value === 'boolean' &&
-      change.value !== displayPrefs.autoCollapseSidebars
+      change.value !== displayPrefs.autoCollapseLeftSidebar
     ) {
-      displayPrefs = { ...displayPrefs, autoCollapseSidebars: change.value }
+      displayPrefs = { ...displayPrefs, autoCollapseLeftSidebar: change.value }
       saveDisplayPrefs(displayPrefs)
       syncDisplaySettingsUi()
     }
@@ -5915,9 +6221,11 @@ async function boot(): Promise<void> {
           languagePref = normalizeLanguagePref(storedLang)
           saveLocalLanguagePref(languagePref)
         }
-        const storedAutoCollapse = await orca.storage.get(PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY)
+        const storedAutoCollapse = await orca.storage.get(
+          PREF_AUTO_COLLAPSE_LEFT_SIDEBAR_STORAGE_KEY
+        )
         if (typeof storedAutoCollapse === 'boolean') {
-          displayPrefs = { ...displayPrefs, autoCollapseSidebars: storedAutoCollapse }
+          displayPrefs = { ...displayPrefs, autoCollapseLeftSidebar: storedAutoCollapse }
           saveDisplayPrefs(displayPrefs)
         }
       }

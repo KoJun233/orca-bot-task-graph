@@ -1705,6 +1705,8 @@ export interface UnifiedBotNode {
   expandedTaskCount: number
   workingCount: number
   needsYouCount: number
+  snoozedCount: number
+  isSnoozedOnly: boolean
   waitingCount: number
   done24hCount: number
   workspaceId?: string
@@ -1735,6 +1737,9 @@ export interface UnifiedTaskNode {
   crossBotCount: number
   crossBotKinds: CrossBotRelationKind[]
   hasMrLink: boolean
+  isSnoozed?: boolean
+  snoozedUntil?: number
+  snoozedAt?: number
   expandHint: string
   x: number
   y: number
@@ -1838,8 +1843,12 @@ export function taskMatchesFilter(
 ): boolean {
   if (!filter) return true
   const statuses = filter.statuses ?? []
-  if (statuses.length > 0 && !statuses.includes(task.status as FilterStatusKey)) {
-    return false
+  if (statuses.length > 0) {
+    const statusBucket: string =
+      task.status === 'needs_you' && task.isSnoozed ? 'snoozed' : task.status
+    if (!statuses.includes(statusBucket as FilterStatusKey)) {
+      return false
+    }
   }
   const features = filter.features ?? []
   for (const feat of features) {
@@ -1854,6 +1863,7 @@ export function computeFilterOptionCounts(snapshot: GraphSnapshot): FilterOption
   const statuses: Record<FilterStatusKey, number> = {
     working: 0,
     needs_you: 0,
+    snoozed: 0,
     waiting: 0,
     done: 0
   }
@@ -1869,7 +1879,9 @@ export function computeFilterOptionCounts(snapshot: GraphSnapshot): FilterOption
     bots[bot.id] = bot.items.length
     for (const task of bot.items) {
       totalTasks += 1
-      if (
+      if (task.status === 'needs_you' && task.isSnoozed) {
+        statuses.snoozed += 1
+      } else if (
         task.status === 'working' ||
         task.status === 'needs_you' ||
         task.status === 'waiting' ||
@@ -1888,11 +1900,18 @@ export function computeFilterOptionCounts(snapshot: GraphSnapshot): FilterOption
 }
 
 export function pickPriorityTaskFromList(
-  tasks: readonly Pick<BotTaskBrief, 'taskId' | 'status' | 'updatedAt'>[]
+  tasks: readonly Pick<BotTaskBrief, 'taskId' | 'status' | 'updatedAt' | 'isSnoozed'>[]
 ): string | null {
   if (tasks.length === 0) return null
+  const rank = (t: Pick<BotTaskBrief, 'status' | 'isSnoozed'>): number => {
+    if (t.status === 'working') return 0
+    if (t.status === 'needs_you') return t.isSnoozed ? 2 : 1
+    if (t.status === 'waiting') return 3
+    if (t.status === 'planned') return 4
+    return 5
+  }
   const sorted = [...tasks].sort((a, b) => {
-    const rDiff = statusPriorityRank(a.status) - statusPriorityRank(b.status)
+    const rDiff = rank(a) - rank(b)
     if (rDiff !== 0) return rDiff
     return b.updatedAt - a.updatedAt
   })
@@ -1915,6 +1934,11 @@ function buildTaskSearchHaystack(botName: string, task: BotTaskBrief, tg?: TaskG
       if (n.links && n.links.length > 0) {
         for (const l of n.links) {
           parts.push(l.label, l.ref)
+        }
+      }
+      if (n.crossLinks && n.crossLinks.length > 0) {
+        for (const cl of n.crossLinks) {
+          parts.push(cl.peerBotName, cl.subject)
         }
       }
       if (n.qaRounds && n.qaRounds.length > 0) {
@@ -1982,14 +2006,17 @@ function formatBotCardSummary(
   if (tasks.length === 0) return locale === 'en' ? 'Idle' : '当前空闲'
   let working = 0
   let needsYou = 0
+  let snoozed = 0
   let waiting = 0
   let done = 0
   let failed = 0
   let canceled = 0
   for (const t of tasks) {
     if (t.status === 'working') working += 1
-    else if (t.status === 'needs_you') needsYou += 1
-    else if (t.status === 'waiting') waiting += 1
+    else if (t.status === 'needs_you') {
+      if (t.isSnoozed) snoozed += 1
+      else needsYou += 1
+    } else if (t.status === 'waiting') waiting += 1
     else if (t.status === 'done') done += 1
     else if (t.status === 'failed') failed += 1
     else if (t.status === 'canceled') canceled += 1
@@ -1998,6 +2025,7 @@ function formatBotCardSummary(
   if (locale === 'en') {
     if (working > 0) parts.push(`${working} running`)
     if (needsYou > 0) parts.push(`${needsYou} needs you`)
+    if (snoozed > 0) parts.push(`${snoozed} snoozed`)
     if (waiting > 0) parts.push(`${waiting} waiting`)
     if (done > 0) parts.push(`${done} done`)
     if (parts.length === 0 && failed > 0) parts.push(`${failed} failed`)
@@ -2007,6 +2035,7 @@ function formatBotCardSummary(
   }
   if (working > 0) parts.push(`${working} 运行中`)
   if (needsYou > 0) parts.push(`${needsYou} 待拍板`)
+  if (snoozed > 0) parts.push(`${snoozed} 延后待拍板`)
   if (waiting > 0) parts.push(`${waiting} 等待中`)
   if (done > 0) parts.push(`${done} 完成`)
   if (parts.length === 0 && failed > 0) parts.push(`${failed} 失败`)
@@ -2387,6 +2416,14 @@ export function layoutUnifiedCanvas(
     const isCollapsed = isIdle || (!q && !hasTaskFacetFilter && collapsedBotSet.has(bot.id))
     const summaryText = formatBotCardSummary(matchedTasks, locale)
 
+    const botSnoozedCount = bot.snoozedCount ?? 0
+    const isBotSnoozedOnly =
+      !isIdle &&
+      bot.workingCount === 0 &&
+      bot.needsYouCount === 0 &&
+      bot.waitingCount === 0 &&
+      botSnoozedCount > 0
+
     if (isCollapsed) {
       const botY = cursorY
       const botNode: UnifiedBotNode = {
@@ -2404,6 +2441,8 @@ export function layoutUnifiedCanvas(
         expandedTaskCount: 0,
         workingCount: bot.workingCount,
         needsYouCount: bot.needsYouCount,
+        snoozedCount: botSnoozedCount,
+        isSnoozedOnly: isBotSnoozedOnly,
         waitingCount: bot.waitingCount,
         done24hCount: bot.done24hCount,
         workspaceId: bot.workspaceId,
@@ -2475,7 +2514,9 @@ export function layoutUnifiedCanvas(
           itemNumber: taskBrief.number,
           title: taskBrief.title,
           status: taskBrief.status,
-          isCurrent: taskBrief.status === 'working' || taskBrief.status === 'needs_you',
+          isCurrent:
+            taskBrief.status === 'working' ||
+            (taskBrief.status === 'needs_you' && !taskBrief.isSnoozed),
           isExpanded: false,
           isSearchMatch,
           updatedAt: taskBrief.updatedAt,
@@ -2487,6 +2528,13 @@ export function layoutUnifiedCanvas(
           crossBotCount: taskBrief.crossBotCount,
           crossBotKinds: taskBrief.crossBotKinds,
           hasMrLink: taskBrief.hasMrLink,
+          ...(taskBrief.isSnoozed && taskBrief.snoozedUntil !== undefined
+            ? {
+                isSnoozed: true,
+                snoozedUntil: taskBrief.snoozedUntil,
+                ...(taskBrief.snoozedAt !== undefined ? { snoozedAt: taskBrief.snoozedAt } : {})
+              }
+            : {}),
           expandHint: chainSummary.expandHint,
           x: col2X,
           y: taskY,
@@ -2561,7 +2609,9 @@ export function layoutUnifiedCanvas(
         itemNumber: taskBrief.number,
         title: taskBrief.title,
         status: taskBrief.status,
-        isCurrent: taskBrief.status === 'working' || taskBrief.status === 'needs_you',
+        isCurrent:
+          taskBrief.status === 'working' ||
+          (taskBrief.status === 'needs_you' && !taskBrief.isSnoozed),
         isExpanded: true,
         isSearchMatch,
         updatedAt: taskBrief.updatedAt,
@@ -2573,6 +2623,13 @@ export function layoutUnifiedCanvas(
         crossBotCount: taskBrief.crossBotCount,
         crossBotKinds: taskBrief.crossBotKinds,
         hasMrLink: taskBrief.hasMrLink,
+        ...(taskBrief.isSnoozed && taskBrief.snoozedUntil !== undefined
+          ? {
+              isSnoozed: true,
+              snoozedUntil: taskBrief.snoozedUntil,
+              ...(taskBrief.snoozedAt !== undefined ? { snoozedAt: taskBrief.snoozedAt } : {})
+            }
+          : {}),
         expandHint: chainSummary.expandHint,
         x: col2X,
         y: taskY,
@@ -2692,6 +2749,8 @@ export function layoutUnifiedCanvas(
       expandedTaskCount: botExpandedCount,
       workingCount: bot.workingCount,
       needsYouCount: bot.needsYouCount,
+      snoozedCount: botSnoozedCount,
+      isSnoozedOnly: isBotSnoozedOnly,
       waitingCount: bot.waitingCount,
       done24hCount: bot.done24hCount,
       workspaceId: bot.workspaceId,

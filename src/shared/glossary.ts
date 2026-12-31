@@ -192,6 +192,17 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     descriptionEn:
       'The task is paused until you confirm a plan, answer a question, or approve the next step.'
   },
+  延后提醒: {
+    key: '延后提醒',
+    term: '延后提醒',
+    termEn: 'Snoozed',
+    category: 'stage',
+    tone: 'neutral',
+    description:
+      '已被你延后到指定时间再提醒的待拍板事项；到点后自动恢复为常规待拍板，也可随时点开抽屉提前拍板。',
+    descriptionEn:
+      'A Needs-you item snoozed until a scheduled reminder time. It returns to urgent Needs-you automatically when due, or can be decided early in the drawer.'
+  },
   等待中: {
     key: '等待中',
     term: '等待中',
@@ -328,6 +339,8 @@ const ALIAS_MAP: Record<string, string> = {
   Created: '建单',
   Running: '执行',
   'Needs you': '待拍板',
+  Snoozed: '延后提醒',
+  延后待拍板: '延后提醒',
   Waiting: '等待中',
   Done: '已完成',
   Summary: '进展摘要',

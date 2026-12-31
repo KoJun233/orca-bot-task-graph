@@ -80,15 +80,17 @@ export function pickNextAttentionTask(
 ): NextAttentionPick | null {
   if (!graph || graph.tasks.length === 0) return null
 
-  const needsYou = graph.tasks.filter((t) => t.status === 'needs_you')
-  if (needsYou.length > 0) {
-    const curIdx = currentTaskId ? needsYou.findIndex((t) => t.taskId === currentTaskId) : -1
-    const nextIdx = (curIdx + 1) % needsYou.length
+  const immediateNeedsYou = graph.tasks.filter((t) => t.status === 'needs_you' && !t.isSnoozed)
+  if (immediateNeedsYou.length > 0) {
+    const curIdx = currentTaskId
+      ? immediateNeedsYou.findIndex((t) => t.taskId === currentTaskId)
+      : -1
+    const nextIdx = (curIdx + 1) % immediateNeedsYou.length
     return {
       kind: 'needs_you',
-      task: needsYou[nextIdx],
+      task: immediateNeedsYou[nextIdx],
       index: nextIdx + 1,
-      total: needsYou.length
+      total: immediateNeedsYou.length
     }
   }
 
@@ -101,6 +103,20 @@ export function pickNextAttentionTask(
       task: working[nextIdx],
       index: nextIdx + 1,
       total: working.length
+    }
+  }
+
+  const snoozedNeedsYou = graph.tasks.filter((t) => t.status === 'needs_you' && t.isSnoozed)
+  if (snoozedNeedsYou.length > 0) {
+    const curIdx = currentTaskId
+      ? snoozedNeedsYou.findIndex((t) => t.taskId === currentTaskId)
+      : -1
+    const nextIdx = (curIdx + 1) % snoozedNeedsYou.length
+    return {
+      kind: 'needs_you',
+      task: snoozedNeedsYou[nextIdx],
+      index: nextIdx + 1,
+      total: snoozedNeedsYou.length
     }
   }
 

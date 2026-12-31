@@ -83,10 +83,18 @@ export const I18N_MESSAGES = {
     displayCrossBotAria: '切换跨 Bot 协作线显示',
     displayCrossBotHintOn: '在最左列外廊绘制 Bot 间派发、回传与问询连线',
     displayCrossBotHintOff: '已隐藏最左列外廊的跨 Bot 协作连线',
-    displayAutoCollapseLabel: '打开图谱自动收起侧边栏',
-    displayAutoCollapseAria: '切换打开图谱时自动收起左右侧边栏',
-    displayAutoCollapseHintOn: '打开时自动收起左右侧边栏，按 Z 可随时切换专注模式',
-    displayAutoCollapseHintOff: '打开时保持当前侧边栏状态，仍可随时按 Z 切换专注模式',
+    displayAutoCollapseLabel: '打开时收起左侧边栏',
+    displayAutoCollapseAria: '切换打开图谱时仅收起左侧边栏',
+    displayAutoCollapseHintOn: '仅单次切换左侧栏，避免试探闪烁（按 Z 键手动切换专注模式）',
+    displayAutoCollapseHintOff: '默认保持当前布局零闪烁，按 Z 键可随时手动切换专注模式',
+    displayInlineHintsLabel: '图内术语提示 ?',
+    displayInlineHintsAria: '切换画布内 ? 术语提示显示',
+    displayInlineHintsHintOn: '在画布卡片与连线标签旁显示 ? 术语解说按钮',
+    displayInlineHintsHintOff: '隐藏画布内零散 ? 图标，保留悬停预览与详情抽屉',
+    displayBottomLegendLabel: '底部图例栏',
+    displayBottomLegendAria: '切换底部图例栏展开与折叠',
+    displayBottomLegendHintOn: '在画布左下角展开完整图标与术语图例条',
+    displayBottomLegendHintOff: '折叠为左下角精巧「图例」按钮，点击可随时展开',
     displayLanguageLabel: '语言 / Language',
     displayLanguageAuto: '自动',
     displayLanguageZh: '中文',
@@ -98,6 +106,14 @@ export const I18N_MESSAGES = {
 
     // Legend & Minimap
     legendAria: '图例与名词说明',
+    legendCollapsedLabel: '图例',
+    legendExpandTitle: '展开底部图例与术语说明',
+    legendCollapseTitle: '收起底部图例栏',
+    snoozedStatusLabel: '延后提醒',
+    snoozedLegendLabel: '延后提醒',
+    snoozedDrawerTitlePrefix: '已延后提醒',
+    snoozedDrawerActionHint: '若想提前拍板，可直接在下方提交决策并唤醒 Bot',
+    snoozedSetAtPrefix: '延后于',
     minimapAria: '画布鹰眼小地图',
     minimapTitle: '鹰眼导航',
     minimapHideTitle: '收起小地图',
@@ -229,8 +245,8 @@ export const I18N_MESSAGES = {
     toastFocusedTerminal: '已聚焦目标终端',
     toastSwitchedWorkspace: '已切换至目标工作区',
     toastNavigateFailed: '跳转失败',
-    toastSidebarsCollapsed: '已收起侧边栏（按 Z 恢复）',
-    toastSidebarsRestored: '已恢复侧边栏（按 Z 进入专注）',
+    toastSidebarsCollapsed: '已收起左侧边栏（按 Z 恢复）',
+    toastSidebarsRestored: '已恢复左侧边栏（按 Z 进入专注）',
     toastSidebarsUnchanged: '未检测到可切换的侧边栏',
 
     // Multi-Worker Session Precision
@@ -361,10 +377,18 @@ export const I18N_MESSAGES = {
     displayCrossBotAria: 'Toggle cross-Bot collaboration arcs',
     displayCrossBotHintOn: 'Show handoff, sync-back & question arcs in the left corridor',
     displayCrossBotHintOff: 'Left-corridor cross-Bot collaboration arcs hidden',
-    displayAutoCollapseLabel: 'Auto-collapse sidebars on open',
-    displayAutoCollapseAria: 'Toggle auto-collapsing left and right sidebars on open',
-    displayAutoCollapseHintOn: 'Collapse left & right sidebars on open (press Z to toggle Zen mode)',
-    displayAutoCollapseHintOff: 'Keep current sidebars on open (press Z anytime to toggle Zen mode)',
+    displayAutoCollapseLabel: 'Collapse left sidebar on open',
+    displayAutoCollapseAria: 'Toggle collapsing left sidebar once on open',
+    displayAutoCollapseHintOn: 'Toggle left sidebar once on open without flash (press Z for focus mode)',
+    displayAutoCollapseHintOff: 'Keep current layout with zero flash (press Z anytime for focus mode)',
+    displayInlineHintsLabel: 'Inline glossary hints (?)',
+    displayInlineHintsAria: 'Toggle inline ? glossary hints on canvas',
+    displayInlineHintsHintOn: 'Show ? glossary buttons beside canvas cards and edge labels',
+    displayInlineHintsHintOff: 'Hide inline ? dots on canvas; hover previews & drawer stay active',
+    displayBottomLegendLabel: 'Bottom legend',
+    displayBottomLegendAria: 'Toggle bottom legend bar',
+    displayBottomLegendHintOn: 'Show full icon & terminology legend bar at bottom-left',
+    displayBottomLegendHintOff: 'Collapsed to a compact Legend button at bottom-left',
     displayLanguageLabel: '语言 / Language',
     displayLanguageAuto: 'Auto',
     displayLanguageZh: '中文',
@@ -376,6 +400,14 @@ export const I18N_MESSAGES = {
 
     // Legend & Minimap
     legendAria: 'Legend and terminology',
+    legendCollapsedLabel: 'Legend',
+    legendExpandTitle: 'Expand bottom legend & terminology',
+    legendCollapseTitle: 'Collapse bottom legend bar',
+    snoozedStatusLabel: 'Snoozed',
+    snoozedLegendLabel: 'Snoozed',
+    snoozedDrawerTitlePrefix: 'Reminder snoozed',
+    snoozedDrawerActionHint: 'Need to decide earlier? Submit directly below to wake the Bot.',
+    snoozedSetAtPrefix: 'Snoozed at',
     minimapAria: 'Canvas minimap',
     minimapTitle: 'Minimap',
     minimapHideTitle: 'Collapse minimap',
@@ -507,8 +539,8 @@ export const I18N_MESSAGES = {
     toastFocusedTerminal: 'Focused target terminal',
     toastSwitchedWorkspace: 'Switched to target workspace',
     toastNavigateFailed: 'Navigation failed',
-    toastSidebarsCollapsed: 'Sidebars collapsed (press Z to restore)',
-    toastSidebarsRestored: 'Sidebars restored (press Z for focus mode)',
+    toastSidebarsCollapsed: 'Left sidebar collapsed (press Z to restore)',
+    toastSidebarsRestored: 'Left sidebar restored (press Z for focus mode)',
     toastSidebarsUnchanged: 'No toggleable sidebars detected',
 
     // Multi-Worker Session Precision
@@ -592,14 +624,39 @@ export function formatTopbarStats(
     taskedBotCount: number
     totalBotCount: number
     activeBotCount: number
+    workingCount?: number
+    needsYouCount?: number
+    snoozedCount?: number
   }
 ): string {
-  const { hasFacetOrSearch, visibleTaskCount, taskedBotCount, totalBotCount, activeBotCount } = params
+  const {
+    hasFacetOrSearch,
+    visibleTaskCount,
+    taskedBotCount,
+    totalBotCount,
+    activeBotCount,
+    workingCount = 0,
+    needsYouCount = 0,
+    snoozedCount = 0
+  } = params
   if (hasFacetOrSearch) {
     const botHitCnt = visibleTaskCount > 0 ? taskedBotCount : totalBotCount
     return locale === 'en'
       ? `${visibleTaskCount} ${pluralEn(visibleTaskCount, 'match', 'matches')} · ${botHitCnt} ${pluralEn(botHitCnt, 'Bot')}`
       : `命中 ${visibleTaskCount} 任务 · ${botHitCnt} Bot`
+  }
+  if (snoozedCount > 0) {
+    const parts: string[] = []
+    if (locale === 'en') {
+      if (needsYouCount > 0) parts.push(`${needsYouCount} needs you`)
+      if (workingCount > 0) parts.push(`${workingCount} running`)
+      parts.push(`${snoozedCount} snoozed`)
+      return parts.join(' · ')
+    }
+    if (needsYouCount > 0) parts.push(`${needsYouCount} 待拍板`)
+    if (workingCount > 0) parts.push(`${workingCount} 运行中`)
+    parts.push(`${snoozedCount} 延后待拍板`)
+    return parts.join(' · ')
   }
   if (locale === 'en') {
     const botLabel =

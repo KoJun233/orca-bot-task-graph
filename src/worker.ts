@@ -39,6 +39,7 @@ import type {
   ToggleSidebarResult,
   WorkerAskItem
 } from './protocol.ts'
+import { isItemSnoozed, resolveRemoteHost } from './shared/format.ts'
 import { normalizeLanguagePref, PREF_LANGUAGE_STORAGE_KEY } from './shared/i18n.ts'
 
 const PREF_THEME_OVERRIDE_KEY = 'pref.themeOverride'
@@ -478,9 +479,7 @@ export function resolveNodeDetailFromData(
     if (escs.length > 0) result.escalations = escs
 
     const remote = (data.remoteDispatches ?? []).find((r) => r.dispatchId === dispatch.dispatchId)
-    const remoteHost =
-      remote?.environmentId ??
-      (dispatch.hostScope && dispatch.hostScope !== 'local' ? dispatch.hostScope : undefined)
+    const remoteHost = resolveRemoteHost(remote?.environmentId, dispatch.hostScope)
     if (remoteHost) result.remoteHost = remoteHost
 
     const gate = (data.decisionGates ?? []).find((g) => g.taskId === dispatch.taskId)
@@ -510,6 +509,10 @@ export function resolveNodeDetailFromData(
   }
 
   if (item) {
+    if (isItemSnoozed(item.status, item.snoozedUntil, nowMs) && item.snoozedUntil !== undefined) {
+      result.snoozedUntil = item.snoozedUntil
+      if (item.snoozedAt !== undefined) result.snoozedAt = item.snoozedAt
+    }
     if (!dispatch) {
       if (item.description) result.description = item.description
       if (item.doneMeans) result.doneMeans = item.doneMeans
@@ -774,6 +777,7 @@ export function formatStatusBar(
   tone: 'neutral' | 'accent' | 'warning'
   tooltip: string
 } {
+  const snoozed = metrics.snoozed ?? 0
   const tone: 'neutral' | 'accent' | 'warning' =
     metrics.needsYou > 0 ? 'warning' : metrics.working > 0 ? 'accent' : 'neutral'
 
@@ -781,11 +785,13 @@ export function formatStatusBar(
     const parts: string[] = []
     if (metrics.needsYou > 0) parts.push(`${metrics.needsYou} Needs you`)
     if (metrics.working > 0) parts.push(`${metrics.working} Running`)
+    if (snoozed > 0) parts.push(`${snoozed} Snoozed`)
     if (metrics.waiting > 0 && parts.length === 0) parts.push(`${metrics.waiting} Waiting`)
     const text = parts.length > 0 ? `Bot Graph · ${parts.join(' · ')}` : 'Bot Graph'
+    const snoozeSegment = snoozed > 0 ? ` · Snoozed: ${snoozed}` : ''
     const tooltip = [
       `Bot Task Graph (${metrics.activeBots}/${metrics.botCount} active)`,
-      `Running: ${metrics.working} · Needs you: ${metrics.needsYou} · Waiting: ${metrics.waiting} · Done (24h): ${metrics.done24h}`,
+      `Running: ${metrics.working} · Needs you: ${metrics.needsYou}${snoozeSegment} · Waiting: ${metrics.waiting} · Done (24h): ${metrics.done24h}`,
       'Click to open full-canvas Bot Task Graph (Mod+Shift+B)'
     ].join('\n')
     return { text, tone, tooltip }
@@ -794,12 +800,14 @@ export function formatStatusBar(
   const parts: string[] = []
   if (metrics.needsYou > 0) parts.push(`${metrics.needsYou} 待拍板`)
   if (metrics.working > 0) parts.push(`${metrics.working} 运行中`)
+  if (snoozed > 0) parts.push(`${snoozed} 延后待拍板`)
   if (metrics.waiting > 0 && parts.length === 0) parts.push(`${metrics.waiting} 等待中`)
 
   const text = parts.length > 0 ? `Bot 图谱 · ${parts.join(' · ')}` : 'Bot 图谱'
+  const snoozeSegment = snoozed > 0 ? ` · 延后待拍板: ${snoozed}` : ''
   const tooltip = [
     `Bot 任务图谱 (${metrics.activeBots}/${metrics.botCount} 活跃)`,
-    `运行中: ${metrics.working} · 待拍板: ${metrics.needsYou} · 等待中: ${metrics.waiting} · 近24h完成: ${metrics.done24h}`,
+    `运行中: ${metrics.working} · 待拍板: ${metrics.needsYou}${snoozeSegment} · 等待中: ${metrics.waiting} · 近24h完成: ${metrics.done24h}`,
     '点击打开原生全屏图谱 (Mod+Shift+B)'
   ].join('\n')
 

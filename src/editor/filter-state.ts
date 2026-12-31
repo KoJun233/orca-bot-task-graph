@@ -10,6 +10,7 @@ export const FILTER_STATE_STORAGE_KEY = 'btg.filterState.v1'
 export const FILTER_STATUS_KEYS: readonly FilterStatusKey[] = [
   'working',
   'needs_you',
+  'snoozed',
   'waiting',
   'done'
 ]

@@ -41,6 +41,8 @@ export interface RawItem {
   closeNote?: string
   questionEvent?: number
   waitEvent?: number
+  snoozedUntil?: number
+  snoozedAt?: number
   createdAt: number
   updatedAt: number
   closedAt?: number
@@ -1026,6 +1028,23 @@ export async function collectLocalBotData(options?: {
     botByName.set(`bot:${b.name}`, b)
   }
 
+  // Check optional newer `items.snoozed_until` column gracefully before querying so older Orca DBs never warn
+  const itemColsRes = await querySqliteReadOnly(
+    paths.botItemsDb,
+    `PRAGMA table_info(items)`,
+    sqliteOpts
+  )
+  const hasSnoozedUntilCol =
+    itemColsRes.ok &&
+    itemColsRes.rows.some((r) => asString(r.name)?.toLowerCase() === 'snoozed_until')
+  const itemsSelectSql = hasSnoozedUntilCol
+    ? `SELECT uid, number, owner_bot_id, chat_id, title, description, done_means, status, close_note,
+              question_event, wait_event, snoozed_until, created_at, updated_at, closed_at, last_activity_at
+       FROM items ORDER BY last_activity_at DESC`
+    : `SELECT uid, number, owner_bot_id, chat_id, title, description, done_means, status, close_note,
+              question_event, wait_event, created_at, updated_at, closed_at, last_activity_at
+       FROM items ORDER BY last_activity_at DESC`
+
   // 2. Query all 4 SQLite databases read-only in parallel
   const [
     itemsRes,
@@ -1051,13 +1070,7 @@ export async function collectLocalBotData(options?: {
     sessionsRes,
     subagentsRes
   ] = await Promise.all([
-    querySqliteReadOnly(
-      paths.botItemsDb,
-      `SELECT uid, number, owner_bot_id, chat_id, title, description, done_means, status, close_note,
-              question_event, wait_event, created_at, updated_at, closed_at, last_activity_at
-       FROM items ORDER BY last_activity_at DESC`,
-      sqliteOpts
-    ),
+    querySqliteReadOnly(paths.botItemsDb, itemsSelectSql, sqliteOpts),
     querySqliteReadOnly(
       paths.botItemsDb,
       `SELECT id, item_uid, kind, actor, data, created_at
@@ -1361,36 +1374,6 @@ export async function collectLocalBotData(options?: {
     if (!res.ok && res.warning) warnings.push(res.warning)
   }
 
-  // Parse items
-  const items: RawItem[] = itemsRes.rows
-    .map((r) => {
-      const uid = asString(r.uid)
-      const ownerBotId = asString(r.owner_bot_id)
-      const number = asNumber(r.number)
-      if (!uid || !ownerBotId || number === undefined) return null
-      const status = (asString(r.status) ?? 'planned') as RawItem['status']
-      const createdAt = parseTimestampMs(r.created_at) ?? Date.now()
-      const updatedAt = parseTimestampMs(r.updated_at) ?? createdAt
-      return {
-        uid,
-        number,
-        ownerBotId,
-        chatId: asString(r.chat_id) ?? '',
-        title: asString(r.title) ?? `#${number}`,
-        description: asString(r.description),
-        doneMeans: asString(r.done_means),
-        status,
-        closeNote: asString(r.close_note),
-        questionEvent: asNumber(r.question_event),
-        waitEvent: asNumber(r.wait_event),
-        createdAt,
-        updatedAt,
-        closedAt: parseTimestampMs(r.closed_at),
-        lastActivityAt: parseTimestampMs(r.last_activity_at) ?? updatedAt
-      } satisfies RawItem
-    })
-    .filter((x): x is RawItem => x !== null)
-
   const itemEvents: RawItemEvent[] = eventsRes.rows
     .map((r) => {
       const id = asNumber(r.id)
@@ -1407,6 +1390,51 @@ export async function collectLocalBotData(options?: {
       }
     })
     .filter((x): x is RawItemEvent => x !== null)
+
+  // Track latest owner `snoozed` event timestamp per item
+  const latestSnoozedAtByItem = new Map<string, number>()
+  for (const ev of itemEvents) {
+    if (ev.kind === 'snoozed' && ev.createdAt > 0) {
+      const prev = latestSnoozedAtByItem.get(ev.itemUid) ?? 0
+      if (ev.createdAt >= prev) {
+        latestSnoozedAtByItem.set(ev.itemUid, ev.createdAt)
+      }
+    }
+  }
+
+  // Parse items
+  const items: RawItem[] = itemsRes.rows
+    .map((r) => {
+      const uid = asString(r.uid)
+      const ownerBotId = asString(r.owner_bot_id)
+      const number = asNumber(r.number)
+      if (!uid || !ownerBotId || number === undefined) return null
+      const status = (asString(r.status) ?? 'planned') as RawItem['status']
+      const createdAt = parseTimestampMs(r.created_at) ?? Date.now()
+      const updatedAt = parseTimestampMs(r.updated_at) ?? createdAt
+      const snoozedUntil = hasSnoozedUntilCol ? parseTimestampMs(r.snoozed_until) : undefined
+      const snoozedAt = snoozedUntil !== undefined ? latestSnoozedAtByItem.get(uid) : undefined
+      return {
+        uid,
+        number,
+        ownerBotId,
+        chatId: asString(r.chat_id) ?? '',
+        title: asString(r.title) ?? `#${number}`,
+        description: asString(r.description),
+        doneMeans: asString(r.done_means),
+        status,
+        closeNote: asString(r.close_note),
+        questionEvent: asNumber(r.question_event),
+        waitEvent: asNumber(r.wait_event),
+        ...(snoozedUntil !== undefined ? { snoozedUntil } : {}),
+        ...(snoozedAt !== undefined ? { snoozedAt } : {}),
+        createdAt,
+        updatedAt,
+        closedAt: parseTimestampMs(r.closed_at),
+        lastActivityAt: parseTimestampMs(r.last_activity_at) ?? updatedAt
+      } satisfies RawItem
+    })
+    .filter((x): x is RawItem => x !== null)
 
   const itemQaPairs = extractItemQaPairs(items, itemEvents)
 

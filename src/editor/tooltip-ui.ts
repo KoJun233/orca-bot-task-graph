@@ -1,7 +1,14 @@
 import type { GraphEdgeKind, ResolvedLocale } from '../protocol.ts'
-import { escapeHtml } from '../shared/format.ts'
+import {
+  crossRelationLabel,
+  edgeKindLabel,
+  escapeHtml,
+  nodeKindLabel,
+  statusLabel
+} from '../shared/format.ts'
 import { edgeKindToGlossaryTerm, lookupGlossary } from '../shared/glossary.ts'
 import { t } from '../shared/i18n.ts'
+import { renderSemanticSvg, renderStatusIcon } from './icons.ts'
 
 export interface HtmlEdgePillSpec {
   edgeId: string
@@ -12,6 +19,7 @@ export interface HtmlEdgePillSpec {
   isCrossCorridor?: boolean
   replyStatus?: 'answered' | 'pending'
   compact?: boolean
+  showHelpDot?: boolean
   extraClass?: string
   locale?: ResolvedLocale
 }
@@ -75,7 +83,8 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
   const entry = spec.compact ? undefined : lookupGlossary(term ?? spec.label, locale)
   const resolvedKey = entry?.key
   const resolvedTitle = entry?.term
-  const hasHelp = Boolean(resolvedKey)
+  const showHelpDot = spec.showHelpDot !== false
+  const hasHelp = Boolean(resolvedKey && showHelpDot)
   const cls = [
     'edge-label-pill',
     `kind-${spec.kind}`,
@@ -87,8 +96,8 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
     .filter(Boolean)
     .join(' ')
   const aria = resolvedTitle ? `${t(locale, 'glossaryAriaPrefix')}${resolvedTitle}` : ''
-  const helpBtn = resolvedKey
-    ? `<button type="button" class="help-dot edge-pill-help" data-term="${escapeHtml(resolvedKey)}" aria-label="${escapeHtml(aria)}">?</button>`
+  const helpBtn = hasHelp
+    ? `<button type="button" class="help-dot edge-pill-help" data-term="${escapeHtml(resolvedKey!)}" aria-label="${escapeHtml(aria)}">?</button>`
     : ''
   const replyBadge =
     spec.replyStatus === 'answered'
@@ -107,6 +116,65 @@ export function renderHtmlEdgePill(spec: HtmlEdgePillSpec): string {
       ${replyBadge}
       ${helpBtn}
     </div>
+  `.trim()
+}
+
+export function renderLegendBarHtml(
+  expanded: boolean,
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  if (!expanded) {
+    const label = t(locale, 'legendCollapsedLabel')
+    const title = t(locale, 'legendExpandTitle')
+    return `
+      <button id="btn-legend-expand"
+              class="legend-collapsed-btn"
+              type="button"
+              aria-expanded="false"
+              aria-controls="legend-bar"
+              title="${escapeHtml(title)}">
+        <span class="legend-pill-ico" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="4.5" height="4.5" rx="1.1"></rect>
+            <path d="M9 4.75h5"></path>
+            <circle cx="4.25" cy="11.25" r="2.1"></circle>
+            <path d="M9 11.25h5"></path>
+          </svg>
+        </span>
+        <span class="legend-pill-label">${escapeHtml(label)}</span>
+      </button>
+    `.trim()
+  }
+
+  const collapseTitle = t(locale, 'legendCollapseTitle')
+  return `
+    <span class="legend-item"><span class="st-ico-wrap" data-status="working">${renderStatusIcon('working', 12.5)}</span>${escapeHtml(statusLabel('working', locale))}</span>
+    <span class="legend-item"><span class="legend-ico is-needs-you">${renderSemanticSvg('event_decision_seal', { size: 12.5 })}</span>${escapeHtml(nodeKindLabel('qa', undefined, undefined, locale))}${renderHelpDot('问答拍板', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-snoozed">${renderSemanticSvg('status_snoozed', { size: 12.5 })}</span>${escapeHtml(t(locale, 'snoozedLegendLabel'))}${renderHelpDot('延后提醒', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-ask">${renderSemanticSvg('event_worker_ask', { size: 12.5 })}</span>${escapeHtml(t(locale, 'workerAskAnswered'))}</span>
+    <span class="legend-item"><span class="legend-ico is-midmsg">${renderSemanticSvg('event_mid_msg', { size: 12.5 })}</span>${escapeHtml(t(locale, 'midRunBadgePrefix'))}</span>
+    <span class="legend-item"><span class="legend-ico is-done">${renderSemanticSvg('node_pr_merge', { size: 12.5 })}</span>${escapeHtml(nodeKindLabel('milestone', 'link', undefined, locale))}${renderHelpDot('MR 产出', '', locale)}</span>
+    <span class="legend-sep"></span>
+    <span class="legend-item"><span class="legend-ico is-worker">${renderSemanticSvg('role_dev', { size: 12.5 })}</span>Worker${renderHelpDot('Worker', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-review">${renderSemanticSvg('role_review', { size: 12.5 })}</span>${escapeHtml(t(locale, 'workerRoleReview'))}</span>
+    <span class="legend-item"><span class="legend-ico is-subworker">${renderSemanticSvg('node_subworker', { size: 12.5 })}</span>${escapeHtml(edgeKindLabel('sub_worker', locale))}${renderHelpDot('子 Worker', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-subagent">${renderSemanticSvg('node_subagent', { size: 12.5 })}</span>Subagent${renderHelpDot('Subagent', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-auto">${renderSemanticSvg('trigger_automation', { size: 12.5 })}</span>${escapeHtml(t(locale, 'automationBadge'))}${renderHelpDot('自动化唤醒', '', locale)}</span>
+    <span class="legend-sep"></span>
+    <span class="legend-item"><span class="legend-ico is-handoff">${renderSemanticSvg('cross_handoff', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('handoff', locale))}${renderHelpDot('派发', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-sync">${renderSemanticSvg('cross_sync', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('sync_back', locale))}${renderHelpDot('回传同步', '', locale)}</span>
+    <span class="legend-item"><span class="legend-ico is-question">${renderSemanticSvg('cross_question', { size: 12.5 })}</span>${escapeHtml(crossRelationLabel('question', locale))}${renderHelpDot('问询', '', locale)}</span>
+    <button id="btn-legend-collapse"
+            class="legend-collapse-btn"
+            type="button"
+            aria-expanded="true"
+            aria-controls="legend-bar"
+            title="${escapeHtml(collapseTitle)}"
+            aria-label="${escapeHtml(collapseTitle)}">
+      <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+        <path d="M3.5 8h9"></path>
+      </svg>
+    </button>
   `.trim()
 }
 

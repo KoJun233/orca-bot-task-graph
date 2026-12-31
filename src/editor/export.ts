@@ -15,6 +15,8 @@ import {
   formatClockTime,
   formatDuration,
   formatRelativeTime,
+  formatSnoozeBadgeLabel,
+  formatSnoozeUntilFull,
   isHttpUrl,
   nodeKindLabel,
   statusLabel
@@ -98,7 +100,9 @@ export function buildReviewMarkdown(
     const activeFilterDescs: string[] = []
     if (filterState.statuses.length > 0) {
       activeFilterDescs.push(
-        `${isEn ? 'Status' : '状态'}=${filterState.statuses.map((s) => statusLabel(s, locale)).join(',')}`
+        `${isEn ? 'Status' : '状态'}=${filterState.statuses
+          .map((s) => (s === 'snoozed' ? t(locale, 'snoozedStatusLabel') : statusLabel(s, locale)))
+          .join(',')}`
       )
     }
     if (filterState.botIds.length > 0) {
@@ -125,13 +129,16 @@ export function buildReviewMarkdown(
   // Count statuses strictly across currently visible tasks
   let workingCnt = 0
   let needsYouCnt = 0
+  let snoozedCnt = 0
   let waitingCnt = 0
   let doneCnt = 0
   let otherCnt = 0
   for (const task of graph.tasks) {
     if (task.status === 'working') workingCnt += 1
-    else if (task.status === 'needs_you') needsYouCnt += 1
-    else if (task.status === 'waiting') waitingCnt += 1
+    else if (task.status === 'needs_you') {
+      if (task.isSnoozed) snoozedCnt += 1
+      else needsYouCnt += 1
+    } else if (task.status === 'waiting') waitingCnt += 1
     else if (task.status === 'done') doneCnt += 1
     else otherCnt += 1
   }
@@ -145,6 +152,7 @@ export function buildReviewMarkdown(
     lines.push(`| Visible Tasks | ${graph.visibleTaskCount} |`)
     lines.push(`| Running | ${workingCnt} |`)
     lines.push(`| Needs you | ${needsYouCnt} |`)
+    if (snoozedCnt > 0) lines.push(`| Snoozed | ${snoozedCnt} |`)
     lines.push(`| Waiting | ${waitingCnt} |`)
     lines.push(`| Done | ${doneCnt} |`)
     if (otherCnt > 0) lines.push(`| Other (Planned/Failed/Canceled) | ${otherCnt} |`)
@@ -156,6 +164,7 @@ export function buildReviewMarkdown(
     lines.push(`| 可见任务数 | ${graph.visibleTaskCount} |`)
     lines.push(`| 运行中 | ${workingCnt} |`)
     lines.push(`| 待拍板 | ${needsYouCnt} |`)
+    if (snoozedCnt > 0) lines.push(`| 延后提醒 | ${snoozedCnt} |`)
     lines.push(`| 等待中 | ${waitingCnt} |`)
     lines.push(`| 已完成 | ${doneCnt} |`)
     if (otherCnt > 0) lines.push(`| 其他（计划/失败/取消） | ${otherCnt} |`)
@@ -189,8 +198,14 @@ export function buildReviewMarkdown(
       const tg = snapshot.taskGraphs[task.taskId]
       const rootNode = tg?.nodes.find((n) => n.kind === 'item') ?? tg?.nodes[0]
       const numPrefix = task.itemNumber ? `#${task.itemNumber} ` : ''
+      const snoozeHeadingSuffix =
+        task.status === 'needs_you' && task.isSnoozed && typeof task.snoozedUntil === 'number'
+          ? isEn
+            ? ` [Snoozed until ${formatSnoozeUntilFull(task.snoozedUntil)}]`
+            : ` [延后至 ${formatSnoozeUntilFull(task.snoozedUntil)}]`
+          : ''
       lines.push(
-        `#### ${numPrefix}${escapeMdInline(task.title)} — ${statusLabel(task.status, locale)}`
+        `#### ${numPrefix}${escapeMdInline(task.title)} — ${statusLabel(task.status, locale)}${snoozeHeadingSuffix}`
       )
 
       const details: string[] = []
@@ -447,6 +462,10 @@ interface ExportThemePalette {
   needsYou: string
   needsYouSoft: string
   needsYouInk: string
+  snoozed: string
+  snoozedSoft: string
+  snoozedInk: string
+  snoozedBorder: string
   waiting: string
   waitingSoft: string
   waitingInk: string
@@ -492,6 +511,10 @@ function readExportPalette(): ExportThemePalette {
     needsYou: get('--st-needs-you', isLight ? '#d97706' : '#f59e0b'),
     needsYouSoft: get('--st-needs-you-soft', isLight ? '#fef7e6' : '#2a2215'),
     needsYouInk: get('--st-needs-you-ink', isLight ? '#b45309' : '#fbbf24'),
+    snoozed: get('--st-snoozed', isLight ? '#5b6d96' : '#93a8d8'),
+    snoozedSoft: get('--st-snoozed-soft', isLight ? '#f1f4fa' : '#1b2232'),
+    snoozedInk: get('--st-snoozed-ink', isLight ? '#3f4f73' : '#c2d2f4'),
+    snoozedBorder: get('--st-snoozed-border', isLight ? '#c4d0e6' : '#4a5a7a'),
     waiting: get('--st-waiting', isLight ? '#7c3aed' : '#a78bfa'),
     waitingSoft: get('--st-waiting-soft', isLight ? '#f4f0fe' : '#211c33'),
     waitingInk: get('--st-waiting-ink', isLight ? '#6d28d9' : '#c4b5fd'),
@@ -941,9 +964,11 @@ export function renderGraphToPngArrayBuffer(params: {
     ctx.strokeStyle =
       bot.status === 'working'
         ? palette.working
-        : bot.status === 'needs_you'
-          ? palette.needsYou
-          : palette.border
+        : bot.isSnoozedOnly
+          ? palette.snoozedBorder
+          : bot.status === 'needs_you'
+            ? palette.needsYou
+            : palette.border
     ctx.lineWidth = bot.status === 'working' ? 1.8 : 1.3
     if (bot.isIdle) ctx.setLineDash([4, 3])
     ctx.stroke()
@@ -953,12 +978,20 @@ export function renderGraphToPngArrayBuffer(params: {
     const avX = bot.x + 12
     const avY = bot.y + (bot.height - 32) / 2
     drawRoundedRect(ctx, avX, avY, 32, 32, 9)
-    ctx.fillStyle = bot.isIdle ? palette.mutedBg : palette.workingSoft
+    ctx.fillStyle = bot.isIdle
+      ? palette.mutedBg
+      : bot.isSnoozedOnly
+        ? palette.snoozedSoft
+        : palette.workingSoft
     ctx.fill()
-    ctx.strokeStyle = palette.border
+    ctx.strokeStyle = bot.isSnoozedOnly ? palette.snoozedBorder : palette.border
     ctx.lineWidth = 1
     ctx.stroke()
-    ctx.fillStyle = bot.isIdle ? palette.fgMuted : palette.workingInk
+    ctx.fillStyle = bot.isIdle
+      ? palette.fgMuted
+      : bot.isSnoozedOnly
+        ? palette.snoozedInk
+        : palette.workingInk
     ctx.font = `600 11px ${palette.fontMono}`
     ctx.textAlign = 'center'
     ctx.fillText(botInitials(bot.botName), avX + 16, avY + 16.5)
@@ -968,11 +1001,11 @@ export function renderGraphToPngArrayBuffer(params: {
     const infoX = avX + 41
     drawSemanticIconOnCanvas(
       ctx,
-      statusToIconId(bot.status),
+      bot.isSnoozedOnly ? 'status_snoozed' : statusToIconId(bot.status),
       infoX,
       bot.y + 19,
       12,
-      statusStrokeColor(bot.status, palette)
+      bot.isSnoozedOnly ? palette.snoozed : statusStrokeColor(bot.status, palette)
     )
 
     ctx.fillStyle = palette.fg
@@ -994,24 +1027,34 @@ export function renderGraphToPngArrayBuffer(params: {
   }
 
   // 3d. Column 2 Tasks
+  const exportNowMs = generatedAt ?? Date.now()
   for (const task of graph.tasks) {
     ctx.save()
-    const stColor = statusStrokeColor(task.status, palette)
+    const isTaskSnoozed =
+      task.status === 'needs_you' &&
+      Boolean(task.isSnoozed) &&
+      typeof task.snoozedUntil === 'number'
+    const stColor = isTaskSnoozed ? palette.snoozed : statusStrokeColor(task.status, palette)
     drawRoundedRect(ctx, task.x, task.y, task.width, task.height, 12)
-    ctx.fillStyle =
-      task.status === 'needs_you'
+    ctx.fillStyle = isTaskSnoozed
+      ? palette.snoozedSoft
+      : task.status === 'needs_you'
         ? palette.needsYouSoft
         : task.status === 'working'
           ? palette.workingSoft
           : palette.surface
     ctx.fill()
-    ctx.strokeStyle =
-      task.status === 'needs_you'
+    ctx.strokeStyle = isTaskSnoozed
+      ? task.isExpanded
+        ? palette.snoozed
+        : palette.snoozedBorder
+      : task.status === 'needs_you'
         ? palette.needsYou
         : task.isExpanded || task.status === 'working'
           ? palette.working
           : palette.border
-    ctx.lineWidth = task.status === 'needs_you' || task.status === 'working' ? 1.8 : 1.3
+    ctx.lineWidth =
+      !isTaskSnoozed && (task.status === 'needs_you' || task.status === 'working') ? 1.8 : 1.35
     ctx.stroke()
 
     // Left semantic accent stripe
@@ -1019,9 +1062,16 @@ export function renderGraphToPngArrayBuffer(params: {
     drawRoundedRect(ctx, task.x + 1, task.y + 6, 3.5, task.height - 12, 2)
     ctx.fill()
 
-    // Header row: semantic status icon, #num, status text, relative time
+    // Header row: semantic status icon, #num, status text or snooze pill
     const innerX = task.x + 13
-    drawSemanticIconOnCanvas(ctx, statusToIconId(task.status), innerX - 1, task.y + 12, 12, stColor)
+    drawSemanticIconOnCanvas(
+      ctx,
+      isTaskSnoozed ? 'status_snoozed' : statusToIconId(task.status),
+      innerX + 5,
+      task.y + 18,
+      12,
+      stColor
+    )
 
     const numTxt = task.itemNumber ? `#${task.itemNumber}` : t(locale, 'sessionBadge')
     ctx.fillStyle = palette.fg
@@ -1029,19 +1079,36 @@ export function renderGraphToPngArrayBuffer(params: {
     ctx.fillText(numTxt, innerX + 14, task.y + 18.5)
     const numW = ctx.measureText(numTxt).width
 
-    ctx.fillStyle = stColor
-    ctx.font = `500 10.8px ${palette.fontSans}`
-    ctx.fillText(statusLabel(task.status, locale), innerX + 20 + numW, task.y + 18.5)
+    if (isTaskSnoozed && task.snoozedUntil !== undefined) {
+      const snoozeLbl = formatSnoozeBadgeLabel(task.snoozedUntil, exportNowMs, locale)
+      ctx.font = `500 9.8px ${palette.fontMono}`
+      const maxBadgeW = Math.max(80, task.width - (numW + 40))
+      const clippedSnooze = truncateCanvasText(ctx, snoozeLbl, maxBadgeW - 12)
+      const sBadgeW = ctx.measureText(clippedSnooze).width + 12
+      const sBadgeX = task.x + task.width - 10 - sBadgeW
+      drawRoundedRect(ctx, sBadgeX, task.y + 9.5, sBadgeW, 18, 9)
+      ctx.fillStyle = palette.surface
+      ctx.fill()
+      ctx.strokeStyle = palette.snoozedBorder
+      ctx.lineWidth = 1
+      ctx.stroke()
+      ctx.fillStyle = palette.snoozedInk
+      ctx.fillText(clippedSnooze, sBadgeX + 6, task.y + 18.5)
+    } else {
+      ctx.fillStyle = stColor
+      ctx.font = `500 10.8px ${palette.fontSans}`
+      ctx.fillText(statusLabel(task.status, locale), innerX + 20 + numW, task.y + 18.5)
 
-    ctx.fillStyle = palette.fgMuted
-    ctx.font = `400 10.2px ${palette.fontSans}`
-    ctx.textAlign = 'right'
-    ctx.fillText(
-      formatRelativeTime(task.updatedAt, generatedAt ?? Date.now(), locale),
-      task.x + task.width - 11,
-      task.y + 18.5
-    )
-    ctx.textAlign = 'left'
+      ctx.fillStyle = palette.fgMuted
+      ctx.font = `400 10.2px ${palette.fontSans}`
+      ctx.textAlign = 'right'
+      ctx.fillText(
+        formatRelativeTime(task.updatedAt, exportNowMs, locale),
+        task.x + task.width - 11,
+        task.y + 18.5
+      )
+      ctx.textAlign = 'left'
+    }
 
     // Title (up to 2 lines)
     ctx.fillStyle = palette.fg
@@ -1407,19 +1474,21 @@ export function renderGraphToPngArrayBuffer(params: {
         } else {
           const q = item.node
           const qaStatus = q.qaStatus ?? (q.status === 'needs_you' ? 'pending' : 'answered')
+          const isSnoozedInnerQa = qaStatus === 'pending' && Boolean(q.isSnoozed)
           const roundCount = q.qaRounds?.length ?? q.eventCount ?? 1
           const compact = formatQaCompactLabel(qaStatus, roundCount, locale)
-          const label = compact.countText ? `${compact.text} ${compact.countText}` : compact.text
+          const baseLbl = isSnoozedInnerQa ? t(locale, 'snoozedStatusLabel') : compact.text
+          const label = compact.countText ? `${baseLbl} ${compact.countText}` : baseLbl
           ctx.font = `500 11.4px ${palette.fontSans}`
           const pw = Math.max(76, ctx.measureText(label).width + 26)
           const px = node.x + (node.width - pw) / 2
           drawRoundedRect(ctx, px, iy, pw, 26, 13)
-          ctx.fillStyle = palette.needsYouSoft
+          ctx.fillStyle = isSnoozedInnerQa ? palette.snoozedSoft : palette.needsYouSoft
           ctx.fill()
-          ctx.strokeStyle = palette.needsYou
+          ctx.strokeStyle = isSnoozedInnerQa ? palette.snoozedBorder : palette.needsYou
           ctx.lineWidth = 1.3
           ctx.stroke()
-          ctx.fillStyle = palette.needsYouInk
+          ctx.fillStyle = isSnoozedInnerQa ? palette.snoozedInk : palette.needsYouInk
           ctx.textAlign = 'center'
           ctx.fillText(label, px + pw / 2, iy + 13.5)
           ctx.textAlign = 'left'
@@ -1449,16 +1518,18 @@ export function renderGraphToPngArrayBuffer(params: {
 
     if (node.kind === 'qa') {
       const qaStatus = node.qaStatus ?? (node.status === 'needs_you' ? 'pending' : 'answered')
+      const isSnoozedQa = qaStatus === 'pending' && Boolean(node.isSnoozed)
       const roundCount = node.qaRounds?.length ?? node.eventCount ?? 1
       const compact = formatQaCompactLabel(qaStatus, roundCount, locale)
-      const label = compact.countText ? `${compact.text} ${compact.countText}` : compact.text
+      const baseLbl = isSnoozedQa ? t(locale, 'snoozedStatusLabel') : compact.text
+      const label = compact.countText ? `${baseLbl} ${compact.countText}` : baseLbl
       drawRoundedRect(ctx, node.x, node.y, node.width, node.height, node.height / 2)
-      ctx.fillStyle = palette.needsYouSoft
+      ctx.fillStyle = isSnoozedQa ? palette.snoozedSoft : palette.needsYouSoft
       ctx.fill()
-      ctx.strokeStyle = palette.needsYou
-      ctx.lineWidth = qaStatus === 'pending' ? 1.8 : 1.4
+      ctx.strokeStyle = isSnoozedQa ? palette.snoozedBorder : palette.needsYou
+      ctx.lineWidth = qaStatus === 'pending' && !isSnoozedQa ? 1.8 : 1.4
       ctx.stroke()
-      ctx.fillStyle = palette.needsYouInk
+      ctx.fillStyle = isSnoozedQa ? palette.snoozedInk : palette.needsYouInk
       ctx.font = `500 12px ${palette.fontSans}`
       ctx.textAlign = 'center'
       ctx.fillText(label, node.x + node.width / 2, node.y + node.height / 2 + 0.5)
@@ -1468,6 +1539,8 @@ export function renderGraphToPngArrayBuffer(params: {
     }
 
     // Standard chain node card (Worker, Subagent, Cross-Bot, PR/MR Link, Blocker)
+    const isSnoozedChain =
+      node.status === 'needs_you' && Boolean(node.isSnoozed) && typeof node.snoozedUntil === 'number'
     const isDashed = node.kind === 'subagent' || node.kind === 'cross_bot'
     const isIndexedSingleWorker =
       node.kind === 'worker' &&
@@ -1489,21 +1562,25 @@ export function renderGraphToPngArrayBuffer(params: {
               : palette.edgeQuestion
           : node.milestoneKind === 'link'
             ? palette.done
-            : node.status === 'needs_you'
-              ? palette.needsYou
-              : node.status === 'working'
-                ? palette.working
-                : palette.border)
+            : isSnoozedChain
+              ? palette.snoozedBorder
+              : node.status === 'needs_you'
+                ? palette.needsYou
+                : node.status === 'working'
+                  ? palette.working
+                  : palette.border)
 
     drawRoundedRect(ctx, node.x, node.y, node.width, node.height, 12)
     ctx.fillStyle =
       node.milestoneKind === 'link'
         ? palette.doneSoft
-        : node.status === 'needs_you'
-          ? palette.needsYouSoft
-          : node.status === 'working'
-            ? palette.workingSoft
-            : palette.surface
+        : isSnoozedChain
+          ? palette.snoozedSoft
+          : node.status === 'needs_you'
+            ? palette.needsYouSoft
+            : node.status === 'working'
+              ? palette.workingSoft
+              : palette.surface
     ctx.fill()
     ctx.strokeStyle = borderCol
     ctx.lineWidth = node.isCurrent ? 1.8 : 1.35
@@ -1563,11 +1640,11 @@ export function renderGraphToPngArrayBuffer(params: {
 
     drawSemanticIconOnCanvas(
       ctx,
-      statusToIconId(node.status),
+      isSnoozedChain ? 'status_snoozed' : statusToIconId(node.status),
       node.x + node.width - 23,
       node.y + 12,
       12,
-      statusStrokeColor(node.status, palette)
+      isSnoozedChain ? palette.snoozed : statusStrokeColor(node.status, palette)
     )
 
     // Title
@@ -1582,6 +1659,14 @@ export function renderGraphToPngArrayBuffer(params: {
       ctx.textAlign = 'right'
       ctx.fillText(formatDuration(node.durationMs), node.x + node.width - 12, node.y + node.height - 15)
       ctx.textAlign = 'left'
+    } else if (isSnoozedChain && node.snoozedUntil !== undefined) {
+      ctx.fillStyle = palette.snoozedInk
+      ctx.font = `500 10.2px ${palette.fontMono}`
+      ctx.fillText(
+        formatSnoozeBadgeLabel(node.snoozedUntil, exportNowMs, locale),
+        node.x + 12,
+        node.y + node.height - 15
+      )
     } else if (node.milestoneKind === 'link' && node.links.length > 0) {
       const lbl =
         locale === 'en'
@@ -1619,6 +1704,7 @@ export function renderGraphToPngArrayBuffer(params: {
   const legendEntries: Array<{ icon: SemanticIconId; color: string; label: string }> = [
     { icon: 'status_working', color: palette.working, label: statusLabel('working', locale) },
     { icon: 'event_decision_seal', color: palette.needsYou, label: nodeKindLabel('qa', undefined, undefined, locale) },
+    { icon: 'status_snoozed', color: palette.snoozed, label: t(locale, 'snoozedLegendLabel') },
     { icon: 'event_worker_ask', color: theme === 'light' ? '#0d9488' : '#14b8a6', label: t(locale, 'workerAskAnswered') },
     { icon: 'event_mid_msg', color: theme === 'light' ? '#4f46e5' : '#818cf8', label: t(locale, 'midRunBadgePrefix') },
     { icon: 'node_pr_merge', color: palette.done, label: nodeKindLabel('milestone', 'link', undefined, locale) },

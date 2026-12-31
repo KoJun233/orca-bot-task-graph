@@ -1,20 +1,26 @@
 export interface DisplayPrefs {
   showCrossBotLines: boolean
-  autoCollapseSidebars: boolean
+  autoCollapseLeftSidebar: boolean
+  showInlineGlossaryHints: boolean
+  showBottomLegend: boolean
 }
 
 export const DISPLAY_PREFS_STORAGE_KEY = 'btg.displayPrefs.v2'
-export const PREF_AUTO_COLLAPSE_SIDEBARS_STORAGE_KEY = 'pref.autoCollapseSidebars'
+export const PREF_AUTO_COLLAPSE_LEFT_SIDEBAR_STORAGE_KEY = 'pref.autoCollapseLeftSidebar'
 
 export const DEFAULT_DISPLAY_PREFS: Readonly<DisplayPrefs> = Object.freeze({
   showCrossBotLines: true,
-  autoCollapseSidebars: true
+  autoCollapseLeftSidebar: false,
+  showInlineGlossaryHints: false,
+  showBottomLegend: false
 })
 
 export function isDefaultDisplayPrefs(prefs: DisplayPrefs): boolean {
   return (
     prefs.showCrossBotLines === DEFAULT_DISPLAY_PREFS.showCrossBotLines &&
-    prefs.autoCollapseSidebars === DEFAULT_DISPLAY_PREFS.autoCollapseSidebars
+    prefs.autoCollapseLeftSidebar === DEFAULT_DISPLAY_PREFS.autoCollapseLeftSidebar &&
+    prefs.showInlineGlossaryHints === DEFAULT_DISPLAY_PREFS.showInlineGlossaryHints &&
+    prefs.showBottomLegend === DEFAULT_DISPLAY_PREFS.showBottomLegend
   )
 }
 
@@ -27,11 +33,26 @@ export function normalizeDisplayPrefs(raw: unknown): DisplayPrefs {
     typeof obj.showCrossBotLines === 'boolean'
       ? obj.showCrossBotLines
       : DEFAULT_DISPLAY_PREFS.showCrossBotLines
-  const autoCollapseSidebars: boolean =
-    typeof obj.autoCollapseSidebars === 'boolean'
-      ? obj.autoCollapseSidebars
-      : DEFAULT_DISPLAY_PREFS.autoCollapseSidebars
-  return { showCrossBotLines, autoCollapseSidebars }
+  // Intentionally ignore legacy v1.2.0 `autoCollapseSidebars` so upgrading users start with
+  // zero-flash default `false` until they explicitly opt into `autoCollapseLeftSidebar`.
+  const autoCollapseLeftSidebar: boolean =
+    typeof obj.autoCollapseLeftSidebar === 'boolean'
+      ? obj.autoCollapseLeftSidebar
+      : DEFAULT_DISPLAY_PREFS.autoCollapseLeftSidebar
+  const showInlineGlossaryHints: boolean =
+    typeof obj.showInlineGlossaryHints === 'boolean'
+      ? obj.showInlineGlossaryHints
+      : DEFAULT_DISPLAY_PREFS.showInlineGlossaryHints
+  const showBottomLegend: boolean =
+    typeof obj.showBottomLegend === 'boolean'
+      ? obj.showBottomLegend
+      : DEFAULT_DISPLAY_PREFS.showBottomLegend
+  return {
+    showCrossBotLines,
+    autoCollapseLeftSidebar,
+    showInlineGlossaryHints,
+    showBottomLegend
+  }
 }
 
 export function loadDisplayPrefs(

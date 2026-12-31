@@ -369,7 +369,7 @@ test('manifest keeps exact zero-new-permission contract and canvas HTML wires co
       keybindings: Array<{ key: string }>
     }
   }
-  assert.equal(manifest.version, '1.2.0')
+  assert.equal(manifest.version, '1.2.1')
   assert.equal(manifest.manifestVersion, 2)
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.license, 'MIT')

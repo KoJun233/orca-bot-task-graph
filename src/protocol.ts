@@ -7,7 +7,7 @@ export type WorkerGroupingMode = 'grouped' | 'flat'
 export type SpineWrapMode = 'none' | 'decision' | 'viewport'
 export type QaDisplayMode = 'compact' | 'expanded'
 
-export type FilterStatusKey = 'working' | 'needs_you' | 'waiting' | 'done'
+export type FilterStatusKey = 'working' | 'needs_you' | 'snoozed' | 'waiting' | 'done'
 export type FilterFeatureKey = 'has_mr' | 'has_cross_bot' | 'has_qa'
 
 export interface GraphFilterState {
@@ -287,6 +287,9 @@ export interface GraphNode {
   qaQuestionPreview?: string
   qaAnswerPreview?: string
   pendingDecision?: PendingDecision
+  snoozedUntil?: number
+  snoozedAt?: number
+  isSnoozed?: boolean
   triggeredByQaNodeId?: string
   triggeredByReplySummary?: string
   workerGroupKey?: string
@@ -408,6 +411,9 @@ export interface BotTaskBrief {
   crossBotCount: number
   crossBotKinds: CrossBotRelationKind[]
   hasMrLink: boolean
+  snoozedUntil?: number
+  snoozedAt?: number
+  isSnoozed?: boolean
   workspaceId?: string
   searchText?: string
 }
@@ -422,6 +428,7 @@ export interface BotSummary {
   status: NodeStatus
   workingCount: number
   needsYouCount: number
+  snoozedCount?: number
   waitingCount: number
   done24hCount: number
   visibleDoneCount: number
@@ -436,6 +443,7 @@ export interface GlobalMetrics {
   visibleTasks: number
   working: number
   needsYou: number
+  snoozed?: number
   waiting: number
   done24h: number
   totalNodes: number
@@ -453,6 +461,8 @@ export interface AttentionTask {
   status: NodeStatus
   hint: string
   updatedAt: number
+  snoozedUntil?: number
+  isSnoozed?: boolean
   workspaceId?: string
 }
 
@@ -502,6 +512,8 @@ export interface NodeDetailResult {
   gateInfo?: DecisionGateInfo
   automationInfo?: AutomationTriggerInfo
   remoteHost?: string
+  snoozedUntil?: number
+  snoozedAt?: number
   timeline?: TimelineEntry[]
 }
 
@@ -600,6 +612,8 @@ export interface BotGraphDocument {
   qaDisplay?: QaDisplayMode
   showCrossBotLines?: boolean
   showDisplaySettings?: boolean
+  showBottomLegend?: boolean
+  showInlineGlossaryHints?: boolean
   showFilterPopover?: boolean
   filterStatuses?: FilterStatusKey[]
   filterBotIds?: string[]

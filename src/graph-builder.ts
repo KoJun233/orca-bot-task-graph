@@ -51,6 +51,11 @@ import {
   pickDefaultTaskId
 } from './layout.ts'
 import {
+  formatSnoozeUntilFull,
+  isItemSnoozed,
+  resolveRemoteHost
+} from './shared/format.ts'
+import {
   classifyTaskWorkers,
   formatShortSessionId,
   resolveWorkerSessionKey,
@@ -421,6 +426,12 @@ function toTimelineEntry(ev: RawItemEvent, botNameMap: Map<string, string>): Tim
     summary = '更新任务信息'
   } else if (ev.kind === 'wait_ended') {
     summary = '等待条件解除'
+  } else if (ev.kind === 'snoozed') {
+    summary = '主人延后提醒'
+    const until = typeof data.until === 'number' && Number.isFinite(data.until) ? data.until : undefined
+    if (until !== undefined) {
+      detail = `延后至 ${formatSnoozeUntilFull(until)}`
+    }
   }
 
   return {
@@ -452,12 +463,14 @@ function isInTimeRange(
 function botOverallStatus(summary: {
   workingCount: number
   needsYouCount: number
+  snoozedCount: number
   waitingCount: number
   done24hCount: number
 }): NodeStatus {
   if (summary.workingCount > 0) return 'working'
   if (summary.needsYouCount > 0) return 'needs_you'
   if (summary.waitingCount > 0) return 'waiting'
+  if (summary.snoozedCount > 0) return 'needs_you'
   if (summary.done24hCount > 0) return 'done'
   return 'idle'
 }
@@ -803,17 +816,25 @@ export function buildGraphSnapshot(
   // Compute global metrics across ALL items (for accurate status bar regardless of view filter)
   let globalWorking = 0
   let globalNeedsYou = 0
+  let globalSnoozed = 0
   let globalWaiting = 0
   let globalDone24h = 0
 
   const botCounts = new Map<
     string,
-    { workingCount: number; needsYouCount: number; waitingCount: number; done24hCount: number }
+    {
+      workingCount: number
+      needsYouCount: number
+      snoozedCount: number
+      waitingCount: number
+      done24hCount: number
+    }
   >()
   for (const bot of data.bots) {
     botCounts.set(bot.id, {
       workingCount: 0,
       needsYouCount: 0,
+      snoozedCount: 0,
       waitingCount: 0,
       done24hCount: 0
     })
@@ -823,16 +844,23 @@ export function buildGraphSnapshot(
     const counts = botCounts.get(item.ownerBotId) ?? {
       workingCount: 0,
       needsYouCount: 0,
+      snoozedCount: 0,
       waitingCount: 0,
       done24hCount: 0
     }
     botCounts.set(item.ownerBotId, counts)
+    const itemSnoozed = isItemSnoozed(item.status, item.snoozedUntil, nowMs)
     if (item.status === 'working') {
       globalWorking += 1
       counts.workingCount += 1
     } else if (item.status === 'needs_you') {
-      globalNeedsYou += 1
-      counts.needsYouCount += 1
+      if (itemSnoozed) {
+        globalSnoozed += 1
+        counts.snoozedCount += 1
+      } else {
+        globalNeedsYou += 1
+        counts.needsYouCount += 1
+      }
     } else if (item.status === 'waiting') {
       globalWaiting += 1
       counts.waitingCount += 1
@@ -843,19 +871,29 @@ export function buildGraphSnapshot(
   }
 
   // Select visible items for the chosen time range (generous limits for scrollable L1 card wall!)
+  // NOTE: status === 'needs_you' (both immediate and snoozed) is ALWAYS included in active / active_24h
+  // regardless of how old `last_activity_at` is!
   const maxVisibleItems =
     range === 'all' ? 250 : range === '30d' ? 200 : range === '7d' ? 150 : 80
   const visibleItems = data.items
     .filter((item) => {
+      if (item.status === 'needs_you') return true
       const ts = Math.max(item.lastActivityAt, item.updatedAt, item.closedAt ?? 0)
       return isInTimeRange(item.status, ts, range, nowMs)
     })
     .sort((a, b) => {
-      const rank = (s: RawItem['status']) =>
-        s === 'needs_you' ? 0 : s === 'working' ? 1 : s === 'waiting' ? 2 : s === 'planned' ? 3 : 4
-      const rDiff = rank(a.status) - rank(b.status)
+      const rank = (it: RawItem) => {
+        if (it.status === 'needs_you') {
+          return isItemSnoozed(it.status, it.snoozedUntil, nowMs) ? 2 : 0
+        }
+        if (it.status === 'working') return 1
+        if (it.status === 'waiting') return 3
+        if (it.status === 'planned') return 4
+        return 5
+      }
+      const rDiff = rank(a) - rank(b)
       if (rDiff !== 0) return rDiff
-      return b.lastActivityAt - a.lastActivityAt
+      return Math.max(b.lastActivityAt, b.updatedAt) - Math.max(a.lastActivityAt, a.updatedAt)
     })
     .slice(0, maxVisibleItems)
 
@@ -1214,9 +1252,7 @@ export function buildGraphSnapshot(
 
     // P1-7: Remote host & decision gate metadata
     const remoteRec = remoteByDispatchId.get(dispatch.dispatchId)
-    const remoteHost =
-      remoteRec?.environmentId ??
-      (dispatch.hostScope && dispatch.hostScope !== 'local' ? dispatch.hostScope : undefined)
+    const remoteHost = resolveRemoteHost(remoteRec?.environmentId, dispatch.hostScope)
     if (remoteHost) searchTokens.push(remoteHost, 'remote', '远程')
 
     const stepGate = gateByTaskId.get(dispatch.taskId)
@@ -1567,7 +1603,13 @@ export function buildGraphSnapshot(
     const hasMrPrLink = externalLinks.some(isMrPrLink)
 
     const taskId = `item:${item.uid}`
+    const itemIsSnoozed = isItemSnoozed(item.status, item.snoozedUntil, nowMs)
+    const snoozedUntil = itemIsSnoozed ? item.snoozedUntil : undefined
+    const snoozedAt = itemIsSnoozed ? item.snoozedAt : undefined
     const searchTokens: string[] = [botName, `#${item.number}`, item.title]
+    if (itemIsSnoozed && snoozedUntil !== undefined) {
+      searchTokens.push('延后', '延后提醒', 'snoozed', formatSnoozeUntilFull(snoozedUntil))
+    }
     for (const lnk of externalLinks) {
       searchTokens.push(lnk.label)
       searchTokens.push(truncateText(lnk.ref, 200))
@@ -1619,6 +1661,13 @@ export function buildGraphSnapshot(
       links: externalLinks,
       timeline,
       eventCount: events.length,
+      ...(itemIsSnoozed && snoozedUntil !== undefined
+        ? {
+            isSnoozed: true,
+            snoozedUntil,
+            ...(snoozedAt !== undefined ? { snoozedAt } : {})
+          }
+        : {}),
       layer: 0,
       x: 0,
       y: 0,
@@ -1640,6 +1689,13 @@ export function buildGraphSnapshot(
       crossBotCount: 0,
       crossBotKinds: [],
       hasMrLink: hasMrPrLink,
+      ...(itemIsSnoozed && snoozedUntil !== undefined
+        ? {
+            isSnoozed: true,
+            snoozedUntil,
+            ...(snoozedAt !== undefined ? { snoozedAt } : {})
+          }
+        : {}),
       workspaceId: bot?.workspaceId
     }
 
@@ -2046,6 +2102,11 @@ export function buildGraphSnapshot(
         if (pendingNode.pendingDecision) {
           rootNode.pendingDecision = { ...pendingNode.pendingDecision }
         }
+        if (itemIsSnoozed && snoozedUntil !== undefined) {
+          pendingNode.isSnoozed = true
+          pendingNode.snoozedUntil = snoozedUntil
+          if (snoozedAt !== undefined) pendingNode.snoozedAt = snoozedAt
+        }
         addTaskNode(tb, pendingNode)
         addTaskEdge(tb, {
           id: `edge:${prevId}->${nyId}`,
@@ -2094,6 +2155,13 @@ export function buildGraphSnapshot(
           workspaceId: bot?.workspaceId,
           summary: note,
           pendingDecision: fallbackDecision,
+          ...(itemIsSnoozed && snoozedUntil !== undefined
+            ? {
+                isSnoozed: true,
+                snoozedUntil,
+                ...(snoozedAt !== undefined ? { snoozedAt } : {})
+              }
+            : {}),
           links: [],
           timeline: timeline.filter((t) => t.at >= at - 10 * 60_000).slice(-6),
           eventCount: Math.max(1, needsYouEvents.length),
@@ -2113,7 +2181,10 @@ export function buildGraphSnapshot(
       }
       tb.spineIds.push(nyId)
       spineLayer += 1
-      activeBlockerLabel = '待拍板'
+      activeBlockerLabel =
+        itemIsSnoozed && snoozedUntil !== undefined
+          ? `延后至 ${formatSnoozeUntilFull(snoozedUntil)}`
+          : '待拍板'
     } else if (itemPendingGate && !rootNode.pendingDecision) {
       rootNode.pendingDecision = {
         itemNumber: item.number,
@@ -2473,6 +2544,9 @@ export function buildGraphSnapshot(
         status: item.status,
         hint: currentStepLabel || latestStatusNote || latestCommentText || item.status,
         updatedAt: item.lastActivityAt,
+        ...(itemIsSnoozed && snoozedUntil !== undefined
+          ? { isSnoozed: true, snoozedUntil }
+          : {}),
         workspaceId: bot?.workspaceId
       })
     }
@@ -2933,51 +3007,99 @@ export function buildGraphSnapshot(
       }
     }
 
-    // Attach outgoing cross-bot / same-bot cross-chat branch node onto source TaskGraph
+    // Record outgoing cross-Bot links on source Task root (for right inspector drawer + card badges)
+    // and only emit in-tree branch cards for same-Bot cross-chat (which does not appear in the left corridor).
     if (ce.fromTaskId && taskBuilds.has(ce.fromTaskId)) {
       const tb = taskBuilds.get(ce.fromTaskId)!
-      const parentNodeId =
-        ce.fromNodeId && tb.nodeMap.has(ce.fromNodeId) ? ce.fromNodeId : tb.taskId
-      const branchKey = `${ce.fromTaskId}|${parentNodeId}|${ce.toBotId}|${ce.kind}`
-      const fromBotName = botNameMap.get(ce.fromBotId) ?? ce.fromBotId.slice(0, 6)
       const toBotName = botNameMap.get(ce.toBotId) ?? ce.toBotId.slice(0, 6)
-      const tlItem: TimelineEntry = {
-        id: `cross:${ce.fromBotId}:${ce.toBotId}:${ce.at}`,
-        kind: ce.kind,
-        actorLabel: ce.isSameBotCrossChat ? `${fromBotName} · 跨会话` : `${fromBotName} → ${toBotName}`,
-        summary: ce.subject,
-        detail: ce.bodyPreview,
-        at: ce.at
-      }
+      const targetTb = ce.toTaskId ? taskBuilds.get(ce.toTaskId) : undefined
 
-      const existingBranch = taskCrossBranchMap.get(branchKey)
-      if (existingBranch) {
-        existingBranch.count += 1
-        existingBranch.timeline.push(tlItem)
-        if (ce.replyStatus === 'pending') {
-          existingBranch.replyStatus = 'pending'
-        } else if (ce.replyStatus === 'answered' && !existingBranch.replyStatus) {
-          existingBranch.replyStatus = 'answered'
-        }
-        if (ce.at >= existingBranch.latestAt) {
-          existingBranch.latestAt = ce.at
-          existingBranch.latestSubject = ce.subject
-          if (ce.toTaskId) existingBranch.toTaskId = ce.toTaskId
-          if (ce.replyStatus) existingBranch.replyStatus = ce.replyStatus
-        }
-      } else {
-        taskCrossBranchMap.set(branchKey, {
-          taskId: ce.fromTaskId,
-          parentNodeId,
-          toBotId: ce.toBotId,
-          toTaskId: ce.toTaskId,
+      if (ce.isSameBotCrossChat) {
+        const parentNodeId =
+          ce.fromNodeId && tb.nodeMap.has(ce.fromNodeId) ? ce.fromNodeId : tb.taskId
+        const branchKey = `${ce.fromTaskId}|${parentNodeId}|${ce.toBotId}|${ce.kind}`
+        const fromBotName = botNameMap.get(ce.fromBotId) ?? ce.fromBotId.slice(0, 6)
+        const tlItem: TimelineEntry = {
+          id: `cross:${ce.fromBotId}:${ce.toBotId}:${ce.at}`,
           kind: ce.kind,
-          count: 1,
-          latestSubject: ce.subject,
-          latestAt: ce.at,
-          ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {}),
-          timeline: [tlItem]
-        })
+          actorLabel: `${fromBotName} · 跨会话`,
+          summary: ce.subject,
+          detail: ce.bodyPreview,
+          at: ce.at
+        }
+
+        const existingBranch = taskCrossBranchMap.get(branchKey)
+        if (existingBranch) {
+          existingBranch.count += 1
+          existingBranch.timeline.push(tlItem)
+          if (ce.replyStatus === 'pending') {
+            existingBranch.replyStatus = 'pending'
+          } else if (ce.replyStatus === 'answered' && !existingBranch.replyStatus) {
+            existingBranch.replyStatus = 'answered'
+          }
+          if (ce.at >= existingBranch.latestAt) {
+            existingBranch.latestAt = ce.at
+            existingBranch.latestSubject = ce.subject
+            if (ce.toTaskId) existingBranch.toTaskId = ce.toTaskId
+            if (ce.replyStatus) existingBranch.replyStatus = ce.replyStatus
+          }
+        } else {
+          taskCrossBranchMap.set(branchKey, {
+            taskId: ce.fromTaskId,
+            parentNodeId,
+            toBotId: ce.toBotId,
+            toTaskId: ce.toTaskId,
+            kind: ce.kind,
+            count: 1,
+            latestSubject: ce.subject,
+            latestAt: ce.at,
+            ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {}),
+            timeline: [tlItem]
+          })
+        }
+      } else if (ce.fromBotId !== ce.toBotId) {
+        const sourceRoot = tb.nodeMap.get(tb.taskId)
+        if (sourceRoot) {
+          sourceRoot.crossLinks = sourceRoot.crossLinks ?? []
+          const resolvedPeerTaskId = targetTb?.taskId ?? ce.toTaskId
+          const existingOut = sourceRoot.crossLinks.find(
+            (cl) =>
+              cl.direction === 'outgoing' &&
+              cl.peerBotId === ce.toBotId &&
+              cl.kind === ce.kind &&
+              (cl.peerTaskId ?? '') === (resolvedPeerTaskId ?? '')
+          )
+          if (existingOut) {
+            existingOut.count += 1
+            if (ce.replyStatus === 'pending') {
+              existingOut.replyStatus = 'pending'
+            } else if (ce.replyStatus === 'answered' && !existingOut.replyStatus) {
+              existingOut.replyStatus = 'answered'
+            }
+            if (ce.at >= existingOut.at) {
+              existingOut.at = ce.at
+              existingOut.subject = ce.subject
+              if (resolvedPeerTaskId) existingOut.peerTaskId = resolvedPeerTaskId
+              if (targetTb?.itemNumber !== undefined) existingOut.peerTaskNumber = targetTb.itemNumber
+              if (targetTb?.title) existingOut.peerTaskTitle = targetTb.title
+              if (ce.replyStatus) existingOut.replyStatus = ce.replyStatus
+            }
+          } else {
+            sourceRoot.crossLinks.push({
+              direction: 'outgoing',
+              kind: ce.kind,
+              peerBotId: ce.toBotId,
+              peerBotName: toBotName,
+              peerTaskId: resolvedPeerTaskId,
+              peerTaskNumber: targetTb?.itemNumber,
+              peerTaskTitle: targetTb?.title,
+              subject: ce.subject,
+              count: 1,
+              at: ce.at,
+              ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {})
+            })
+          }
+        }
       }
 
       tb.brief.crossBotCount += 1
@@ -2994,18 +3116,28 @@ export function buildGraphSnapshot(
       const fromTb = ce.fromTaskId ? taskBuilds.get(ce.fromTaskId) : undefined
       if (targetRoot) {
         targetRoot.crossLinks = targetRoot.crossLinks ?? []
+        const resolvedPeerTaskId = fromTb?.taskId ?? ce.fromTaskId
         const existingIn = targetRoot.crossLinks.find(
           (cl) =>
             cl.direction === 'incoming' &&
             cl.peerBotId === ce.fromBotId &&
-            cl.kind === ce.kind
+            cl.kind === ce.kind &&
+            (cl.peerTaskId ?? '') === (resolvedPeerTaskId ?? '')
         )
         if (existingIn) {
           existingIn.count += 1
+          if (ce.replyStatus === 'pending') {
+            existingIn.replyStatus = 'pending'
+          } else if (ce.replyStatus === 'answered' && !existingIn.replyStatus) {
+            existingIn.replyStatus = 'answered'
+          }
           if (ce.at >= existingIn.at) {
             existingIn.at = ce.at
             existingIn.subject = ce.subject
-            if (ce.fromTaskId) existingIn.peerTaskId = ce.fromTaskId
+            if (resolvedPeerTaskId) existingIn.peerTaskId = resolvedPeerTaskId
+            if (fromTb?.itemNumber !== undefined) existingIn.peerTaskNumber = fromTb.itemNumber
+            if (fromTb?.title) existingIn.peerTaskTitle = fromTb.title
+            if (ce.replyStatus) existingIn.replyStatus = ce.replyStatus
           }
         } else {
           targetRoot.crossLinks.push({
@@ -3013,12 +3145,13 @@ export function buildGraphSnapshot(
             kind: ce.kind,
             peerBotId: ce.fromBotId,
             peerBotName: fromBotName,
-            peerTaskId: ce.fromTaskId,
+            peerTaskId: resolvedPeerTaskId,
             peerTaskNumber: fromTb?.itemNumber,
             peerTaskTitle: fromTb?.title,
             subject: ce.subject,
             count: 1,
-            at: ce.at
+            at: ce.at,
+            ...(ce.replyStatus ? { replyStatus: ce.replyStatus } : {})
           })
         }
       }
@@ -3029,7 +3162,8 @@ export function buildGraphSnapshot(
     }
   }
 
-  // Emit Task Cross-Bot Wake Branch Nodes strictly underneath their triggering parent node
+  // Emit in-tree branch cards only for same-Bot cross-chat (true cross-Bot handoff / sync_back /
+  // question already live in the left corridor, task card badges, and right inspector drawer).
   for (const br of taskCrossBranchMap.values()) {
     const tb = taskBuilds.get(br.taskId)
     if (!tb) continue
@@ -3262,13 +3396,19 @@ export function buildGraphSnapshot(
       const counts = botCounts.get(bot.id) ?? {
         workingCount: 0,
         needsYouCount: 0,
+        snoozedCount: 0,
         waitingCount: 0,
         done24hCount: 0
       }
       const items = (botTaskBriefs.get(bot.id) ?? []).sort((a, b) => {
-        const rank = (s: NodeStatus) =>
-          s === 'needs_you' ? 0 : s === 'working' ? 1 : s === 'waiting' ? 2 : s === 'planned' ? 3 : 4
-        const diff = rank(a.status) - rank(b.status)
+        const rank = (it: BotTaskBrief) => {
+          if (it.status === 'needs_you') return it.isSnoozed ? 2 : 0
+          if (it.status === 'working') return 1
+          if (it.status === 'waiting') return 3
+          if (it.status === 'planned') return 4
+          return 5
+        }
+        const diff = rank(a) - rank(b)
         return diff !== 0 ? diff : b.updatedAt - a.updatedAt
       })
       const visibleDoneCount = items.filter(
@@ -3284,6 +3424,7 @@ export function buildGraphSnapshot(
         status: botOverallStatus(counts),
         workingCount: counts.workingCount,
         needsYouCount: counts.needsYouCount,
+        ...(counts.snoozedCount > 0 ? { snoozedCount: counts.snoozedCount } : {}),
         waitingCount: counts.waitingCount,
         done24hCount: counts.done24hCount,
         visibleDoneCount,
@@ -3293,7 +3434,11 @@ export function buildGraphSnapshot(
     })
     .sort((a, b) => {
       const visActive = (x: BotSummary) =>
-        x.items.filter((it) => it.status === 'working' || it.status === 'needs_you').length
+        x.items.filter(
+          (it) => it.status === 'working' || (it.status === 'needs_you' && !it.isSnoozed)
+        ).length
+      const visSnoozed = (x: BotSummary) =>
+        x.items.filter((it) => it.status === 'needs_you' && it.isSnoozed).length
       const visWait = (x: BotSummary) =>
         x.items.filter((it) => it.status === 'waiting').length
       const score = (x: BotSummary) =>
@@ -3301,6 +3446,7 @@ export function buildGraphSnapshot(
         visActive(x) * 2_000 +
         x.needsYouCount * 1_000 +
         x.workingCount * 500 +
+        visSnoozed(x) * 300 +
         visWait(x) * 200 +
         x.totalVisibleItems * 10 +
         x.done24hCount
@@ -3308,24 +3454,28 @@ export function buildGraphSnapshot(
       return diff !== 0 ? diff : a.name.localeCompare(b.name, 'zh-CN')
     })
 
-  // Sort attention list: needs_you first, then working, then waiting, newest first
-  const attRank: Record<NodeStatus, number> = {
-    needs_you: 0,
-    working: 1,
-    waiting: 2,
-    failed: 3,
-    planned: 4,
-    done: 5,
-    canceled: 6,
-    idle: 7
+  // Sort attention list: immediate needs_you first, then working, then snoozed needs_you, then waiting
+  const attRank = (a: AttentionTask): number => {
+    if (a.status === 'needs_you') return a.isSnoozed ? 2 : 0
+    if (a.status === 'working') return 1
+    if (a.status === 'waiting') return 3
+    if (a.status === 'failed') return 4
+    if (a.status === 'planned') return 5
+    if (a.status === 'done') return 6
+    if (a.status === 'canceled') return 7
+    return 8
   }
   attention.sort((a, b) => {
-    const r = attRank[a.status] - attRank[b.status]
+    const r = attRank(a) - attRank(b)
     return r !== 0 ? r : b.updatedAt - a.updatedAt
   })
 
   const activeBots = bots.filter(
-    (b) => b.workingCount > 0 || b.needsYouCount > 0 || b.waitingCount > 0
+    (b) =>
+      b.workingCount > 0 ||
+      b.needsYouCount > 0 ||
+      (b.snoozedCount ?? 0) > 0 ||
+      b.waitingCount > 0
   ).length
   const visibleActiveBots = bots.filter((b) => b.totalVisibleItems > 0).length
 
@@ -3336,6 +3486,7 @@ export function buildGraphSnapshot(
     visibleTasks: taskOrder.length,
     working: globalWorking,
     needsYou: globalNeedsYou,
+    ...(globalSnoozed > 0 ? { snoozed: globalSnoozed } : {}),
     waiting: globalWaiting,
     done24h: globalDone24h,
     totalNodes,

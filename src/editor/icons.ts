@@ -17,6 +17,7 @@ export type SemanticIconId =
   // Status icons (replacing generic ● dots)
   | 'status_working'
   | 'status_needs_you'
+  | 'status_snoozed'
   | 'status_waiting'
   | 'status_done'
   | 'status_failed'
@@ -79,6 +80,14 @@ export const SEMANTIC_ICON_REGISTRY: Record<SemanticIconId, SemanticIconSpec> = 
     svgBody:
       '<path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" fill="currentColor" fill-opacity="0.16" stroke-width="1.55"/>' +
       '<path d="M8 5.2v3.1M8 10.6h.01" stroke-width="1.7"/>'
+  },
+  // Snoozed Needs-you: Calm open reminder clock dial with crisp top-right Z snooze fold
+  status_snoozed: {
+    id: 'status_snoozed',
+    svgBody:
+      '<path d="M12.5 9a4.9 4.9 0 1 1-4.8-5.5" fill="currentColor" fill-opacity="0.15" stroke-width="1.55"/>' +
+      '<path d="M7.7 6v2.6l1.8 1.1" stroke-width="1.55"/>' +
+      '<path d="M10.3 2.1h3.6l-3.6 3.5h3.6" stroke-width="1.55"/>'
   },
   // Waiting: Precision hourglass with top/bottom sand meniscus
   status_waiting: {
@@ -379,13 +388,14 @@ export function nodeToIconId(node: {
   crossKind?: CrossBotRelationKind
   workerRole?: WorkerRole
   isSubWorker?: boolean
+  isSnoozed?: boolean
 }): SemanticIconId {
   if (node.kind === 'item') return 'node_item'
   if (node.kind === 'worker') {
     if (node.isSubWorker) return 'node_subworker'
     return workerRoleToIconId(node.workerRole)
   }
-  if (node.kind === 'qa') return 'event_decision_seal'
+  if (node.kind === 'qa') return node.isSnoozed ? 'status_snoozed' : 'event_decision_seal'
   if (node.kind === 'subagent') return 'node_subagent'
   if (node.kind === 'cross_bot') {
     if (node.crossKind === 'cross_chat') return 'cross_chat'
@@ -396,7 +406,7 @@ export function nodeToIconId(node: {
   if (node.milestoneKind === 'link') return 'node_pr_merge'
   if (node.milestoneKind === 'automation') return 'trigger_automation'
   if (node.milestoneKind === 'gate') return 'trigger_gate'
-  if (node.milestoneKind === 'needs_you') return 'status_needs_you'
+  if (node.milestoneKind === 'needs_you') return node.isSnoozed ? 'status_snoozed' : 'status_needs_you'
   if (node.milestoneKind === 'waiting') return 'status_waiting'
   if (node.milestoneKind === 'summary') return 'node_summary'
   return 'status_done'
@@ -409,6 +419,7 @@ export function renderNodeIcon(
     crossKind?: CrossBotRelationKind
     workerRole?: WorkerRole
     isSubWorker?: boolean
+    isSnoozed?: boolean
   },
   size = 13.5
 ): string {
@@ -476,6 +487,22 @@ export function drawSemanticIconOnCanvas(
         ctx.moveTo(8, 10.6)
         ctx.lineTo(8.05, 10.6)
       }
+      ctx.stroke()
+      break
+    }
+    case 'status_snoozed': {
+      ctx.beginPath()
+      ctx.arc(7.7, 8.6, 4.9, 0.08, Math.PI * 1.5)
+      softFill()
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(7.7, 6)
+      ctx.lineTo(7.7, 8.6)
+      ctx.lineTo(9.5, 9.7)
+      ctx.moveTo(10.3, 2.1)
+      ctx.lineTo(13.9, 2.1)
+      ctx.lineTo(10.3, 5.6)
+      ctx.lineTo(13.9, 5.6)
       ctx.stroke()
       break
     }

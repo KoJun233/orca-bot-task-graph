@@ -510,18 +510,27 @@ test('Single-task 2D graphs denoise shells, preserve lifecycle + timeline, emit 
   assert.equal(tg101.nodes.some((n) => n.milestoneKind === 'needs_you'), false)
   assert.ok(tg101.lifecycle.some((s) => s.label.includes('历史拍板')))
 
-  // 2. Item 104 emits a `cross_bot_sync` (回传同步) branch to PlannerBot!
+  // 2. Item 104 omits redundant in-tree cross_bot child cards while keeping left corridor, card badge & drawer crossLinks!
   const tg104 = snap.taskGraphs['item:item-104']
   assert.ok(tg104)
-  const syncNode104 = tg104.nodes.find((n) => n.kind === 'cross_bot' && n.crossKind === 'sync_back')
-  assert.ok(syncNode104, 'Expected 回传同步 cross_bot node on #104')
-  assert.equal(syncNode104.badge, '回传同步')
-  assert.ok(
-    tg104.edges.some((e) => e.kind === 'cross_bot_sync' && e.label?.includes('回传同步')),
-    'Expected cross_bot_sync edge labeled 回传同步 on #104'
+  assert.equal(
+    tg104.nodes.some((n) => n.kind === 'cross_bot'),
+    false,
+    '#104 must NOT emit redundant cross_bot child cards underneath the expanded item'
   )
+  assert.equal(
+    tg104.edges.some((e) => e.kind === 'cross_bot_sync' || e.kind === 'cross_bot_handoff' || e.kind === 'cross_bot_question'),
+    false,
+    '#104 must NOT emit redundant in-tree cross-Bot branch edges'
+  )
+  const root104 = tg104.nodes.find((n) => n.id === 'item:item-104')
+  const outSync104 = root104?.crossLinks?.find((cl) => cl.direction === 'outgoing' && cl.kind === 'sync_back')
+  assert.ok(outSync104, 'Expected outgoing sync_back link preserved on #104 root for right inspector drawer')
+  assert.equal(outSync104.peerBotName, 'PlannerBot')
+  const brief104 = snap.bots.flatMap((b) => b.items).find((it) => it.taskId === 'item:item-104')
+  assert.ok(brief104 && brief104.crossBotCount >= 1 && brief104.crossBotKinds.includes('sync_back'))
 
-  // 3. Item 102 upgrades active needs_you blocker to pending Q&A node + keeps outgoing 派发 branch
+  // 3. Item 102 upgrades active needs_you blocker to pending Q&A node; outgoing 派发 lives on drawer crossLinks + left corridor (no redundant child card)
   const tg102 = snap.taskGraphs['item:item-102']
   assert.ok(tg102)
   const pending102 = tg102.nodes.find((n) => n.milestoneKind === 'needs_you' && n.isCurrent)
@@ -530,13 +539,21 @@ test('Single-task 2D graphs denoise shells, preserve lifecycle + timeline, emit 
   assert.equal(pending102.qaStatus, 'pending')
   assert.ok(pending102.qaQuestionPreview?.includes('4 个新增配置字段'))
   assert.equal(pending102.qaAnswerPreview, '等待你的决策回复...')
-  assert.ok(tg102.nodes.find((n) => n.kind === 'cross_bot' && n.crossKind === 'handoff'))
+  assert.equal(tg102.nodes.some((n) => n.kind === 'cross_bot'), false)
+  const root102 = tg102.nodes.find((n) => n.id === 'item:item-102')
+  assert.ok(root102?.crossLinks?.some((cl) => cl.direction === 'outgoing' && cl.kind === 'handoff'))
+  const brief102 = snap.bots.flatMap((b) => b.items).find((it) => it.taskId === 'item:item-102')
+  assert.ok(brief102 && brief102.crossBotKinds.includes('handoff'))
 
-  // 4. Item 103 keeps active waiting blocker + outgoing 问询 branch
+  // 4. Item 103 keeps active waiting blocker; outgoing 问询 lives on drawer crossLinks + left corridor (no redundant child card)
   const tg103 = snap.taskGraphs['item:item-103']
   assert.ok(tg103)
   assert.ok(tg103.nodes.find((n) => n.milestoneKind === 'waiting' && n.isCurrent))
-  assert.ok(tg103.nodes.find((n) => n.kind === 'cross_bot' && n.crossKind === 'question'))
+  assert.equal(tg103.nodes.some((n) => n.kind === 'cross_bot'), false)
+  const root103 = tg103.nodes.find((n) => n.id === 'item:item-103')
+  assert.ok(root103?.crossLinks?.some((cl) => cl.direction === 'outgoing' && cl.kind === 'question'))
+  const brief103 = snap.bots.flatMap((b) => b.items).find((it) => it.taskId === 'item:item-103')
+  assert.ok(brief103 && brief103.crossBotKinds.includes('question'))
 
   // 5. Item 105 lightweight fallback summary node
   const tg105 = snap.taskGraphs['item:item-105']

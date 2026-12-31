@@ -188,8 +188,13 @@ export function minimapPointToCamera(
   }
 }
 
-function minimapFillForStatus(status: NodeStatus, isIdle = false): string {
+function minimapFillForStatus(
+  status: NodeStatus,
+  isIdle = false,
+  isSnoozed = false
+): string {
   if (isIdle || status === 'idle') return 'var(--btg-fg-muted)'
+  if (status === 'needs_you' && isSnoozed) return 'var(--st-snoozed)'
   switch (status) {
     case 'working':
       return 'var(--st-working)'
@@ -243,7 +248,7 @@ export function renderMinimapSvg(
 
   // Column 1 Bots
   for (const b of graph.bots) {
-    const fill = minimapFillForStatus(b.status, b.isIdle)
+    const fill = minimapFillForStatus(b.status, b.isIdle, b.isSnoozedOnly)
     const opacity = b.isIdle ? '0.26' : '0.68'
     parts.push(
       `<rect class="mm-node mm-bot" x="${projX(b.x)}" y="${projY(b.y)}" width="${projSize(b.width, 6)}" height="${projSize(b.height, 3.5)}" rx="2" fill="${fill}" opacity="${opacity}" />`
@@ -252,7 +257,7 @@ export function renderMinimapSvg(
 
   // Column 2 Tasks
   for (const t of graph.tasks) {
-    const fill = minimapFillForStatus(t.status)
+    const fill = minimapFillForStatus(t.status, false, Boolean(t.isSnoozed))
     const opacity = t.isExpanded ? '0.92' : '0.58'
     parts.push(
       `<rect class="mm-node mm-task" x="${projX(t.x)}" y="${projY(t.y)}" width="${projSize(t.width, 7)}" height="${projSize(t.height, 4)}" rx="2" fill="${fill}" opacity="${opacity}" />`
@@ -263,7 +268,9 @@ export function renderMinimapSvg(
   for (const cn of graph.chainNodes) {
     const fill =
       cn.node.kind === 'qa'
-        ? 'var(--st-needs-you)'
+        ? cn.node.isSnoozed
+          ? 'var(--st-snoozed)'
+          : 'var(--st-needs-you)'
         : cn.node.kind === 'subagent'
           ? 'var(--edge-subagent)'
           : cn.node.kind === 'cross_bot'
@@ -272,7 +279,7 @@ export function renderMinimapSvg(
               : cn.node.crossKind === 'sync_back'
                 ? 'var(--edge-sync)'
                 : 'var(--edge-question)'
-            : minimapFillForStatus(cn.node.status)
+            : minimapFillForStatus(cn.node.status, false, Boolean(cn.node.isSnoozed))
     const rx = cn.node.kind === 'qa' ? '3' : '2'
     parts.push(
       `<rect class="mm-node mm-chain" x="${projX(cn.x)}" y="${projY(cn.y)}" width="${projSize(cn.width, 4)}" height="${projSize(cn.height, 3)}" rx="${rx}" fill="${fill}" opacity="0.82" />`

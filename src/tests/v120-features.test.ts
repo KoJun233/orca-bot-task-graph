@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
@@ -15,8 +16,12 @@ import {
   isDefaultDisplayPrefs,
   normalizeDisplayPrefs
 } from '../editor/display-prefs.ts'
-import { classifyCanvasShortcut } from '../editor/shortcuts.ts'
-import { createSidebarZenController } from '../editor/sidebar-zen.ts'
+import { classifyCanvasShortcut, pickNextAttentionTask } from '../editor/shortcuts.ts'
+import { renderLegendBarHtml } from '../editor/tooltip-ui.ts'
+import {
+  createSidebarZenController,
+  type SidebarZenViewState
+} from '../editor/sidebar-zen.ts'
 import { buildReviewMarkdown } from '../editor/export.ts'
 import { computeWheelCameraAction, isScrollableOverlayTarget, normalizeWheelDeltas } from '../editor/wheel-nav.ts'
 import {
@@ -29,6 +34,7 @@ import {
 import { buildGraphSnapshot } from '../graph-builder.ts'
 import {
   buildDisplayTaskGraph,
+  computeFilterOptionCounts,
   computeWorkerContainerHeight,
   foldWorkerContainerItems,
   L2_HANDOFF_CONTAINER_WIDTH,
@@ -39,8 +45,18 @@ import {
 import type { CollectedData } from '../collector.ts'
 import type { GraphEdge, GraphNode, SidebarSide, TaskGraph, WorkerContainerItem } from '../protocol.ts'
 import {
+  formatSnoozeBadgeLabel,
+  formatSnoozeHoverTitle,
+  formatSnoozeUntilCompact,
+  formatSnoozeUntilFull,
+  isItemSnoozed,
+  parseRemoteHostScope,
+  resolveRemoteHost
+} from '../shared/format.ts'
+import {
   formatDecisionSuccessMessage,
   formatSingleSessionCountLabel,
+  formatTopbarStats,
   formatWorkerFoldPillLabel
 } from '../shared/i18n.ts'
 import {
@@ -450,12 +466,36 @@ test('Collector & graph builder expose full PendingDecision metadata (options, d
   assert.equal(w2?.pendingDecision?.options[0]?.recommended, true)
 })
 
-test('Sidebar Zen idempotent controller self-verifies width, reverts mistakenly opened sides, guards re-entrancy, and toggles with Z', async () => {
-  // Display prefs default & normalization
-  assert.equal(DEFAULT_DISPLAY_PREFS.autoCollapseSidebars, true)
-  assert.equal(isDefaultDisplayPrefs({ showCrossBotLines: true, autoCollapseSidebars: true }), true)
-  assert.equal(isDefaultDisplayPrefs({ showCrossBotLines: true, autoCollapseSidebars: false }), false)
-  assert.equal(normalizeDisplayPrefs({ showCrossBotLines: false }).autoCollapseSidebars, true)
+test('Zero-flash Sidebar Zen controller defaults off (even with legacy v1.2.0 cache), toggles left once without probe/revert, respects viewState, and switches cleanly with Z', async () => {
+  // 1. Default display prefs & v1.2.0 legacy migration: autoCollapseLeftSidebar defaults to FALSE
+  //    even if localStorage still holds old `{ autoCollapseSidebars: true }` from v1.2.0!
+  assert.equal(DEFAULT_DISPLAY_PREFS.autoCollapseLeftSidebar, false)
+  assert.equal(DEFAULT_DISPLAY_PREFS.showInlineGlossaryHints, false)
+  assert.equal(DEFAULT_DISPLAY_PREFS.showBottomLegend, false)
+  assert.equal(
+    isDefaultDisplayPrefs({
+      showCrossBotLines: true,
+      autoCollapseLeftSidebar: false,
+      showInlineGlossaryHints: false,
+      showBottomLegend: false
+    }),
+    true
+  )
+  assert.equal(
+    isDefaultDisplayPrefs({
+      showCrossBotLines: true,
+      autoCollapseLeftSidebar: true,
+      showInlineGlossaryHints: false,
+      showBottomLegend: false
+    }),
+    false
+  )
+  assert.equal(
+    normalizeDisplayPrefs({ showCrossBotLines: false, autoCollapseSidebars: true })
+      .autoCollapseLeftSidebar,
+    false,
+    'Legacy v1.2.0 autoCollapseSidebars:true cache must NOT enable autoCollapseLeftSidebar'
+  )
 
   // Shortcut classification for Z (and editable input guard)
   assert.equal(classifyCanvasShortcut({ key: 'z', target: { tagName: 'BODY' } }), 'toggle_zen')
@@ -464,80 +504,127 @@ test('Sidebar Zen idempotent controller self-verifies width, reverts mistakenly 
   assert.equal(classifyCanvasShortcut({ key: 'z', target: { tagName: 'INPUT' } }), null)
   assert.equal(classifyCanvasShortcut({ key: 'z', metaKey: true, target: { tagName: 'BODY' } }), null)
 
-  // Simulate: left sidebar ALREADY CLOSED, right sidebar OPEN (320px wide)
-  const sidebarOpen: Record<SidebarSide, boolean> = { left: false, right: true }
-  const toggleLog: SidebarSide[] = []
-  const getWidth = () => 1600 - (sidebarOpen.left ? 260 : 0) - (sidebarOpen.right ? 320 : 0)
+  // 2. When default pref is OFF, opening the graph NEVER calls toggleSidebar (0 calls)
+  const defaultOpenLog: SidebarSide[] = []
+  const legacyPrefs = normalizeDisplayPrefs({ autoCollapseSidebars: true })
+  assert.equal(legacyPrefs.autoCollapseLeftSidebar, false)
+  if (legacyPrefs.autoCollapseLeftSidebar) {
+    defaultOpenLog.push('left')
+  }
+  assert.deepEqual(defaultOpenLog, [], 'Default/migrated open path must make 0 toggleSidebar calls')
 
+  // 3. When user explicitly opts in (`autoCollapseLeftSidebar = true`):
+  //    Non-full-width (`1600 - 1320 = 280 > 140`) toggles `left` EXACTLY ONCE — NEVER touches `right`,
+  //    NEVER triggers a second revert toggle!
+  const toggleLog: SidebarSide[] = []
+  let persistedViewState: SidebarZenViewState | null = null
   const zen = createSidebarZenController({
     toggleSidebar: async (side) => {
       toggleLog.push(side)
-      sidebarOpen[side] = !sidebarOpen[side]
       return { ok: true, side, ran: true }
     },
-    getViewportWidth: getWidth,
+    getViewportWidth: () => 1320,
     getOuterWidth: () => 1600,
-    waitForLayoutStable: async () => {}
+    getViewState: () => persistedViewState,
+    setViewState: (next) => {
+      persistedViewState = next
+    }
   })
 
-  // 1. autoCollapseBoth:
-  //    - left was closed -> toggle opened it (w shrank by 260) -> IMMEDIATELY reverted to closed!
-  //    - right was open -> toggle closed it (w grew by 320) -> recorded as collapsed!
-  const collapseRes = await zen.autoCollapseBoth()
+  const collapseRes = await zen.autoCollapseLeftOnOpen()
   assert.equal(collapseRes.skipped, false)
-  assert.deepEqual(collapseRes.revertedSides, ['left'])
-  assert.deepEqual(collapseRes.collapsedSides, ['right'])
-  assert.equal(sidebarOpen.left, false, 'Already-closed left sidebar must stay closed after revert')
-  assert.equal(sidebarOpen.right, false, 'Previously-open right sidebar must now be closed')
-  assert.deepEqual(toggleLog, ['left', 'left', 'right'])
+  assert.equal(collapseRes.collapsed, true)
+  assert.deepEqual(toggleLog, ['left'], 'Must toggle ONLY left sidebar ONCE (never right, never revert)')
   assert.equal(zen.isZenActive(), true)
+  assert.deepEqual(persistedViewState, { autoCollapsedLeft: true, zenActive: true })
 
-  // 2. Pressing Z restores the collapsed sidebar(s) cleanly
-  toggleLog.length = 0
-  const restoreRes = await zen.toggleZenMode()
-  assert.equal(restoreRes.action, 'restored')
-  assert.deepEqual(restoreRes.affectedSides, ['right'])
-  assert.equal(sidebarOpen.right, true)
-  assert.equal(sidebarOpen.left, false)
+  // Calling autoCollapseLeftOnOpen again in the same tab is skipped (0 calls)
+  const repeatRes = await zen.autoCollapseLeftOnOpen()
+  assert.equal(repeatRes.skipped, true)
+  assert.equal(repeatRes.reason, 'already_collapsed_tab')
+  assert.deepEqual(toggleLog, ['left'])
 
-  // 3. Pressing Z again collapses open sidebar(s) idempotently
-  const reCollapseRes = await zen.toggleZenMode()
-  assert.equal(reCollapseRes.action, 'collapsed')
-  assert.equal(sidebarOpen.left, false)
-  assert.equal(sidebarOpen.right, false)
-
-  // 4. Unchanged viewport (|wAfter - wBefore| <= 36) does NOT trigger duplicate toggle
-  const noChangeLog: SidebarSide[] = []
-  const staticZen = createSidebarZenController({
+  // 4. Reloading frame on tab switch with persisted viewState makes 0 toggle calls!
+  const reloadedLog: SidebarSide[] = []
+  const reloadedZen = createSidebarZenController({
     toggleSidebar: async (side) => {
-      noChangeLog.push(side)
+      reloadedLog.push(side)
+      return { ok: true, side, ran: true }
+    },
+    getViewportWidth: () => 1320,
+    getOuterWidth: () => 1600,
+    getViewState: () => persistedViewState,
+    setViewState: (next) => {
+      persistedViewState = next
+    }
+  })
+  const afterReloadRes = await reloadedZen.autoCollapseLeftOnOpen()
+  assert.equal(afterReloadRes.skipped, true)
+  assert.equal(afterReloadRes.reason, 'already_collapsed_tab')
+  assert.deepEqual(reloadedLog, [], 'Tab switch reload with persisted viewState must make 0 toggle calls')
+  assert.equal(reloadedZen.isZenActive(), true)
+
+  // 5. Pressing Z restores left sidebar with 1 single toggle (no revert, no right touch),
+  //    then pressing Z again collapses it with 1 single toggle!
+  const restoreRes = await reloadedZen.toggleZenMode()
+  assert.equal(restoreRes.skipped, false)
+  assert.equal(restoreRes.action, 'restored')
+  assert.equal(restoreRes.side, 'left')
+  assert.deepEqual(reloadedLog, ['left'])
+  assert.equal(reloadedZen.isZenActive(), false)
+
+  const reCollapseRes = await reloadedZen.toggleZenMode()
+  assert.equal(reCollapseRes.skipped, false)
+  assert.equal(reCollapseRes.action, 'collapsed')
+  assert.equal(reCollapseRes.side, 'left')
+  assert.deepEqual(reloadedLog, ['left', 'left'])
+  assert.equal(reloadedZen.isZenActive(), true)
+
+  // 6. Full-width (`outer - inner <= 140`) or isolated equal widths (`outer === inner`) make 0 toggle calls
+  const fullWidthLog: SidebarSide[] = []
+  const fullWidthZen = createSidebarZenController({
+    toggleSidebar: async (side) => {
+      fullWidthLog.push(side)
+      return { ok: true, side, ran: true }
+    },
+    getViewportWidth: () => 1520,
+    getOuterWidth: () => 1600
+  })
+  const fullRes = await fullWidthZen.autoCollapseLeftOnOpen()
+  assert.equal(fullRes.skipped, true)
+  assert.equal(fullRes.reason, 'full_width_or_unknown')
+  assert.deepEqual(fullWidthLog, [])
+
+  const equalWidthZen = createSidebarZenController({
+    toggleSidebar: async (side) => {
+      fullWidthLog.push(side)
       return { ok: true, side, ran: true }
     },
     getViewportWidth: () => 1280,
-    waitForLayoutStable: async () => {}
+    getOuterWidth: () => 1280
   })
-  const staticRes = await staticZen.autoCollapseBoth()
-  assert.deepEqual(staticRes.unchangedSides, ['left', 'right'])
-  assert.deepEqual(noChangeLog, ['left', 'right'])
+  const eqRes = await equalWidthZen.autoCollapseLeftOnOpen()
+  assert.equal(eqRes.skipped, true)
+  assert.equal(eqRes.reason, 'full_width_or_unknown')
+  assert.deepEqual(fullWidthLog, [])
 
-  // 5. Re-entrancy guard prevents concurrent overlapping toggle runs
+  // 7. Re-entrancy guard prevents overlapping toggles
   let releaseFirst!: () => void
   const blockingZen = createSidebarZenController({
-    toggleSidebar: async (side) => ({ ok: true, side, ran: true }),
-    getViewportWidth: () => 1280,
-    waitForLayoutStable: () =>
-      new Promise<void>((r) => {
-        releaseFirst = r
-      })
+    toggleSidebar: () =>
+      new Promise((resolveToggle) => {
+        releaseFirst = () => resolveToggle({ ok: true, side: 'left', ran: true })
+      }),
+    getViewportWidth: () => 1200,
+    getOuterWidth: () => 1600
   })
-  const firstRun = blockingZen.autoCollapseBoth()
-  const secondRun = await blockingZen.autoCollapseBoth()
+  const firstRun = blockingZen.toggleZenMode()
+  const secondRun = await blockingZen.toggleZenMode()
   assert.equal(secondRun.skipped, true)
   releaseFirst()
-  // Release second side wait too
-  await new Promise((r) => setTimeout(r, 0))
-  releaseFirst()
-  await firstRun
+  const firstDone = await firstRun
+  assert.equal(firstDone.skipped, false)
+  assert.equal(firstDone.action, 'collapsed')
 })
 
 test('submitDecision validates inputs strictly, blocks injection, resolves CLI path, and builds official execFile argv arrays', async () => {
@@ -684,7 +771,7 @@ test('submitDecision validates inputs strictly, blocks injection, resolves CLI p
   )
 })
 
-test('Worker RPCs toggleSidebar & submitDecision reuse existing 5 capabilities with zero refusals, and v1.2.0 manifest stays zero-new-permission', async () => {
+test('Worker RPCs toggleSidebar & submitDecision reuse existing 5 capabilities with zero refusals, and v1.2.1 manifest stays zero-new-permission', async () => {
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'orca-plugin.json'), 'utf8')) as {
     version: string
     description: string
@@ -695,8 +782,8 @@ test('Worker RPCs toggleSidebar & submitDecision reuse existing 5 capabilities w
       keybindings: Array<{ key: string }>
     }
   }
-  assert.equal(manifest.version, '1.2.0')
-  assert.equal(/read-only/i.test(manifest.description), false, 'v1.2.0 description must remove read-only wording')
+  assert.equal(manifest.version, '1.2.1')
+  assert.equal(/read-only/i.test(manifest.description), false, 'v1.2.1 description must remove read-only wording')
   assert.equal(manifest.execution, 'trusted-worker')
   assert.deepEqual(
     manifest.capabilities.map((c) => c.kind),
@@ -1623,9 +1710,20 @@ test('P0-1/2/3 & P1-5/6/7: midRunMessages, workerAsks, escalations, retries, rep
   assert.equal(autoNodes.length, 2)
   assert.ok(autoNodes.some((n) => n.automationInfo?.name === 'CI 夜间回归巡检'))
   assert.ok(autoNodes.some((n) => n.automationInfo?.kind === 'pr_watch' && n.automationInfo?.prSubject === 'org/gw#601'))
-  // P1-5 cross-bot replyStatus = answered + same-bot cross_chat without self-loop corridor!
+  // P1-5 cross-bot replyStatus = answered (corridor + drawer crossLinks, no redundant cross-bot child card) + same-bot cross_chat kept in-tree!
   assert.equal(snap.collaborations.length, 1, 'Same-bot cross_chat must NOT create a self-loop corridor arc')
   assert.equal(snap.collaborations[0].replyStatus, 'answered')
+  assert.equal(
+    tg.nodes.some((n) => n.kind === 'cross_bot' && n.crossKind !== 'cross_chat'),
+    false,
+    'Cross-Bot question/handoff/sync_back must NOT duplicate dashed child cards inside expanded TaskGraph'
+  )
+  const rootP0 = tg.nodes.find((n) => n.id === 'item:item-p0')
+  const outCrossLink = rootP0?.crossLinks?.find(
+    (cl) => cl.direction === 'outgoing' && cl.kind === 'question' && cl.peerBotId === 'bot-b'
+  )
+  assert.ok(outCrossLink, 'Expected outgoing cross-Bot link retained on Task root for right inspector drawer')
+  assert.equal(outCrossLink.replyStatus, 'answered')
   const crossChatNode = tg.nodes.find((n) => n.kind === 'cross_bot' && n.crossKind === 'cross_chat')
   assert.ok(crossChatNode, 'Expected dedicated cross_chat branch card for same-Bot distinct session')
   assert.equal(crossChatNode.replyStatus, 'pending')
@@ -1969,4 +2067,575 @@ test('IPC 1 MiB Stress Test: 260 tasks x multi-round x 4 KB bodies (>10 MB raw) 
   } finally {
     await worker.deactivate()
   }
+})
+
+test('Regression v1.2.1: JSON host_scope local never renders remote badge, while remote JSON & remote_dispatches extract friendly host names cleanly', () => {
+  // 1. Direct unit checks on parseRemoteHostScope & resolveRemoteHost
+  assert.equal(parseRemoteHostScope(undefined), undefined)
+  assert.equal(parseRemoteHostScope(''), undefined)
+  assert.equal(parseRemoteHostScope('local'), undefined)
+  assert.equal(parseRemoteHostScope(' LOCAL '), undefined)
+  assert.equal(parseRemoteHostScope('{"kind":"local","hostId":"local"}'), undefined)
+  assert.equal(parseRemoteHostScope('{"kind":"local","hostName":"my-macbook"}'), undefined)
+  assert.equal(parseRemoteHostScope('{"kind":"remote","hostId":"local"}'), undefined)
+  assert.equal(parseRemoteHostScope('{"kind":"local'), undefined, 'Malformed/truncated JSON must never leak to UI')
+  assert.equal(parseRemoteHostScope('{"kind":"remote"}'), undefined)
+  assert.equal(parseRemoteHostScope('{"kind":"remote","hostId":"gpu-node-02"}'), 'gpu-node-02')
+  assert.equal(
+    parseRemoteHostScope('{"kind":"ssh","environmentName":"Staging GPU","hostId":"ssh:stg-1"}'),
+    'Staging GPU'
+  )
+  assert.equal(parseRemoteHostScope('{"kind":"remote","hostName":"build-box-01"}'), 'build-box-01')
+  assert.equal(parseRemoteHostScope('{"kind":"remote","label":"Cloud Runner"}'), 'Cloud Runner')
+  assert.equal(
+    resolveRemoteHost('prod-gpu-02', '{"kind":"local","hostId":"local"}'),
+    'prod-gpu-02'
+  )
+  assert.equal(
+    resolveRemoteHost(undefined, '{"kind":"local","hostId":"local"}'),
+    undefined
+  )
+
+  // 2. End-to-end buildGraphSnapshot & worker resolveNodeDetailFromData verification
+  const now = Date.parse('2026-12-31T10:00:00.000Z')
+  const rawData: CollectedData = {
+    bots: [
+      { id: 'bot-a', name: 'DevBot', agent: 'codex', dirPath: '/tmp/bot-a', folderName: 'devbot' }
+    ],
+    items: [
+      {
+        uid: 'item-host',
+        number: 116,
+        ownerBotId: 'bot-a',
+        chatId: 'chat-a',
+        title: '验证本地与远程 host_scope 解析',
+        status: 'working',
+        createdAt: now - 30 * 60_000,
+        updatedAt: now - 60_000,
+        lastActivityAt: now - 60_000
+      }
+    ],
+    itemEvents: [],
+    itemLinks: [
+      { itemUid: 'item-host', kind: 'dispatch', ref: 'd-local-json', addedEvent: 1 },
+      { itemUid: 'item-host', kind: 'dispatch', ref: 'd-remote-json', addedEvent: 2 },
+      { itemUid: 'item-host', kind: 'dispatch', ref: 'd-remote-table', addedEvent: 3 }
+    ],
+    waitingAsks: [],
+    itemQaPairs: [],
+    dispatches: [
+      {
+        dispatchId: 'd-local-json',
+        runId: 'run-host',
+        taskId: 't-local-json',
+        title: '本地 Worker 实施',
+        taskStatus: 'done',
+        dispatchStatus: 'completed',
+        workerState: 'done',
+        assigneeOrcaSessionId: 'sess-local',
+        creatorOrcaSessionId: 'chat-a',
+        hostScope: '{"kind":"local","hostId":"local"}',
+        createdAt: now - 20 * 60_000,
+        completedAt: now - 15 * 60_000,
+        changedAt: now - 15 * 60_000
+      },
+      {
+        dispatchId: 'd-remote-json',
+        runId: 'run-host',
+        taskId: 't-remote-json',
+        title: '远程 GPU 训练验证',
+        taskStatus: 'done',
+        dispatchStatus: 'completed',
+        workerState: 'done',
+        assigneeOrcaSessionId: 'sess-remote-json',
+        creatorOrcaSessionId: 'chat-a',
+        hostScope: '{"kind":"remote","hostId":"gpu-node-02"}',
+        createdAt: now - 14 * 60_000,
+        completedAt: now - 10 * 60_000,
+        changedAt: now - 10 * 60_000
+      },
+      {
+        dispatchId: 'd-remote-table',
+        runId: 'run-host',
+        taskId: 't-remote-table',
+        title: '远端环境回归验收',
+        taskStatus: 'in_progress',
+        dispatchStatus: 'active',
+        workerState: 'working',
+        assigneeOrcaSessionId: 'sess-remote-table',
+        creatorOrcaSessionId: 'chat-a',
+        hostScope: '{"kind":"local","hostId":"local"}',
+        createdAt: now - 5 * 60_000,
+        changedAt: now - 60_000
+      }
+    ],
+    decisionGates: [],
+    midRunMessages: [],
+    workerAsks: [],
+    escalations: [],
+    remoteDispatches: [
+      {
+        dispatchId: 'd-remote-table',
+        environmentId: 'prod-eu-01',
+        taskId: 't-remote-table',
+        status: 'running'
+      }
+    ],
+    prWatches: [],
+    botWorks: [],
+    delegations: [],
+    crossMessages: [],
+    botRequestOutcomes: [],
+    repliedMessageIds: [],
+    sessions: [],
+    subagents: [],
+    sessionToBotId: { 'chat-a': 'bot-a' },
+    sourceStatus: {
+      botsOk: true,
+      itemsOk: true,
+      orchestrationOk: true,
+      botWorkOk: true,
+      sessionsOk: true,
+      warnings: []
+    }
+  }
+
+  const snap = buildGraphSnapshot(rawData, { range: 'active_24h', nowMs: now })
+  const tg = snap.taskGraphs['item:item-host']
+  assert.ok(tg)
+
+  const localWorker = tg.nodes.find((n) => n.id === 'worker:d-local-json')
+  const remoteJsonWorker = tg.nodes.find((n) => n.id === 'worker:d-remote-json')
+  const remoteTableWorker = tg.nodes.find((n) => n.id === 'worker:d-remote-table')
+  assert.ok(localWorker && remoteJsonWorker && remoteTableWorker)
+
+  assert.equal(localWorker.remoteHost, undefined, 'Local JSON host_scope MUST leave remoteHost undefined')
+  assert.equal(remoteJsonWorker.remoteHost, 'gpu-node-02')
+  assert.equal(remoteTableWorker.remoteHost, 'prod-eu-01')
+
+  // Worker on-demand getNodeDetail must agree identically
+  const localDetail = workerMod.resolveNodeDetailFromData(rawData, {
+    nodeId: 'worker:d-local-json',
+    dispatchId: 'd-local-json'
+  })
+  const remoteJsonDetail = workerMod.resolveNodeDetailFromData(rawData, {
+    nodeId: 'worker:d-remote-json',
+    dispatchId: 'd-remote-json'
+  })
+  const remoteTableDetail = workerMod.resolveNodeDetailFromData(rawData, {
+    nodeId: 'worker:d-remote-table',
+    dispatchId: 'd-remote-table'
+  })
+  assert.equal(localDetail.remoteHost, undefined)
+  assert.equal(remoteJsonDetail.remoteHost, 'gpu-node-02')
+  assert.equal(remoteTableDetail.remoteHost, 'prod-eu-01')
+})
+
+test('Feature v1.2.1: Snoozed Needs-You (items.snoozed_until) collection, legacy DB fallback, Active+24h visibility, formatting, filters & exports', async () => {
+  const now = new Date(2026, 11, 31, 10, 0, 0).getTime() // 2026-12-31 10:00 local
+  const crossYearUntil = new Date(2027, 0, 4, 10, 0, 0).getTime() // 2027-01-04 10:00 local
+  const sameYearUntil = new Date(2026, 11, 31, 18, 30, 0).getTime() // 2026-12-31 18:30 local
+  const expiredUntil = now - 60_000
+
+  // 1. Formatting: same-year compact vs cross-year full + bilingual badge & hover countdown
+  assert.equal(isItemSnoozed('needs_you', crossYearUntil, now), true)
+  assert.equal(isItemSnoozed('needs_you', expiredUntil, now), false)
+  assert.equal(isItemSnoozed('done', crossYearUntil, now), false)
+  assert.equal(formatSnoozeUntilFull(crossYearUntil), '2027-01-04 10:00')
+  assert.equal(formatSnoozeUntilCompact(crossYearUntil, now), '2027-01-04 10:00')
+  assert.equal(formatSnoozeUntilCompact(sameYearUntil, now), '12-31 18:30')
+  assert.equal(formatSnoozeBadgeLabel(crossYearUntil, now, 'zh-CN'), '延后至 2027-01-04 10:00')
+  assert.equal(formatSnoozeBadgeLabel(crossYearUntil, now, 'en'), 'Snoozed · 2027-01-04 10:00')
+  assert.equal(formatSnoozeBadgeLabel(sameYearUntil, now, 'zh-CN'), '延后至 12-31 18:30')
+  assert.ok(
+    formatSnoozeHoverTitle(crossYearUntil, now, 'zh-CN').includes('4 天后') &&
+      formatSnoozeHoverTitle(crossYearUntil, now, 'zh-CN').includes('2027-01-04 10:00')
+  )
+  assert.ok(
+    formatSnoozeHoverTitle(crossYearUntil, now, 'en').includes('in 4 days') &&
+      formatSnoozeHoverTitle(crossYearUntil, now, 'en').includes('2027-01-04 10:00')
+  )
+
+  // 2. Collector reads snoozed_until + snoozedAt AND degrades cleanly on legacy DBs without snoozed_until
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'btg-snooze-test-'))
+  try {
+    const botsDir = join(tmpRoot, 'bots')
+    const dataWithCol = join(tmpRoot, 'data-modern')
+    const dataLegacy = join(tmpRoot, 'data-legacy')
+    mkdirSync(join(botsDir, 'taskbot'), { recursive: true })
+    mkdirSync(dataWithCol, { recursive: true })
+    mkdirSync(dataLegacy, { recursive: true })
+    writeFileSync(
+      join(botsDir, 'taskbot', 'bot.json'),
+      JSON.stringify({ id: 'bot-task', name: 'TaskBot', agent: 'codex' })
+    )
+
+    const snoozedEventAt = now - 50 * 60_000
+    const dbModern = new DatabaseSync(join(dataWithCol, 'bot-items.sqlite'))
+    dbModern.exec(`
+      CREATE TABLE items (
+        uid TEXT PRIMARY KEY,
+        number INTEGER,
+        owner_bot_id TEXT,
+        chat_id TEXT,
+        title TEXT,
+        description TEXT,
+        done_means TEXT,
+        status TEXT,
+        close_note TEXT,
+        question_event INTEGER,
+        wait_event INTEGER,
+        snoozed_until INTEGER,
+        created_at INTEGER,
+        updated_at INTEGER,
+        closed_at INTEGER,
+        last_activity_at INTEGER
+      );
+      CREATE TABLE item_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_uid TEXT,
+        kind TEXT,
+        actor TEXT,
+        data TEXT,
+        created_at INTEGER
+      );
+      CREATE TABLE item_links (
+        item_uid TEXT,
+        kind TEXT,
+        ref TEXT,
+        added_event INTEGER
+      );
+      CREATE TABLE item_waiting_asks (
+        item_uid TEXT,
+        ask INTEGER,
+        at INTEGER
+      );
+    `)
+    dbModern
+      .prepare(
+        `INSERT INTO items (uid, number, owner_bot_id, chat_id, title, status, created_at, updated_at, last_activity_at, snoozed_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        'u-108',
+        108,
+        'bot-task',
+        'chat-task',
+        '待节后拍板方案',
+        'needs_you',
+        now - 72 * 3_600_000,
+        snoozedEventAt,
+        now - 50 * 3_600_000, // > 48h old last_activity_at!
+        crossYearUntil
+      )
+    dbModern
+      .prepare(
+        `INSERT INTO item_events (item_uid, kind, actor, data, created_at) VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        'u-108',
+        'snoozed',
+        '{"kind":"owner"}',
+        JSON.stringify({ until: crossYearUntil }),
+        snoozedEventAt
+      )
+    dbModern.close()
+
+    const modernCollected = await collectLocalBotData({
+      paths: {
+        botsDir,
+        botItemsDb: join(dataWithCol, 'bot-items.sqlite'),
+        orchestrationDb: join(dataWithCol, 'orchestration.db'),
+        botWorkDb: join(dataWithCol, 'bot-work.sqlite'),
+        agentSessionsDb: join(dataWithCol, 'agent-session-domain.db')
+      }
+    })
+    assert.equal(modernCollected.items.length, 1)
+    assert.equal(modernCollected.items[0].snoozedUntil, crossYearUntil)
+    assert.equal(modernCollected.items[0].snoozedAt, snoozedEventAt)
+
+    // Legacy DB lacking snoozed_until column must not throw and degrades gracefully
+    const dbLegacy = new DatabaseSync(join(dataLegacy, 'bot-items.sqlite'))
+    dbLegacy.exec(`
+      CREATE TABLE items (
+        uid TEXT PRIMARY KEY,
+        number INTEGER,
+        owner_bot_id TEXT,
+        chat_id TEXT,
+        title TEXT,
+        description TEXT,
+        done_means TEXT,
+        status TEXT,
+        close_note TEXT,
+        question_event INTEGER,
+        wait_event INTEGER,
+        created_at INTEGER,
+        updated_at INTEGER,
+        closed_at INTEGER,
+        last_activity_at INTEGER
+      );
+      CREATE TABLE item_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_uid TEXT,
+        kind TEXT,
+        actor TEXT,
+        data TEXT,
+        created_at INTEGER
+      );
+      CREATE TABLE item_links (
+        item_uid TEXT,
+        kind TEXT,
+        ref TEXT,
+        added_event INTEGER
+      );
+      CREATE TABLE item_waiting_asks (
+        item_uid TEXT,
+        ask INTEGER,
+        at INTEGER
+      );
+    `)
+    dbLegacy
+      .prepare(
+        `INSERT INTO items (uid, number, owner_bot_id, chat_id, title, status, created_at, updated_at, last_activity_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run('u-old', 42, 'bot-task', 'chat-task', '旧库任务', 'needs_you', now - 10_000, now - 5_000, now - 5_000)
+    dbLegacy.close()
+
+    const legacyCollected = await collectLocalBotData({
+      paths: {
+        botsDir,
+        botItemsDb: join(dataLegacy, 'bot-items.sqlite'),
+        orchestrationDb: join(dataLegacy, 'orchestration.db'),
+        botWorkDb: join(dataLegacy, 'bot-work.sqlite'),
+        agentSessionsDb: join(dataLegacy, 'agent-session-domain.db')
+      }
+    })
+    assert.equal(legacyCollected.items.length, 1)
+    assert.equal(legacyCollected.items[0].snoozedUntil, undefined)
+    assert.equal(legacyCollected.sourceStatus.itemsOk, true)
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+
+  // 3. Snapshot range retention, expired auto-recovery, stats separation, filters, drawer & exports
+  const rawData: CollectedData = {
+    bots: [
+      { id: 'bot-a', name: 'ReleaseBot', agent: 'codex', dirPath: '/tmp/a', folderName: 'a' },
+      { id: 'bot-b', name: 'SnoozeOnlyBot', agent: 'claude', dirPath: '/tmp/b', folderName: 'b' }
+    ],
+    items: [
+      {
+        uid: 'item-snoozed-old',
+        number: 108,
+        ownerBotId: 'bot-a',
+        chatId: 'chat-a',
+        title: '延后至节后拍板架构升级',
+        status: 'needs_you',
+        createdAt: now - 96 * 3_600_000,
+        updatedAt: now - 30 * 60_000,
+        lastActivityAt: now - 60 * 3_600_000, // 60h old (>24h), MUST still appear in active_24h & active!
+        snoozedUntil: crossYearUntil,
+        snoozedAt: now - 30 * 60_000
+      },
+      {
+        uid: 'item-expired',
+        number: 109,
+        ownerBotId: 'bot-a',
+        chatId: 'chat-a',
+        title: '到期恢复为常规待拍板',
+        status: 'needs_you',
+        createdAt: now - 72 * 3_600_000,
+        updatedAt: now - 5 * 60_000,
+        lastActivityAt: now - 48 * 3_600_000,
+        snoozedUntil: expiredUntil
+      },
+      {
+        uid: 'item-working',
+        number: 110,
+        ownerBotId: 'bot-a',
+        chatId: 'chat-a',
+        title: '正在执行中的回归任务',
+        status: 'working',
+        createdAt: now - 20 * 60_000,
+        updatedAt: now - 2 * 60_000,
+        lastActivityAt: now - 2 * 60_000
+      },
+      {
+        uid: 'item-snooze-only-bot',
+        number: 111,
+        ownerBotId: 'bot-b',
+        chatId: 'chat-b',
+        title: '仅延后提醒的待拍板事项',
+        status: 'needs_you',
+        createdAt: now - 80 * 3_600_000,
+        updatedAt: now - 45 * 60_000,
+        lastActivityAt: now - 55 * 3_600_000,
+        snoozedUntil: crossYearUntil,
+        snoozedAt: now - 45 * 60_000
+      }
+    ],
+    itemEvents: [
+      {
+        id: 1,
+        itemUid: 'item-snoozed-old',
+        kind: 'snoozed',
+        actor: '{"kind":"owner"}',
+        data: JSON.stringify({ until: crossYearUntil }),
+        createdAt: now - 30 * 60_000
+      }
+    ],
+    itemLinks: [],
+    waitingAsks: [],
+    itemQaPairs: [
+      {
+        itemUid: 'item-snoozed-old',
+        askEventId: '10',
+        askEventNum: 10,
+        askedAt: now - 60 * 3_600_000,
+        context: '',
+        prompts: ['是否将数据库迁移安排在节后窗口？'],
+        status: 'pending'
+      }
+    ],
+    dispatches: [],
+    decisionGates: [],
+    midRunMessages: [],
+    workerAsks: [],
+    escalations: [],
+    remoteDispatches: [],
+    prWatches: [],
+    botWorks: [],
+    delegations: [],
+    crossMessages: [],
+    botRequestOutcomes: [],
+    repliedMessageIds: [],
+    sessions: [],
+    subagents: [],
+    sessionToBotId: { 'chat-a': 'bot-a', 'chat-b': 'bot-b' },
+    sourceStatus: {
+      botsOk: true,
+      itemsOk: true,
+      orchestrationOk: true,
+      botWorkOk: true,
+      sessionsOk: true,
+      warnings: []
+    }
+  }
+
+  for (const range of ['active_24h', 'active'] as const) {
+    const snap = buildGraphSnapshot(rawData, { range, nowMs: now })
+    assert.ok(snap.taskGraphs['item:item-snoozed-old'], `Snoozed >48h item must be included in ${range}`)
+    assert.ok(snap.taskGraphs['item:item-expired'], `Expired snoozed item must be included in ${range}`)
+    assert.equal(snap.metrics.needsYou, 1, 'Only expired item #109 counts as immediate needsYou')
+    assert.equal(snap.metrics.snoozed, 2, 'Two active snoozed items (#108 & #111) counted separately')
+
+    const botA = snap.bots.find((b) => b.id === 'bot-a')!
+    const botB = snap.bots.find((b) => b.id === 'bot-b')!
+    assert.equal(botA.needsYouCount, 1)
+    assert.equal(botA.snoozedCount, 1)
+    assert.equal(botB.needsYouCount, 0)
+    assert.equal(botB.snoozedCount, 1)
+
+    const snoozedRoot = snap.taskGraphs['item:item-snoozed-old'].nodes.find((n) => n.kind === 'item')!
+    assert.equal(snoozedRoot.isSnoozed, true)
+    assert.equal(snoozedRoot.snoozedUntil, crossYearUntil)
+    const snoozedQa = snap.taskGraphs['item:item-snoozed-old'].nodes.find((n) => n.kind === 'qa')!
+    assert.equal(snoozedQa.isSnoozed, true)
+    assert.equal(snoozedQa.snoozedUntil, crossYearUntil)
+
+    const expiredRoot = snap.taskGraphs['item:item-expired'].nodes.find((n) => n.kind === 'item')!
+    assert.equal(expiredRoot.isSnoozed, undefined, 'Expired snooze automatically returns to immediate needs_you')
+  }
+
+  const snap = buildGraphSnapshot(rawData, { range: 'active_24h', nowMs: now })
+  const counts = computeFilterOptionCounts(snap)
+  assert.equal(counts.statuses.needs_you, 1)
+  assert.equal(counts.statuses.snoozed, 2)
+  assert.equal(counts.statuses.working, 1)
+
+  // Layout summaries & filter partitioning
+  const fullGraph = layoutUnifiedCanvas(snap, { locale: 'zh-CN' })
+  const botBNode = fullGraph.bots.find((b) => b.botId === 'bot-b')!
+  assert.equal(botBNode.isSnoozedOnly, true)
+  assert.equal(botBNode.summaryText, '1 延后待拍板')
+
+  const fullGraphEn = layoutUnifiedCanvas(snap, { locale: 'en' })
+  const botBNodeEn = fullGraphEn.bots.find((b) => b.botId === 'bot-b')!
+  assert.equal(botBNodeEn.summaryText, '1 snoozed')
+
+  const onlySnoozedGraph = layoutUnifiedCanvas(snap, {
+    filter: { statuses: ['snoozed'], botIds: [], features: [], hideIdleBots: true },
+    locale: 'zh-CN'
+  })
+  assert.equal(onlySnoozedGraph.tasks.length, 2)
+  assert.ok(onlySnoozedGraph.tasks.every((t) => t.isSnoozed === true))
+
+  const onlyImmediateNeedsYou = layoutUnifiedCanvas(snap, {
+    filter: { statuses: ['needs_you'], botIds: [], features: [], hideIdleBots: true },
+    locale: 'zh-CN'
+  })
+  assert.equal(onlyImmediateNeedsYou.tasks.length, 1)
+  assert.equal(onlyImmediateNeedsYou.tasks[0].itemNumber, 109)
+
+  // N shortcut prioritizes immediate needs_you -> working -> snoozed
+  assert.equal(pickNextAttentionTask(fullGraph, null)?.task.taskId, 'item:item-expired')
+  assert.equal(
+    pickNextAttentionTask(
+      { tasks: fullGraph.tasks.filter((t) => t.taskId !== 'item:item-expired') },
+      null
+    )?.task.taskId,
+    'item:item-working'
+  )
+  assert.equal(pickNextAttentionTask(onlySnoozedGraph, null)?.task.taskId, 'item:item-snoozed-old')
+
+  // Topbar stats separate immediate needs_you vs working vs snoozed
+  assert.equal(
+    formatTopbarStats('zh-CN', {
+      hasFacetOrSearch: false,
+      visibleTaskCount: 4,
+      taskedBotCount: 2,
+      totalBotCount: 2,
+      activeBotCount: 2,
+      workingCount: 1,
+      needsYouCount: 1,
+      snoozedCount: 2
+    }),
+    '1 待拍板 · 1 运行中 · 2 延后待拍板'
+  )
+  assert.equal(
+    formatTopbarStats('en', {
+      hasFacetOrSearch: false,
+      visibleTaskCount: 4,
+      taskedBotCount: 2,
+      totalBotCount: 2,
+      activeBotCount: 2,
+      workingCount: 1,
+      needsYouCount: 0,
+      snoozedCount: 2
+    }),
+    '1 running · 2 snoozed'
+  )
+
+  // Drawer on-demand detail hydration exposes snoozedUntil & snoozedAt
+  const detail = workerMod.resolveNodeDetailFromData(rawData, {
+    nodeId: 'item:item-snoozed-old',
+    itemUid: 'item-snoozed-old'
+  })
+  assert.equal(detail.snoozedUntil, crossYearUntil)
+  assert.equal(detail.snoozedAt, now - 30 * 60_000)
+
+  // Markdown export outputs explicit [延后至 YYYY-MM-DD HH:mm] & [Snoozed until ...]
+  const mdZh = buildReviewMarkdown(snap, fullGraph, { locale: 'zh-CN', range: 'active_24h', exportedAt: now })
+  assert.ok(mdZh.includes('| 延后提醒 | 2 |'))
+  assert.ok(mdZh.includes('[延后至 2027-01-04 10:00]'))
+  const mdEn = buildReviewMarkdown(snap, fullGraphEn, { locale: 'en', range: 'active_24h', exportedAt: now })
+  assert.ok(mdEn.includes('| Snoozed | 2 |'))
+  assert.ok(mdEn.includes('[Snoozed until 2027-01-04 10:00]'))
+
+  // Expanded legend includes status_snoozed in both locales & registry includes custom SVG
+  assert.ok(SEMANTIC_ICON_REGISTRY.status_snoozed.svgBody.length > 20)
+  assert.ok(renderLegendBarHtml(true, 'zh-CN').includes('ico-status_snoozed'))
+  assert.ok(renderLegendBarHtml(true, 'zh-CN').includes('延后提醒'))
+  assert.ok(renderLegendBarHtml(true, 'en').includes('Snoozed'))
 })

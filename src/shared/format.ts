@@ -242,6 +242,7 @@ export function localizeTimelineSummary(
   if (s === '关联资源') return 'Linked resource'
   if (s === '更新任务信息') return 'Updated task metadata'
   if (s === '等待条件解除') return 'Wait condition cleared'
+  if (s === '主人延后提醒') return 'Owner snoozed reminder'
   if (s === '主人拍板回复') return 'Owner replied'
   if (s === '进展记录') return 'Progress update'
   if (s === '执行完成') return 'Completed'
@@ -353,4 +354,164 @@ export function validateExternalHttpUrl(rawUrl: string | undefined): ExternalUrl
 
 export function isHttpUrl(url: string): boolean {
   return validateExternalHttpUrl(url).ok
+}
+
+function pickNonLocalString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.toLowerCase() === 'local') return undefined
+  return trimmed
+}
+
+/**
+ * Parses `dispatch_contexts.host_scope` (or `remote_dispatches.environment_id`) into a concise
+ * friendly remote host label.
+ *
+ * Returns `undefined` for empty values, `"local"`, JSON objects whose `kind` or `hostId` is
+ * `"local"` (e.g. `'{"kind":"local","hostId":"local"}'`), or malformed JSON strings so raw JSON
+ * never leaks onto UI badges.
+ */
+export function parseRemoteHostScope(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.toLowerCase() === 'local') return undefined
+
+  if (trimmed.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      return pickNonLocalString(parsed)
+    } catch {
+      return undefined
+    }
+  }
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return undefined
+      }
+      const obj = parsed as Record<string, unknown>
+      const kind = typeof obj.kind === 'string' ? obj.kind.trim().toLowerCase() : undefined
+      const rawHostId =
+        typeof obj.hostId === 'string'
+          ? obj.hostId.trim()
+          : typeof obj.host_id === 'string'
+            ? obj.host_id.trim()
+            : undefined
+      if (kind === 'local' || rawHostId?.toLowerCase() === 'local') {
+        return undefined
+      }
+      const candidates = [
+        obj.environmentName,
+        obj.environment_name,
+        obj.hostName,
+        obj.host_name,
+        obj.hostname,
+        obj.label,
+        obj.name,
+        rawHostId,
+        obj.environmentId,
+        obj.environment_id
+      ]
+      for (const cand of candidates) {
+        const picked = pickNonLocalString(cand)
+        if (picked) return picked
+      }
+      return undefined
+    } catch {
+      // Never leak truncated or malformed JSON strings onto Worker badges
+      return undefined
+    }
+  }
+
+  return trimmed
+}
+
+export function resolveRemoteHost(
+  remoteEnvironmentId?: string,
+  hostScope?: string
+): string | undefined {
+  return parseRemoteHostScope(remoteEnvironmentId) ?? parseRemoteHostScope(hostScope)
+}
+
+/**
+ * Determines whether an open item is actively snoozed at `nowMs`.
+ * Once `snoozedUntil <= nowMs`, or if the item is done/canceled, it is no longer snoozed.
+ */
+export function isItemSnoozed(
+  status: NodeStatus,
+  snoozedUntil: number | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (status === 'done' || status === 'canceled') return false
+  return (
+    typeof snoozedUntil === 'number' &&
+    Number.isFinite(snoozedUntil) &&
+    snoozedUntil > nowMs
+  )
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/** Always returns `YYYY-MM-DD HH:mm` in local time. */
+export function formatSnoozeUntilFull(untilMs: number): string {
+  const d = new Date(untilMs)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/**
+ * Same-year dates use compact `MM-DD HH:mm`; cross-year dates include full year `YYYY-MM-DD HH:mm`
+ * (e.g. `2027-01-04 10:00` when `nowMs` is in 2026).
+ */
+export function formatSnoozeUntilCompact(untilMs: number, nowMs: number = Date.now()): string {
+  const dUntil = new Date(untilMs)
+  const dNow = new Date(nowMs)
+  const mdhm = `${pad2(dUntil.getMonth() + 1)}-${pad2(dUntil.getDate())} ${pad2(dUntil.getHours())}:${pad2(dUntil.getMinutes())}`
+  if (dUntil.getFullYear() !== dNow.getFullYear()) {
+    return `${dUntil.getFullYear()}-${mdhm}`
+  }
+  return mdhm
+}
+
+export function formatSnoozeCountdown(
+  untilMs: number,
+  nowMs: number = Date.now(),
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  const diff = Math.max(0, untilMs - nowMs)
+  const mins = Math.max(1, Math.round(diff / 60_000))
+  if (mins < 60) {
+    return locale === 'en' ? `in ${mins}m` : `${mins} 分钟后`
+  }
+  const hours = diff / 3_600_000
+  if (hours < 20) {
+    const h = Math.max(1, Math.round(hours))
+    return locale === 'en' ? `in ${h}h` : `${h} 小时后`
+  }
+  const days = Math.max(1, Math.round(diff / 86_400_000))
+  return locale === 'en' ? (days === 1 ? 'in 1 day' : `in ${days} days`) : `${days} 天后`
+}
+
+export function formatSnoozeBadgeLabel(
+  untilMs: number,
+  nowMs: number = Date.now(),
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  const compact = formatSnoozeUntilCompact(untilMs, nowMs)
+  return locale === 'en' ? `Snoozed · ${compact}` : `延后至 ${compact}`
+}
+
+export function formatSnoozeHoverTitle(
+  untilMs: number,
+  nowMs: number = Date.now(),
+  locale: ResolvedLocale = 'zh-CN'
+): string {
+  const full = formatSnoozeUntilFull(untilMs)
+  const countdown = formatSnoozeCountdown(untilMs, nowMs, locale)
+  return locale === 'en'
+    ? `Reminder scheduled ${countdown} (${full})`
+    : `预计 ${countdown}（${full}）再次提醒`
 }

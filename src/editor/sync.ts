@@ -13,7 +13,7 @@ export const DEFAULT_BOTGRAPH_DOC: BotGraphDocument = {
 }
 
 const VALID_TIME_RANGES = new Set<string>(['active_24h', 'active', 'today', '7d', '30d', 'all'])
-const VALID_FILTER_STATUSES = new Set<string>(['working', 'needs_you', 'waiting', 'done'])
+const VALID_FILTER_STATUSES = new Set<string>(['working', 'needs_you', 'snoozed', 'waiting', 'done'])
 const VALID_FILTER_FEATURES = new Set<string>(['has_mr', 'has_cross_bot', 'has_qa'])
 
 function normalizeTimeRange(raw: unknown): TimeRange | undefined {
@@ -78,6 +78,12 @@ export function decodeBotGraphDoc(rawText: string): BotGraphDocument {
           typeof parsed.showCrossBotLines === 'boolean' ? parsed.showCrossBotLines : undefined,
         showDisplaySettings:
           typeof parsed.showDisplaySettings === 'boolean' ? parsed.showDisplaySettings : undefined,
+        showBottomLegend:
+          typeof parsed.showBottomLegend === 'boolean' ? parsed.showBottomLegend : undefined,
+        showInlineGlossaryHints:
+          typeof parsed.showInlineGlossaryHints === 'boolean'
+            ? parsed.showInlineGlossaryHints
+            : undefined,
         showFilterPopover:
           typeof parsed.showFilterPopover === 'boolean' ? parsed.showFilterPopover : undefined,
         filterStatuses: Array.isArray(parsed.filterStatuses)

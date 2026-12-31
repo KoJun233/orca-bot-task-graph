@@ -39,6 +39,11 @@
   --st-needs-you-soft: color-mix(in srgb, #f59e0b 15%, var(--btg-surface));
   --st-needs-you-border: color-mix(in srgb, #f59e0b 68%, var(--btg-border));
 
+  --st-snoozed: #93a8d8;
+  --st-snoozed-ink: #c2d2f4;
+  --st-snoozed-soft: color-mix(in srgb, #8ea5d8 14%, var(--btg-surface));
+  --st-snoozed-border: color-mix(in srgb, #8ea5d8 48%, var(--btg-border));
+
   --st-waiting: #a78bfa;
   --st-waiting-ink: #c4b5fd;
   --st-waiting-soft: color-mix(in srgb, #a78bfa 15%, var(--btg-surface));
@@ -93,6 +98,11 @@ html.light {
   --st-needs-you-ink: #b45309;
   --st-needs-you-soft: color-mix(in srgb, #f59e0b 13%, var(--btg-surface));
   --st-needs-you-border: color-mix(in srgb, #d97706 64%, var(--btg-border));
+
+  --st-snoozed: #5b6d96;
+  --st-snoozed-ink: #3f4f73;
+  --st-snoozed-soft: color-mix(in srgb, #5b6d96 10%, var(--btg-surface));
+  --st-snoozed-border: color-mix(in srgb, #5b6d96 42%, var(--btg-border));
 
   --st-waiting: #7c3aed;
   --st-waiting-ink: #6d28d9;
@@ -159,6 +169,10 @@ html[data-theme-override="dark"] {
   --st-needs-you-ink: #fbbf24;
   --st-needs-you-soft: color-mix(in srgb, #f59e0b 15%, var(--btg-surface));
   --st-needs-you-border: color-mix(in srgb, #f59e0b 70%, var(--btg-border));
+  --st-snoozed: #93a8d8;
+  --st-snoozed-ink: #c2d2f4;
+  --st-snoozed-soft: color-mix(in srgb, #8ea5d8 14%, var(--btg-surface));
+  --st-snoozed-border: color-mix(in srgb, #8ea5d8 48%, var(--btg-border));
   --st-waiting: #a78bfa;
   --st-waiting-ink: #c4b5fd;
   --st-waiting-soft: color-mix(in srgb, #a78bfa 15%, var(--btg-surface));
@@ -225,6 +239,10 @@ html[data-theme-override="light"] {
   --st-needs-you-ink: #b45309;
   --st-needs-you-soft: #fef7e6;
   --st-needs-you-border: #f5cd7c;
+  --st-snoozed: #5b6d96;
+  --st-snoozed-ink: #3f4f73;
+  --st-snoozed-soft: #f1f4fa;
+  --st-snoozed-border: #c4d0e6;
   --st-waiting: #7c3aed;
   --st-waiting-ink: #6d28d9;
   --st-waiting-soft: #f4f0fe;
@@ -348,6 +366,9 @@ summary:focus-visible {
 .status-dot[data-status="needs_you"] {
   background: var(--st-needs-you);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs-you) 26%, transparent);
+}
+.status-dot[data-status="snoozed"] {
+  background: var(--st-snoozed);
 }
 .status-dot[data-status="waiting"] {
   background: var(--st-waiting);

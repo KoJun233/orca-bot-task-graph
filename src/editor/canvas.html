@@ -210,19 +210,53 @@
               <div class="display-divider"></div>
               <div class="display-group display-toggle-group">
                 <div class="display-toggle-row">
-                  <span id="display-auto-collapse-label" class="display-toggle-label">打开图谱自动收起侧边栏</span>
+                  <span id="display-auto-collapse-label" class="display-toggle-label">打开时收起左侧边栏</span>
                   <button
                     id="btn-toggle-auto-collapse-sidebars"
-                    class="display-switch active"
+                    class="display-switch"
                     type="button"
                     role="switch"
-                    aria-checked="true"
-                    aria-label="切换打开图谱时自动收起左右侧边栏"
+                    aria-checked="false"
+                    aria-label="切换打开图谱时仅收起左侧边栏"
                   >
                     <span class="display-switch-thumb"></span>
                   </button>
                 </div>
-                <div id="auto-collapse-hint" class="display-group-hint">打开时自动收起左右侧边栏，按 Z 可随时切换专注模式</div>
+                <div id="auto-collapse-hint" class="display-group-hint">默认保持当前布局零闪烁，按 Z 键可随时手动切换专注模式</div>
+              </div>
+              <div class="display-divider"></div>
+              <div class="display-group display-toggle-group">
+                <div class="display-toggle-row">
+                  <span id="display-inline-hints-label" class="display-toggle-label">图内术语提示 ?</span>
+                  <button
+                    id="btn-toggle-inline-hints"
+                    class="display-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="切换画布内 ? 术语提示显示"
+                  >
+                    <span class="display-switch-thumb"></span>
+                  </button>
+                </div>
+                <div id="inline-hints-hint" class="display-group-hint">隐藏画布内零散 ? 图标，保留悬停预览与详情抽屉</div>
+              </div>
+              <div class="display-divider"></div>
+              <div class="display-group display-toggle-group">
+                <div class="display-toggle-row">
+                  <span id="display-bottom-legend-label" class="display-toggle-label">底部图例栏</span>
+                  <button
+                    id="btn-toggle-bottom-legend"
+                    class="display-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="切换底部图例栏展开与折叠"
+                  >
+                    <span class="display-switch-thumb"></span>
+                  </button>
+                </div>
+                <div id="bottom-legend-hint" class="display-group-hint">折叠为左下角精巧「图例」按钮，点击可随时展开</div>
               </div>
               <div class="display-divider"></div>
               <div class="display-group display-lang-group">
@@ -298,8 +332,8 @@
             </div>
           </div>
 
-          <!-- Minimalist Floating Legend with `?` Term Explanations -->
-          <div id="legend-bar" class="legend-bar" aria-label="图例与名词说明"></div>
+          <!-- Minimalist Floating Legend with `?` Term Explanations (collapsed to pill by default) -->
+          <div id="legend-bar" class="legend-bar is-collapsed" aria-label="图例与名词说明"></div>
 
           <!-- Auto Show/Hide Eagle-Eye Minimap (bottom-right, clear of legend & drawer) -->
           <div id="minimap" class="minimap is-auto-hidden" aria-label="画布鹰眼小地图">
