@@ -19,27 +19,33 @@
   "screenshots": [
     {
       "path": "media/screenshot-overview-light.png",
-      "alt": "Light theme English UI auto-following orca.locale: 3-column Bot topology, cross-bot arcs, grouped Workers, PR quick-open, and auto show/hide Minimap.",
-      "caption": "Full English UI, 3-column Bot topology & auto show/hide Minimap (Light)",
+      "alt": "Light English UI with 32 semantic SVG icons, serial W1 to Remote W2 Review chain, Automation wake node, icon legend, and Display Settings.",
+      "caption": "Full English UI, 32 semantic SVG icons, Remote Review & Display Settings (Light)",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-interactions-light.png",
+      "alt": "Light canvas with 12-round single-session folding, mid-run message hover preview, Teal Worker Ask vs Amber Owner Decision seal, and Recovered badge.",
+      "caption": "Long Worker folding, mid-run preview, Worker Ask vs Owner Decision & Recovery (Light)",
       "theme": "light"
     },
     {
       "path": "media/screenshot-multi-dark.png",
-      "alt": "Dark theme Chinese UI hovering a left-corridor cross-bot Handoff arc, dimming unrelated nodes while showing the summary card and bottom-right Minimap.",
-      "caption": "Cross-bot arc hover spotlight, dimming & collaboration summary (Dark)",
+      "alt": "Dark canvas showing W1/W2 Review ping-pong handoff timeline with step Worker icons, Remote host badge, Decision Gate, and W2 hover highlight.",
+      "caption": "Ping-pong W1/W2 handoff timeline, hover identity highlight & Decision Gate (Dark)",
       "theme": "dark"
-    },
-    {
-      "path": "media/screenshot-display-light.png",
-      "alt": "Light theme Display Settings popover with cross-bot arcs toggle, Auto/中文/EN language switcher, one-click 2x PNG and Markdown export, and Minimap.",
-      "caption": "Display Settings with Auto/中文/EN switcher & PNG/MD export (Light)",
-      "theme": "light"
     },
     {
       "path": "media/screenshot-detail-dark.png",
-      "alt": "Dark theme English UI with focused Bot-to-PR lineage, PR detail drawer offering one-click Open in Browser, and Minimap auto-shifted clear of the drawer.",
-      "caption": "One-click browser PR open & drawer-aware auto-shifting Minimap (Dark)",
+      "alt": "Dark right drawer with Inline Quick Decision, Send Decision & Wake Bot button, on-demand Mid-run Messages and Worker Asks, and drawer-aware Minimap.",
+      "caption": "Inline Quick Decision drawer, on-demand interaction details & Minimap (Dark)",
       "theme": "dark"
+    },
+    {
+      "path": "media/screenshot-serial-light.png",
+      "alt": "Light canvas showing serial W1 to W2 Review to W3 Release to PR relay chain, Automation wake node, cross-Bot reply status, and Cross-chat card.",
+      "caption": "Serial W1->W2->W3 relay chain, Automation wake, cross-Bot status & Cross-chat (Light)",
+      "theme": "light"
     }
   ],
   "engines": {

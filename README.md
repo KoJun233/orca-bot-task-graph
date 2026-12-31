@@ -35,10 +35,16 @@
 
 ## Screenshots
 
+<p align="center">
+  <img src="./media/screenshot-overview-light.png" alt="Full English UI with 32 custom semantic SVG icons, serial W1 to Remote W2 Review chain, Automation wake node, and Display Settings (Light)" width="100%" />
+  <br />
+  <sub><b>Full English UI, 32 Custom Semantic SVG Icons & Display Settings (Light)</b> — auto-follows <code>orca.locale</code>, showcasing custom vector status/role silhouettes, serial <code>W1 → W2 Review (Remote)</code>, Automation wake node, upgraded legend, and Zen <code>Auto-collapse sidebars on open</code></sub>
+</p>
+
 | Light Theme | Dark Theme |
 | :---: | :---: |
-| ![Full English UI & 3-column Bot topology with auto Minimap (Light)](./media/screenshot-overview-light.png)<br /><sub><b>Full English UI & auto show/hide Minimap</b> — auto-follows <code>orca.locale</code> with 3-column Bot topology, grouped Worker steps, PR quick-open & bottom-right eagle-eye Minimap</sub> | ![Cross-bot arc hover spotlight & dimming (Dark)](./media/screenshot-multi-dark.png)<br /><sub><b>Cross-bot hover spotlight & dimming</b> — hovering a left-corridor Handoff arc dims unrelated nodes, highlights both collaborating Bots & tasks, and pops a summary card</sub> |
-| ![Display Settings with language switcher and PNG/MD export (Light)](./media/screenshot-display-light.png)<br /><sub><b>Display Settings, language switch & 1-click export</b> — switch <code>Auto / 中文 / EN</code>, toggle cross-bot arcs, and export 2× PNG snapshots or Markdown review reports</sub> | ![PR detail drawer with browser open & drawer-aware Minimap (Dark)](./media/screenshot-detail-dark.png)<br /><sub><b>One-click browser PR open & drawer-aware Minimap</b> — open verified PR/MR links directly from the detail drawer while the Minimap shifts cleanly clear of the drawer</sub> |
+| ![Long Worker smart folding, mid-run message hover preview, Worker Ask vs Owner Decision & Recovery (Light)](./media/screenshot-interactions-light.png)<br /><sub><b>Long Worker Folding & Full Agent Interactions</b> — 12-round single-session folding (<code>#1 + hidden capsule + #11/#12</code>), indigo mid-run message hover preview, Teal <code>Ask ✓</code> vs Amber Owner <code>Decided ✓</code> seal, and <code>Recovered</code> escalation badge</sub> | ![Ping-pong W1/W2 handoff timeline, hover Worker identity highlight & Decision Gate (Dark)](./media/screenshot-multi-dark.png)<br /><sub><b>Ping-Pong Handoff, Hover Identity & Decision Gate</b> — chronological <code>W1 ↔ W2 Review</code> container with step-level Worker icons, <code>New</code> session marker, Remote host badge, Decision Gate card, and hover Tooltip highlighting all same-Worker steps</sub> |
+| ![Serial W1 to W2 to W3 relay chain, Automation wake node, cross-Bot reply status & Cross-chat (Light)](./media/screenshot-serial-light.png)<br /><sub><b>Serial Worker Relay, Automation Wake & Cross-Bot Status</b> — horizontal <code>W1 → W2 Review → W3 Release → PR</code> chain, scheduled Automation wake node for waiting tasks, answered/pending cross-Bot arcs, and same-Bot <code>Cross-chat</code> card</sub> | ![Inline Quick Decision drawer, on-demand full Mid-run Messages & Worker Asks & drawer-aware Minimap (Dark)](./media/screenshot-detail-dark.png)<br /><sub><b>Inline Quick Decision & On-Demand Full Details</b> — resolve <b>Needs you</b> decisions right inside the drawer to wake Bots via official CLI, inspect lossless on-demand Mid-run Messages & Worker Asks, while the Minimap shifts clear of the drawer</sub> |
 
 ## Installation
 

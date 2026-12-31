@@ -35,10 +35,16 @@
 
 ## 界面预览
 
+<p align="center">
+  <img src="./media/screenshot-overview-light.png" alt="浅色主题全英文主图：32 枚定制语义 SVG 图标、串行 W1 到远程审查 W2、自动化唤醒与显示设置" width="100%" />
+  <br />
+  <sub><b>全英文主视图、32 枚定制语义 SVG 图标与显示设置（Light）</b> — 自动跟随 <code>orca.locale</code>，展示全新矢量状态/角色剪影、串行 <code>W1 → W2 Review (Remote)</code>、自动化唤醒节点、新版底部图例与「打开自动收起侧边栏」开关</sub>
+</p>
+
 | 浅色主题（Light） | 深色主题（Dark） |
 | :---: | :---: |
-| ![浅色主题全英文自动切换与右下角自动显隐鹰眼小地图](./media/screenshot-overview-light.png)<br /><sub><b>全英文自动切换与鹰眼小地图</b> — 自动跟随 <code>orca.locale</code> 切换全英文界面，同屏展示三级横向拓扑、分组 Worker、PR 直开与右下角自动显隐小地图</sub> | ![深色主题跨 Bot 协作弧线悬浮聚焦压暗](./media/screenshot-multi-dark.png)<br /><sub><b>跨 Bot 悬浮聚焦压暗与协作摘要</b> — 悬浮左侧外廊派发弧线自动压暗无关节点，精准点亮协作双方 Bot/任务并弹出摘要卡</sub> |
-| ![浅色主题显示设置语言切换与 PNG/MD 一键导出](./media/screenshot-display-light.png)<br /><sub><b>显示设置、语言切换与一键导出</b> — 内置 <code>自动 / 中文 / EN</code> 三态切换、跨 Bot 连线开关，以及 2× 高清图谱 PNG 与复盘 Markdown 一键导出</sub> | ![深色主题抽屉一键浏览器直开 PR 与小地图自动避让](./media/screenshot-detail-dark.png)<br /><sub><b>抽屉一键直开 PR 与小地图自动避让</b> — 聚焦完整交付链路，在右侧抽屉一键浏览器直开 PR/MR 链接，同时鹰眼小地图自动左移避让抽屉</sub> |
+| ![长 Worker 智能折叠、运行中追加消息悬浮速览、Worker 请示与主人拍板及中断恢复（浅色）](./media/screenshot-interactions-light.png)<br /><sub><b>12 轮单会话折叠与全量 Agent 交互</b> — <code>单会话 · 12 轮</code> 前 1 后 2 折叠、靛蓝运行中追加消息悬浮速览、蓝青色 <code>请示 ✓</code> 与橙色主人签批 <code>拍板 ✓</code> 三重区隔及 <code>中断已恢复</code> 标记</sub> | ![深色主题回合交接 W1 与审查 W2 悬浮身份详情、同源高亮与决策闸门](./media/screenshot-multi-dark.png)<br /><sub><b>回合交接、悬浮身份高亮与决策闸门</b> — <code>W1 ↔ W2 审查</code> 按真实时间排步，每步带角色图标与 <code>审查 · 新</code> 标记、远程主机标、决策闸门卡，悬浮图标联动高亮同源步骤并弹出身份详情</sub> |
+| ![浅色主题串行三阶段多 Worker 接力链、自动化唤醒、跨 Bot 已答待答与同 Bot 跨会话问询](./media/screenshot-serial-light.png)<br /><sub><b>串行多 Worker 接力、自动化唤醒与跨 Bot 状态</b> — 横向 <code>W1 开发 → W2 审查 → W3 发布 → PR</code> 接力链、等待任务挂载定时<code>自动化唤醒</code>、跨 Bot 弧线已答 <code>✓</code> / 待答脉冲与同 Bot <code>跨会话问询</code></sub> | ![深色主题抽屉原地拍板、按需加载中途指令与 Worker 请示全文及小地图避让](./media/screenshot-detail-dark.png)<br /><sub><b>抽屉原地拍板与按需加载完整交互详情</b> — 抽屉顶部一键选择推荐选项并唤醒 Bot，下方无闪烁按需加载完整中途追加指令与 Worker 内部请示正文，鹰眼小地图自动左移避让</sub> |
 
 ## 安装方式
 
